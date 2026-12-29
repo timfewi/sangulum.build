@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.1] - 2026-12-30
+
 ### Added
 
 - Sangulum Build builds and tests itself. `just build` requires that two
