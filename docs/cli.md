@@ -521,6 +521,10 @@ Set these variables before running `verify`.
 | `SANGULUM_BUILD_HOME`    | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
 
 The [development shell](../flake.nix) sets all of them except `SANGULUM_BUILD_HOME`.
+In a shell of your own, note that Blood takes the newest versioned linker it finds, such as
+`ld.lld-18` in `/usr/bin`. Clang from Nix cannot use that one, so put the matching
+`ld.lld-23` on `SANGULUM_BLOOD_V1_PATH`.
+
 Run `build/sangulum-build engine` to check the backend. Then run
 `build/sangulum-build verify TARGET --project DIR` with your target and project.
 

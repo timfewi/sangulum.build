@@ -107,14 +107,25 @@
           meta.mainProgram = "sangulum";
         };
 
+      # Blood takes the newest versioned linker that it finds, also one of the host in /usr/bin. Clang from
+      # Nix cannot use that one, so the matching version has to come first.
+      mkLinker =
+        pkgs:
+        pkgs.runCommand "lld-versioned-${pkgs.lld.version}" { } ''
+          mkdir -p "$out/bin"
+          ln -s "${pkgs.lld}/bin/ld.lld" "$out/bin/ld.lld-${pkgs.lib.versions.major pkgs.lld.version}"
+        '';
+
       mkShell =
         pkgs: release:
         let
           blood = mkBlood pkgs release "0.0.26" release.blood;
+          linker = mkLinker pkgs;
         in
         pkgs.mkShell {
           packages = [
             blood
+            linker
             pkgs.clang
             pkgs.bashInteractive
             pkgs.coreutils
@@ -133,6 +144,7 @@
           SANGULUM_ENGINE = pkgs.lib.getExe (mkEngine pkgs release);
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
             blood
+            linker
             pkgs.clang
             pkgs.bash
             pkgs.coreutils
