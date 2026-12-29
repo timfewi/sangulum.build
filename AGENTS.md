@@ -4,11 +4,12 @@ Read README.md for the command line, manifest format and setup. Check
 `git status --short`, `git diff` and `git diff --cached` before editing.
 Preserve existing work and stage only the files you reviewed.
 
-## Packages
+## Layout
 
-Build lives at the repository root. Read [the Language guide](language/AGENTS.md)
-before working in `language/`. Use the shared `nix develop` shell from the root.
-Keep both packages and their examples on the same Blood release.
+One Blood package holds two programs, `sangulum-build` and `sangulum-lang`. The
+[source layout](CONTRIBUTING.md#source-layout) says what each directory owns. Add new
+files to `BUILD.sangulum`, which Build uses to build itself. Keep the package and
+`fixtures/diamond` on the same Blood release.
 
 ## Development
 
@@ -19,31 +20,27 @@ Keep both packages and their examples on the same Blood release.
 - Keep the Engine integration behind its CLI and versioned JSON interface.
   Preserve deterministic ordering, exit codes and machine-readable errors.
   Update the README examples and add regression tests for behavior changes.
+- For a change of the language, cover a valid input, a refusal and the message
+  that a caller needs to recover. The formatter must keep every comment.
+- `src/proof/` must stay without effects and independent of the planner's
+  traversal. For `impact`, `merge` and `verify` only exit code 0 allows a claim.
+- Keep `benchmarks/recorded/` and the recorded answers byte for byte. Never
+  execute model output. Collecting answers consumes quota and needs approval.
 - Keep credentials, personal paths, local plans and generated state out of
   commits, fixtures and diagnostic examples. Use temporary directories for
   tests. Never run cleanup against a contributor's working directory.
 
 ## Verification
 
-Run these commands from the repository root on Linux with Blood and Git on
-PATH. Set `BLOOD_CC` to the absolute path of Clang. For workspace tests,
-include `tar`, GNU `find` and `cmp` on the host PATH. Set
-`SANGULUM_ENGINE` to the absolute path of the Engine executable and
-`SANGULUM_BLOOD_V1_PATH` to a colon-separated list of absolute tool
-directories containing Blood, Clang, Bash, Git and standard Unix utilities.
+Work in `nix develop` on Linux. `just check` runs everything that needs no Engine,
+as CI does. `just build` lets Sangulum Build build and test itself. Run it and the full
+suite after changes to the manifest, a rule, the cache or `verify`.
 
 ```sh
-blood --frozen check
-blood --frozen lint
+just check
+just build
 (umask 077 && BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 blood --frozen test)
-```
-
-For changes to the executable, also build and exercise the diamond fixture.
-
-```sh
-mkdir -p build
-blood --frozen build -o build/sangulum-build
-build/sangulum-build plan compiler --project fixtures/diamond
+python3 -B tools/test_evidence.py
 ```
 
 Report which checks passed, failed or could not run. Include the missing

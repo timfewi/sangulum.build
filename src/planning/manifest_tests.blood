@@ -1,26 +1,22 @@
 namespace sangulum_build.manifest
 
 /// A valid manifest. Tests of malformed ones change one part of it.
-const VALID: str = r#"{
-  "schema_version": 1,
-  "targets": {
-    "app": {
-      "rule": "blood-program",
-      "entry": "demo.app.main",
-      "inputs": ["package.blood", "package.lock", "src/app.blood"],
-      "tests": ["src/app.blood"],
-      "outputs": ["build/app"],
-      "deps": ["lib"]
-    },
-    "lib": {
-      "rule": "blood-program",
-      "entry": "demo.lib.main",
-      "inputs": ["package.blood", "package.lock", "src/lib.blood"],
-      "tests": ["src/lib.blood"],
-      "outputs": ["build/lib"],
-      "deps": []
-    }
-  }
+const VALID: str = r#"target app {
+    rule "blood-program"
+    entry "demo.app.main"
+    inputs ["package.blood", "package.lock", "src/app.blood"]
+    tests ["src/app.blood"]
+    outputs ["build/app"]
+    needs [lib]
+}
+
+target lib {
+    rule "blood-program"
+    entry "demo.lib.main"
+    inputs ["package.blood", "package.lock", "src/lib.blood"]
+    tests ["src/lib.blood"]
+    outputs ["build/lib"]
+    needs []
 }
 "#
 
@@ -33,22 +29,25 @@ fn write_project(project: str, manifest: str) needs { std.sys.Fs } fails { std.s
     }
 }
 
-/// Requires that `source` is refused with `invalid_manifest` and exactly this message.
-priv fn assert_refused(source: [u8], message: str) needs { std.test.Asserts } {
+/// Requires that `source` is refused with `invalid_manifest`, this place and exactly this message.
+priv fn assert_refused(source: [u8], place: str, message: str) needs { std.test.Asserts } {
     let refusal = (try parse(source)).err()
-    assert refusal == .Some(sangulum_build.problem("invalid_manifest", "sangulum-build.json: $message"))
+    assert refusal == .Some(sangulum_build.problem("invalid_manifest", "BUILD.sangulum:$place: $message"))
 }
 
-/// Replaces `from`, which must occur, in the valid manifest and requires a refusal.
+/// Replaces `from`, which must occur, in the valid manifest and requires a refusal wherever the fault stands.
 priv fn assert_edit(from: str, to: str, message: str) needs { std.test.Asserts } {
     assert VALID.contains(from)
-    assert_refused(VALID.replace(from, to), message)
+    let .Some(problem) = (try parse(VALID.replace(from, to))).err() else { assert false; return }
+    assert problem.code == "invalid_manifest"
+    assert problem.message.starts_with("BUILD.sangulum:")
+    assert std.text.join(problem.message.split(": ").slice(1, problem.message.split(": ").len()), ": ") == message
 }
 
-/// Requires a refusal of each value for the key `key` of the target `app`.
-priv fn assert_values(key: str, from: str, cases: Vec<(str, str)>) needs { std.test.Asserts } {
+/// Requires a refusal of each value for the field `field` of the target `app`.
+priv fn assert_values(field: str, from: str, cases: Vec<(str, str)>) needs { std.test.Asserts } {
     for case in cases {
-        assert_edit("\"$key\": $from", "\"$key\": ${case.0}", "target `app`, key `$key`: ${case.1}")
+        assert_edit("$field $from", "$field ${case.0}", "target `app`, field `$field`: ${case.1}")
     }
 }
 
@@ -75,14 +74,43 @@ test "a manifest becomes typed targets" {
 }
 
 test "declaration order does not matter" {
-    let sorted = r#"{"schema_version": 1, "targets": {
-        "B": {"rule": "blood-program", "entry": "b.main", "inputs": ["b.blood", "c.blood", "package.blood", "package.lock", "é"], "tests": ["b.blood", "c.blood"], "outputs": ["out/B"], "deps": []},
-        "a": {"rule": "blood-program", "entry": "a.main", "inputs": ["a-b", "a.blood", "a/b", "package.blood", "package.lock"], "tests": ["a.blood"], "outputs": ["out/a"], "deps": ["B", "a-1", "b"]}
-    }}"#
-    let shuffled = r#"{"targets": {
-        "a": {"deps": ["b", "a-1", "B"], "outputs": ["out/a"], "tests": ["a.blood"], "inputs": ["package.lock", "a/b", "a.blood", "package.blood", "a-b"], "entry": "a.main", "rule": "blood-program"},
-        "B": {"inputs": ["é", "package.lock", "c.blood", "b.blood", "package.blood"], "tests": ["c.blood", "b.blood"], "deps": [], "rule": "blood-program", "outputs": ["out/B"], "entry": "b.main"}
-    }, "schema_version": 1}"#
+    let sorted = r#"
+target B {
+    rule "blood-program"
+    entry "b.main"
+    inputs ["b.blood", "c.blood", "package.blood", "package.lock", "é"]
+    tests ["b.blood", "c.blood"]
+    outputs ["out/B"]
+    needs []
+}
+target a {
+    rule "blood-program"
+    entry "a.main"
+    inputs ["a-b", "a.blood", "a/b", "package.blood", "package.lock"]
+    tests ["a.blood"]
+    outputs ["out/a"]
+    needs [B, a-1, b]
+}
+"#
+    let shuffled = r#"
+// The order of targets, fields and entries has no meaning.
+target a {
+    needs [b, a-1, B]
+    outputs ["out/a"]
+    tests ["a.blood"]
+    inputs ["package.lock", "a/b", "a.blood", "package.blood", "a-b"]
+    entry "a.main"
+    rule "blood-program"
+}
+target B {
+    inputs ["é", "package.lock", "c.blood", "b.blood", "package.blood"]
+    tests ["c.blood", "b.blood"]
+    needs []
+    rule "blood-program"
+    outputs ["out/B"]
+    entry "b.main"
+}
+"#
     let manifest = parse(shuffled)?
     assert manifest == parse(sorted)?
     assert manifest.targets[0].name == "B"
@@ -92,136 +120,47 @@ test "declaration order does not matter" {
 }
 
 test "the graph's errors are no errors of parse" {
-    parse(VALID.replace(r#""deps": ["lib"]"#, r#""deps": ["absent"]"#))?
-    parse(VALID.replace(r#""deps": ["lib"]"#, r#""deps": ["app"]"#))?
-    parse(VALID.replace(r#""deps": []"#, r#""deps": ["app"]"#))?
+    parse(VALID.replace("needs [lib]", "needs [absent]"))?
+    parse(VALID.replace("needs [lib]", "needs [app]"))?
+    parse(VALID.replace("needs []", "needs [app]"))?
     let manifest = parse(VALID.replace("build/lib", "build/app/lib"))?
     assert manifest.targets[1].outputs == ["build/app/lib"]
 }
 
-test "a syntax error has its line and column" {
-    assert_refused("", "line 1, column 1: expected a JSON value, found the end of the file")
-    assert_refused(" \n ", "line 2, column 2: expected a JSON value, found the end of the file")
-    assert_refused("{\"a\" 1}", "line 1, column 6: expected `:`, found a number")
-    assert_refused("{\r\n\t\"a\": [1 2]}", "line 2, column 10: expected `,` or `]`, found a number")
-    assert_refused("// note\n{}", "line 1, column 1: expected a JSON value, found text that is not valid JSON")
-    assert_refused("{\"a\": \"b", "line 1, column 7: expected a string, found the end of the file")
-    assert_edit("\"deps\": []", "\"deps\": [],", "line 19, column 5: expected a string, found `}`")
-    assert_edit("\"build/app\"],", "\"build/app\"]", "line 10, column 7: expected `,` or `}`, found a string")
-}
-
-test "a column counts characters, not bytes" {
-    assert_refused("{\"é日🙂\" 1}", "line 1, column 8: expected `:`, found a number")
-    assert_refused("{\"é日🙂\":\n \"é\" 1}", "line 2, column 6: expected `,` or `}`, found a number")
-}
-
-test "nothing may follow the manifest" {
-    assert_refused("$VALID{}", "line 22, column 1: expected the end of the input, found `{`")
-    assert_refused("$VALID x", "line 22, column 2: expected the end of the input, found text that is not valid JSON")
-    let _ = parse("$VALID \n\t\n")?
+test "a fault has the line and column of its text" {
+    assert_refused("", "1:1", "expected at least one target")
+    assert_refused("\n// Only a note.\n", "1:1", "expected at least one target")
+    assert_refused("{\"schema_version\": 1}", "1:1", "expected `target`, found `{`")
+    assert_refused("target app {\r\n\trule 1", "2:7", "target `app`, field `rule`: expected a string in double quotes, found `1`")
+    assert_refused("$VALID\n}", "19:1", "expected `target`, found `}`")
+    let twice = VALID.replace("[\"src/app.blood\"]", "[\"src/app.blood\", \"src/app.blood\"]")
+    assert_refused(twice, "5:29", "target `app`, field `tests`: duplicate entry `src/app.blood`")
+    let no_lock = "target `lib`, field `inputs`: `package.lock` is missing, Blood reads it for every target"
+    assert_refused(VALID.replace("\"package.lock\", \"src/lib.blood\"", "\"src/lib.blood\""), "13:12", no_lock)
+    assert_refused(VALID.replace("needs [lib]", "needs [é]"), "7:12", "target `app`, field `needs`: expected the name of a target, found `é`")
+    assert_refused(VALID.replace("\"build/app\"", "\"é日🙂\", 1"), "6:21", "target `app`, field `outputs`: expected a string in double quotes, found `1`")
 }
 
 test "the text must be plain UTF-8" {
-    assert_refused(b"{\n\"\xc3\xa9\xff\": 1}", "line 2, column 3: the text is not valid UTF-8")
-    assert_refused(b"\xff", "line 1, column 1: the text is not valid UTF-8")
-    assert_refused("\u{feff}$VALID", "line 1, column 1: the file starts with a byte order mark, save it as plain UTF-8")
-    let lone = "line 6, column 16: expected a string, found text that is not valid JSON"
-    assert_edit("demo.app.main", r"\ud800", lone)
-}
-
-test "the schema version must be 1" {
-    for value in ["2", "0", "-1", "1.0", "\"1\"", "null", "true", "[1]"] {
-        let message = "key `schema_version`: expected 1, found `$value`"
-        assert_edit("\"schema_version\": 1", "\"schema_version\": $value", message)
-    }
-    assert_edit("\"schema_version\": 1,", "", "missing key `schema_version`")
-    let next = r#"{"schema_version": 2, "rules": {}}"#
-    assert_refused(next, "key `schema_version`: expected 1, found `2`")
-}
-
-test "unknown keys are refused at each level" {
-    let top = "allowed are schema_version, targets"
-    assert_edit("\"schema_version\": 1", "\"schema_version\": 1, \"target\": {}", "unknown key `target`, $top")
-    assert_edit("\"targets\"", "\"Targets\"", "unknown key `Targets`, $top")
-    let inner = "allowed are rule, entry, inputs, tests, outputs, deps"
-    let control = r#""a\u001b[2Jb""#
-    assert_edit("\"deps\": [\"lib\"]", "\"deps\": [\"lib\"], \"env\": {}", "target `app`, unknown key `env`, $inner")
-    assert_edit("\"deps\": [\"lib\"]", "\"\": 1", "target `app`, unknown key ``, $inner")
-    assert_edit("\"deps\": [\"lib\"]", "$control: 1", "target `app`, unknown key $control, $inner")
-}
-
-test "duplicate keys are refused at each level and in each spelling" {
-    let version = "\"schema_version\": 1"
-    assert_edit(version, "$version, $version", "duplicate key `schema_version`")
-    assert_edit(version, r#""schema_version": 1, "schema_versio\u006e": 1"#, "duplicate key `schema_version`")
-    assert_edit("\"deps\": []", "\"deps\": [], \"targets\": 1", "target `lib`, unknown key `targets`, allowed are rule, entry, inputs, tests, outputs, deps")
-    assert_refused(r#"{"schema_version": 1, "targets": {}, "t\u0061rgets": {}}"#, "duplicate key `targets`")
-    assert_edit("\"deps\": []", "\"deps\": [], \"deps\": []", "target `lib`, duplicate key `deps`")
-    assert_edit("\"deps\": []", r#""deps": [], "\u0064eps": []"#, "target `lib`, duplicate key `deps`")
-    assert_edit("\"lib\": {", "\"app\": {", "duplicate target `app`")
-    assert_edit("\"lib\": {", r#""\u0061pp": {"#, "duplicate target `app`")
-}
-
-test "every key is required" {
-    assert_refused(r#"{"schema_version": 1}"#, "missing key `targets`")
-    assert_refused("{}", "missing key `schema_version`")
-    let lines: Vec<(str, str)> = [
-        ("rule", "\"rule\": \"blood-program\",\n      \"entry\": \"demo.app.main\","),
-        ("entry", "\"entry\": \"demo.app.main\","),
-        ("inputs", "\"inputs\": [\"package.blood\", \"package.lock\", \"src/app.blood\"],"),
-        ("tests", "\"tests\": [\"src/app.blood\"],"),
-        ("outputs", "\"outputs\": [\"build/app\"],"),
-        ("deps", ",\n      \"deps\": [\"lib\"]"),
-    ]
-    for line in lines {
-        let rest = if line.0 == "rule" { "\"entry\": \"demo.app.main\"," } else { "" }
-        assert_edit(line.1, rest, "target `app`, missing key `${line.0}`")
-    }
-}
-
-test "values of the wrong type are refused" {
-    assert_refused("[]", "expected an object, found `[]`")
-    assert_refused("null", "expected an object, found `null`")
-    assert_refused(r#"{"schema_version": 1, "targets": []}"#, "key `targets`: expected an object, found `[]`")
-    assert_refused(r#"{"schema_version": 1, "targets": {"app": "x"}}"#, "target `app`, expected an object, found `\"x\"`")
-    for value in ["1", "null", "[\"demo.app.main\"]"] {
-        assert_values("entry", "\"demo.app.main\"", [(value.clone(), "expected a string, found `$value`")])
-    }
-    assert_edit("\"rule\": \"blood-program\",\n      \"entry\": \"demo.app.main\"", "\"rule\": 1,\n      \"entry\": \"demo.app.main\"", "target `app`, key `rule`: expected a string, found `1`")
-    let lists: Vec<(str, str)> = [
-        ("inputs", "[\"package.blood\", \"package.lock\", \"src/app.blood\"]"),
-        ("tests", "[\"src/app.blood\"]"),
-        ("outputs", "[\"build/app\"]"),
-        ("deps", "[\"lib\"]"),
-    ]
-    for list in lists {
-        assert_values(list.0, list.1, [
-            ("\"src\"", "expected a list of strings, found `\"src\"`"),
-            ("{}", "expected a list of strings, found `{}`"),
-            ("[\"src/app.blood\", 1]", "expected only strings, found `1`"),
-            ("[null]", "expected only strings, found `null`"),
-            ("[[]]", "expected only strings, found `[]`"),
-        ])
-    }
-}
-
-test "there must be a target" {
-    assert_refused(r#"{"schema_version": 1, "targets": {}}"#, "key `targets`: expected at least one target")
+    assert_refused(b"//\n// \xc3\xa9\xff", "2:5", "the text is not valid UTF-8")
+    assert_refused(b"\xff", "1:1", "the text is not valid UTF-8")
+    assert_refused("\u{feff}$VALID", "1:1", "the file starts with a byte order mark, save it as plain UTF-8")
 }
 
 test "target names are short and plain" {
     let long = "a123456789a123456789a123456789a123456789a123456789a123456789abcd"
-    for name in ["A", "0", "a.b_c-d", long.clone()] { parse(VALID.replace("\"lib\"", "\"$name\""))? }
-    for name in ["", ".a", "_a", "-a", "a b", "a/b", "é", "a:build", "${long}e"] {
-        assert_edit("\"lib\": {", "\"$name\": {", "key `targets`: $NAME_RULE, found `$name`")
-        assert_values("deps", "[\"lib\"]", [("[\"$name\"]", "$NAME_RULE, found `$name`")])
+    for name in ["A", "0", "a.b_c-d", "target", long.clone()] { parse(VALID.replace("target lib", "target $name"))? }
+    for name in [".a", "_a", "-a", "${long}e"] {
+        assert_edit("target lib", "target $name", "$NAME_RULE, found `$name`")
+        assert_values("needs", "[lib]", [("[$name]", "$NAME_RULE, found `$name`")])
     }
+    assert_edit("target lib", "target app", "duplicate target `app`")
 }
 
 test "the rule must be known" {
-    let rest = ",\n      \"entry\": \"demo.app.main\""
+    let rest = "\n    entry \"demo.app.main\""
     for rule in ["", "Blood-Program", "shell"] {
-        let message = "target `app`, key `rule`: unknown rule `$rule`, the only rule is `blood-program`"
+        let message = "target `app`, field `rule`: unknown rule `$rule`, the only rule is `blood-program`"
         assert_edit("\"blood-program\"$rest", "\"$rule\"$rest", message)
     }
 }
@@ -278,44 +217,44 @@ test "a list has no duplicate entry" {
     ])
     assert_values("tests", "[\"src/app.blood\"]", [("[\"src/app.blood\", \"src/app.blood\"]", "duplicate entry `src/app.blood`")])
     assert_values("outputs", "[\"build/app\"]", [("[\"build/app\", \"build/app\"]", "duplicate entry `build/app`")])
-    assert_values("deps", "[\"lib\"]", [("[\"lib\", \"lib\"]", "duplicate entry `lib`")])
+    assert_values("needs", "[lib]", [("[lib, lib]", "duplicate entry `lib`")])
 }
 
 /// Changes one declaration at a time, first of `app` and then of `lib`. The other one stays valid.
 test "an incomplete or conflicting declaration of any target is refused" {
     for name in ["app", "lib"] {
-        let inputs = "\"inputs\": [\"package.blood\", \"package.lock\", \"src/$name.blood\"]"
-        let tests = "\"tests\": [\"src/$name.blood\"]"
-        let output = "\"outputs\": [\"build/$name\"]"
-        let place = "target `$name`, key"
+        let inputs = "inputs [\"package.blood\", \"package.lock\", \"src/$name.blood\"]"
+        let tests = "tests [\"src/$name.blood\"]"
+        let output = "outputs [\"build/$name\"]"
+        let place = "target `$name`, field"
         let no_package = "$place `inputs`: `package.blood` is missing, Blood reads it for every target"
         let no_lock = "$place `inputs`: `package.lock` is missing, Blood reads it for every target"
-        assert_edit(inputs, "\"inputs\": [\"package.lock\", \"src/$name.blood\"]", no_package)
-        assert_edit(inputs, "\"inputs\": [\"sub/package.blood\", \"package.lock\", \"src/$name.blood\"]", no_package)
-        assert_edit(inputs, "\"inputs\": [\"package.blood\", \"src/$name.blood\"]", no_lock)
-        assert_edit(inputs, "\"inputs\": [\"package.blood\", \"sub/package.lock\", \"src/$name.blood\"]", no_lock)
+        assert_edit(inputs, "inputs [\"package.lock\", \"src/$name.blood\"]", no_package)
+        assert_edit(inputs, "inputs [\"sub/package.blood\", \"package.lock\", \"src/$name.blood\"]", no_package)
+        assert_edit(inputs, "inputs [\"package.blood\", \"src/$name.blood\"]", no_lock)
+        assert_edit(inputs, "inputs [\"package.blood\", \"sub/package.lock\", \"src/$name.blood\"]", no_lock)
 
-        let sources = "$inputs,\n      $tests"
+        let sources = "$inputs\n    $tests"
         let metadata = "\"package.blood\", \"package.lock\""
         let no_tests = "describes a package and holds no tests"
-        assert_edit(sources, "\"inputs\": [\"package.blood\"], \"tests\": [\"package.blood\"]", no_lock)
+        assert_edit(sources, "inputs [\"package.blood\"] tests [\"package.blood\"]", no_lock)
         for file in ["package.blood", "sub/package.blood", "workspace.blood", "sub/workspace.blood"] {
             let more = if file == "package.blood" { metadata } else { "$metadata, \"$file\"" }
-            assert_edit(sources, "\"inputs\": [$more], \"tests\": [\"$file\"]", "$place `tests`: `$file` $no_tests")
+            assert_edit(sources, "inputs [$more] tests [\"$file\"]", "$place `tests`: `$file` $no_tests")
         }
 
-        for path in ["sangulum-build.json", "sangulum-build.json/x"] {
-            assert_edit(output, "\"outputs\": [\"$path\"]", "$place `outputs`: `$path` overlaps the manifest itself")
+        for path in ["BUILD.sangulum", "BUILD.sangulum/x"] {
+            assert_edit(output, "outputs [\"$path\"]", "$place `outputs`: `$path` overlaps the manifest itself")
         }
     }
 }
 
 test "paths that only share a prefix do not overlap" {
-    let sibling = VALID.replace("\"src/lib.blood\"],\n      \"tests\"", "\"src/lib.blood\", \"build/ab\"],\n      \"tests\"")
+    let sibling = VALID.replace("\"src/lib.blood\"]\n    tests", "\"src/lib.blood\", \"build/ab\"]\n    tests")
     assert parse(sibling.replace("build/app", "build/a"))?.targets[0].outputs == ["build/a"]
     assert parse(sibling)?.targets[1].inputs.contains("build/ab")
     assert parse(VALID.replace("build/app", "src/app"))?.targets[0].outputs == ["src/app"]
-    let beside = "sangulum-build.json.d/app"
+    let beside = "BUILD.sangulum.d/app"
     assert parse(VALID.replace("build/app", beside))?.targets[0].outputs == [beside]
 }
 
@@ -338,7 +277,7 @@ test "an output does not overlap an input of any target" {
         assert_values("outputs", "[\"build/app\"]", [("[\"${case.0}\"]", "`${case.0}` overlaps the input `$input` of target `${case.1}`")])
     }
     assert_values("outputs", "[\"build/app\"]", [("[\"src\"]", "`src` overlaps the input `src/app.blood` of target `app`")])
-    assert_edit("build/lib", "src/app.blood", "target `lib`, key `outputs`: `src/app.blood` overlaps the input `src/app.blood` of target `app`")
+    assert_edit("build/lib", "src/app.blood", "target `lib`, field `outputs`: `src/app.blood` overlaps the input `src/app.blood` of target `app`")
 }
 
 test "a long value is shortened at a character boundary" {
@@ -350,12 +289,12 @@ test "a long value is shortened at a character boundary" {
 
 test "load reads the manifest of a project" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/work/dir/sangulum-build.json")?
-        std.sys.write_text("/work/sangulum-build.json", VALID)?
+        std.sys.Fs.make_dir_all("/work/dir/BUILD.sangulum")?
+        std.sys.write_text("/work/BUILD.sangulum", VALID)?
         assert load("/work")? == parse(VALID)?
-        let absent = "sangulum-build.json: cannot read the file: No such file or directory"
+        let absent = "BUILD.sangulum: cannot read the file: No such file or directory"
         assert (try load("/absent")).err() == .Some(sangulum_build.problem("invalid_manifest", absent))
-        let directory = "sangulum-build.json: cannot read the file: Is a directory"
+        let directory = "BUILD.sangulum: cannot read the file: Is a directory"
         assert (try load("/work/dir")).err() == .Some(sangulum_build.problem("invalid_manifest", directory))
     }
 }
@@ -363,10 +302,10 @@ test "load reads the manifest of a project" {
 test "load does not look at the declared files" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/work")?
-        std.sys.write_text("/work/sangulum-build.json", VALID)?
+        std.sys.write_text("/work/BUILD.sangulum", VALID)?
         let manifest = load("/work")?
         assert manifest == parse(VALID)?
-        let absent = "sangulum-build.json: target `app`, key `inputs`: `package.blood` does not exist"
+        let absent = "BUILD.sangulum: target `app`, field `inputs`: `package.blood` does not exist"
         assert (try check_inputs("/work", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", absent))
     }
 }
@@ -388,12 +327,12 @@ test "load does not open the declared files" {
         write_project("/work", VALID)?
         let manifest = load("/work")?
         assert manifest == parse(VALID)?
-        let denied = "sangulum-build.json: target `app`, key `inputs`: `package.blood` cannot be opened: Permission denied"
+        let denied = "BUILD.sangulum: target `app`, field `inputs`: `package.blood` cannot be opened: Permission denied"
         assert (try check_inputs("/work", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", denied))
     }
 }
 
-const LINKED_MANIFEST: str = "sangulum-build.json: the manifest is a symbolic link, put the real file in its place"
+const LINKED_MANIFEST: str = "BUILD.sangulum: the manifest is a symbolic link, put the real file in its place"
 
 /// The links lead outside and inside, to valid manifests, other text, nothing, directories, a FIFO
 /// and themselves. The same message for all of them shows that no destination is read.
@@ -423,7 +362,7 @@ test "a linked manifest has the same message in memory" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.write_text("/valid", VALID)?
-        std.sys.Fs.symlink("/valid", "/work/sangulum-build.json")?
+        std.sys.Fs.symlink("/valid", "/work/BUILD.sangulum")?
         assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", LINKED_MANIFEST))
     }
 }
@@ -440,7 +379,7 @@ test "load does not wait for a FIFO" {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
         make_fifo(temp.join(FILE)?)?
-        let message = "sangulum-build.json: must be a regular file of at most 1048576 bytes"
+        let message = "BUILD.sangulum: must be a regular file of at most 1048576 bytes"
         assert (try load(temp.path())).err() == .Some(sangulum_build.problem("invalid_manifest", message))
     }
 }
@@ -448,11 +387,11 @@ test "load does not wait for a FIFO" {
 test "load refuses a huge file" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/work")?
-        std.sys.Fs.write("/work/sangulum-build.json", Vec.filled(1_048_577, ' '))?
-        let message = "sangulum-build.json: must be a regular file of at most 1048576 bytes"
+        std.sys.Fs.write("/work/BUILD.sangulum", Vec.filled(1_048_577, ' '))?
+        let message = "BUILD.sangulum: must be a regular file of at most 1048576 bytes"
         assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", message))
-        std.sys.Fs.write("/work/sangulum-build.json", Vec.filled(1_048_576, ' '))?
-        let empty = "sangulum-build.json: line 1, column 1048577: expected a JSON value, found the end of the file"
+        std.sys.Fs.write("/work/BUILD.sangulum", Vec.filled(1_048_576, ' '))?
+        let empty = "BUILD.sangulum:1:1: expected at least one target"
         assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", empty))
     }
 }
@@ -461,7 +400,7 @@ test "load refuses a huge file" {
 priv fn check_app(project: str) -> Option<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
     let refusal = (try check_inputs(project, parse(VALID)?)).err()
     let .Some(problem) = refusal else { return .None }
-    .Some(problem.message.replace("sangulum-build.json: target `app`, key `inputs`: `src/app.blood` ", ""))
+    .Some(problem.message.replace("BUILD.sangulum: target `app`, field `inputs`: `src/app.blood` ", ""))
 }
 
 const LINKED: str = "is or passes through a symbolic link, declare the real file"
@@ -470,10 +409,10 @@ const LINKED: str = "is or passes through a symbolic link, declare the real file
 priv fn assert_input(project: str, input: str, fault: str)
     needs { std.sys.Fs, std.test.Asserts } fails { sangulum_build.Problem } {
     for name in ["app", "lib"] {
-        let own = "\"src/$name.blood\"],\n      \"tests\""
+        let own = "\"src/$name.blood\"]\n    tests"
         assert VALID.contains(own)
         let manifest = parse(VALID.replace(own, "\"$input\", $own"))?
-        let message = "sangulum-build.json: target `$name`, key `inputs`: `$input` $fault"
+        let message = "BUILD.sangulum: target `$name`, field `inputs`: `$input` $fault"
         assert (try check_inputs(project, manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
     }
 }
@@ -513,7 +452,7 @@ test "a device is refused before it is opened" {
     provide { std.sys.SystemFs, Readable([]) } {
         let manifest = parse(VALID)?
         manifest.targets[0].inputs = ["null"]
-        let message = "sangulum-build.json: target `app`, key `inputs`: `null` is not a regular file"
+        let message = "BUILD.sangulum: target `app`, field `inputs`: `null` is not a regular file"
         assert (try check_inputs("/dev", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
     }
 }

@@ -1,7 +1,0 @@
-Package {
-    name: "sangulum_lang"
-    version: "0.1.0"
-    toolchain: "0.0.26"
-    src: "src"
-    entry: "sangulum_lang.main"
-}

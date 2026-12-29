@@ -40,7 +40,7 @@ test "an input of several targets edits each of them" {
 
 test "a path that touches no input is undeclared" {
     assert_selected(["README.md"], [], [], ["README.md"])?
-    assert_selected(["build/core", "sangulum-build.json"], [], [], ["build/core", "sangulum-build.json"])?
+    assert_selected(["build/core", "BUILD.sangulum"], [], [], ["build/core", "BUILD.sangulum"])?
     assert_selected(["notes.md", "src/parser.blood", "src/scanner.blood"], ["parser"], ["compiler", "parser"], ["notes.md", "src/scanner.blood"])?
 }
 

@@ -1,0 +1,186 @@
+/// The command line of `sangulum-lang`: it formats `BUILD.sangulum`, applies granted edits and checks
+/// claims about their impact. It reads its main input from stdin and never writes a file.
+///
+/// An operation that checks a claim exits with 0 only if the claim holds and with 1 if it is refuted.
+/// Every fault of the input exits with 2 and leaves stdout empty.
+namespace sangulum_build.lang
+
+/// An edit of a small graph and the promise about it, as `examples/diamond.json` has them.
+@derive(std.Json)
+priv struct Example {
+    schema_version: u64,
+    base: sangulum_build.proof.Graph,
+    obligation: sangulum_build.proof.Obligation,
+    edit: sangulum_build.proof.Edit,
+}
+
+priv const EXAMPLE: str = "examples/diamond.json"
+
+/// The largest input. A certificate that is longer could not be verified again.
+priv const MAX_BYTES: u64 = 1048576
+
+priv const USAGE: str = """
+    usage: sangulum-lang OPERATION [OPERAND...]
+
+      fmt                                          format the BUILD.sangulum on stdin
+      id                                           identify the exact bytes on stdin
+      graph                                        print the declared graph as JSON
+      add_dependency BASE TARGET DEPENDENCY GRANT  add a dependency that the file GRANT allows
+      impact FILE                                  check the obligation on stdin against FILE
+      merge BASE LEFT RIGHT MERGED                 replay the two obligations on stdin on a merge
+      demo                                         check the claim of examples/diamond.json
+      certificate                                  export the certificate of that claim
+      verify                                       verify the certificate on stdin against that claim
+    """
+
+/// What an operation prints on stdout and how the program ends.
+priv struct Answer {
+    output: str,
+    status: u8 = 0,
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { execute(std.os.args()) }
+
+priv fn execute(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let Answer { output, status } = try { run(args)? } catch {
+        sangulum_build.Problem { code, message } => {
+            std.sys.Stdio.eprintln(sangulum_build.language.escape_controls("error: $code: $message"))
+            if code == "usage" { std.sys.Stdio.eprintln(USAGE) }
+            return 2
+        },
+    }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("error: cannot write to stdout: ${std.text.show(kind)}")
+            return 2
+        },
+    }
+    status
+}
+
+priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails { sangulum_build.Problem } {
+    let operation = args.get_cloned(0) ?? fail usage("missing operation")
+    let operands = args.slice(1, args.len())
+    match operation {
+        "fmt" => {
+            expect_operands(operation, operands, [])?
+            let source = sangulum_build.manifest.read_source(std.bytes.of_str(read_input()?))?
+            let formatted = sangulum_build.language.format(source)
+            sangulum_build.manifest.check_size(formatted.len())?
+            Answer { output: formatted }
+        },
+        "id" => {
+            expect_operands(operation, operands, [])?
+            Answer { output: "${sangulum_build.changes.identity(read_input()?)}\n" }
+        },
+        "graph" => {
+            expect_operands(operation, operands, [])?
+            let manifest = sangulum_build.changes.read_manifest(read_input()?)?
+            Answer { output: "${std.json.encode(sangulum_build.proof.reduce(manifest))}\n" }
+        },
+        "add_dependency" => {
+            expect_operands(operation, operands, ["BASE", "TARGET", "DEPENDENCY", "GRANT"])?
+            let grant = sangulum_build.changes.read_grant(std.bytes.of_str(read_file(operands[3])?))?
+            let edit = sangulum_build.proof.Edit { op: operation.clone(), target: operands[1].clone(), dependency: operands[2].clone() }
+            Answer { output: sangulum_build.changes.apply(read_input()?, operands[0], edit, grant)? }
+        },
+        "impact" => {
+            expect_operands(operation, operands, ["FILE"])?
+            let manifest = sangulum_build.changes.read_manifest(read_file(operands[0])?)?
+            let rule = sangulum_build.changes.read_obligation(std.bytes.of_str(read_input()?))?
+            judge(sangulum_build.proof.check_impact(sangulum_build.proof.reduce(manifest), rule.changed, rule.allowed_targets))
+        },
+        "merge" => {
+            expect_operands(operation, operands, ["BASE", "LEFT", "RIGHT", "MERGED"])?
+            let files = sangulum_build.changes.Snapshots {
+                base: read_file(operands[0])?,
+                left: read_file(operands[1])?,
+                right: read_file(operands[2])?,
+                merged: read_file(operands[3])?,
+            }
+            let (first, second) = sangulum_build.changes.read_obligations(std.bytes.of_str(read_input()?))?
+            let report = sangulum_build.changes.merge(files, first, second)?
+            Answer { output: "${std.json.encode(report)}\n", status: exit_status(report.verdict) }
+        },
+        "demo" => {
+            expect_operands(operation, operands, [])?
+            demo(read_file(EXAMPLE)?)?
+        },
+        "certificate" => {
+            expect_operands(operation, operands, [])?
+            match sangulum_build.proof.issue_certificate(read_claim(read_file(EXAMPLE)?)?) {
+                .Ok(certificate) => {
+                    if certificate.len() > MAX_BYTES {
+                        fail sangulum_build.problem("invalid_claim", "the certificate exceeds $MAX_BYTES bytes")
+                    }
+                    Answer { output: certificate.clone() }
+                },
+                .Err(result) => fail sangulum_build.problem("invalid_claim", result.diagnostic),
+            }
+        },
+        "verify" => {
+            expect_operands(operation, operands, [])?
+            let claim = read_claim(read_file(EXAMPLE)?)?
+            judge(sangulum_build.proof.verify_certificate(claim, read_input()?))
+        },
+        _ => fail usage("unknown operation `$operation`"),
+    }
+}
+
+priv fn usage(message: str) -> sangulum_build.Problem { sangulum_build.problem("usage", message) }
+
+/// Requires exactly one operand for each entry of `names`.
+priv fn expect_operands(operation: str, operands: Vec<str>, names: Vec<str>) fails { sangulum_build.Problem } {
+    if operands.len() < names.len() { fail usage("operation `$operation` needs ${names[operands.len()]}") }
+    if operands.len() > names.len() { fail usage("unexpected operand `${operands[names.len()]}`") }
+}
+
+priv fn read_input() -> str needs { std.sys.Stdio } fails { sangulum_build.Problem } {
+    try { std.sys.Stdio.read_all_bytes(MAX_BYTES)?.to_str()? } catch {
+        std.sys.IoError { .. } => fail sangulum_build.problem("invalid_input", "cannot read stdin or it exceeds $MAX_BYTES bytes"),
+        std.Malformed { at } => fail sangulum_build.problem("invalid_input", "stdin is not valid UTF-8 at byte $at"),
+    }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail sangulum_build.problem("invalid_input", "cannot read `$path`: ${std.text.show(kind)}"),
+        std.Malformed { at } => fail sangulum_build.problem("invalid_input", "`$path` is not valid UTF-8 at byte $at"),
+    }
+}
+
+/// The result of a check. Only a proved claim ends with 0.
+priv fn judge(result: sangulum_build.proof.Impact) -> Answer {
+    Answer { output: "${std.json.encode(result)}\n", status: exit_status(result.verdict) }
+}
+
+priv fn exit_status(verdict: sangulum_build.proof.Verdict) -> u8 {
+    match verdict {
+        .Proved => 0,
+        .Refuted => 1,
+        .Unknown | .Invalid => 2,
+    }
+}
+
+priv fn read_claim(source: str) -> sangulum_build.proof.Claim fails { sangulum_build.Problem } {
+    let example = std.json.decode<Example>(source) catch {
+        std.json.Bad { at, .. } => fail sangulum_build.problem("invalid_claim", "`$EXAMPLE` is not a claim, see byte $at"),
+    }
+    let unsupported = sangulum_build.problem("invalid_claim", "`$EXAMPLE` has an unsupported version, operation or target")
+    if example.schema_version != 1 { fail unsupported }
+    let .Some(graph) = sangulum_build.proof.apply_edge(example.base, example.edit) else { fail unsupported }
+    sangulum_build.proof.Claim { base: example.base, candidate: graph, obligation: example.obligation, edit: example.edit }
+}
+
+/// Checks the same promise before and after the edit. A refutation is what the example wants to show.
+priv fn demo(source: str) -> Answer fails { sangulum_build.Problem } {
+    let claim = read_claim(source)?
+    let rule = claim.obligation
+    let lines = ""
+    for (label, graph) in [("base", claim.base), ("candidate", claim.candidate)] {
+        let result = sangulum_build.proof.check_impact(graph, rule.changed, rule.allowed_targets)
+        if result.verdict == .Invalid { fail sangulum_build.problem("invalid_claim", "$label: ${result.diagnostic}") }
+        lines.push("$label ${std.json.encode(result)}\n")
+    }
+    Answer { output: lines }
+}

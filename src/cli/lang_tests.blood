@@ -1,0 +1,139 @@
+namespace sangulum_build.lang
+
+priv const MANIFEST: str = "fixtures/diamond/BUILD.sangulum"
+
+@derive(Eq, Show)
+priv struct Outcome {
+    status: u8,
+    stdout: str,
+    stderr: str,
+}
+
+/// Runs an operation with `input` on stdin.
+priv fn invoke(args: Vec<str>, input: str) -> Outcome needs { std.sys.Fs } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let status = execute(args)
+        Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+/// The output of an operation that ends with `status` and reports nothing.
+priv fn output(args: Vec<str>, input: str, status: u8) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.Malformed } {
+    let outcome = invoke(args, input)?
+    assert outcome.status == status
+    assert outcome.stderr == ""
+    outcome.stdout
+}
+
+/// Requires that an operation is refused with this message and prints no result.
+priv fn assert_refused(args: Vec<str>, input: str, message: str) needs { std.sys.Fs, std.test.Asserts } fails { std.Malformed } {
+    let outcome = invoke(args, input)?
+    assert outcome.status == 2
+    assert outcome.stdout == ""
+    assert outcome.stderr.split("\n")[0] == "error: $message"
+}
+
+test "the diamond is proved before its edit and refuted after it" {
+    provide { std.sys.SystemFs } {
+        let text = output(["demo"], "", 0)?
+        assert text.starts_with("base {\"verdict\":\"proved\"")
+        assert text.contains("\ncandidate {\"verdict\":\"refuted\"")
+        let source = std.sys.Fs.read_text(EXAMPLE)?
+        let claim = read_claim(source)?
+        assert claim.base == sangulum_build.proof.diamond_input().base
+        assert claim.candidate == sangulum_build.proof.diamond_input().candidate
+        assert demo(source.replace("proved", "forged").replace("refuted", "forged"))?.output == text
+    }
+}
+
+test "an example that is no claim is refused" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(EXAMPLE)?
+        let example = std.json.decode<Example>(source)?
+        for (op, target, dependency) in [("remove_dependency", "parser", "formatter"), ("add_dependency", "missing", "core"), ("add_dependency", "parser", "parser")] {
+            example.edit = sangulum_build.proof.Edit { op: op.clone(), target: target.clone(), dependency: dependency.clone() }
+            assert (try demo(std.json.encode(example))).err().map { move problem => problem.code } == .Some("invalid_claim")
+        }
+        assert (try demo("{}")).err().map { move problem => problem.code } == .Some("invalid_claim")
+    }
+}
+
+test "a manifest that would outgrow the size limit is not formatted" {
+    provide { std.sys.SystemFs } {
+        let dense = std.text.repeat("target a{rule\"\"entry\"\"inputs[]tests[]outputs[]needs[]}", 12_000)
+        assert dense.len() < 1_048_576
+        assert_refused(["fmt"], dense, "invalid_manifest: BUILD.sangulum: the manifest has more than 1048576 bytes")?
+    }
+}
+
+test "a certificate holds only byte for byte" {
+    provide { std.sys.SystemFs } {
+        let certificate = output(["certificate"], "", 0)?
+        assert (sangulum_build.proof.issue_certificate(sangulum_build.proof.diamond_input())).ok() == .Some(certificate.clone())
+        let result = output(["verify"], certificate, 1)?
+        assert result.starts_with("{\"verdict\":\"refuted\"")
+        assert result.contains("\"path\":[\"formatter\",\"parser\"]")
+        let forged = certificate.replace("\"refuted\"", "\"proved\"")
+        assert forged != certificate
+        for invalid in [forged, certificate.trim(), "$certificate\n", ""] {
+            assert output(["verify"], invalid, 2)?.starts_with("{\"verdict\":\"invalid\"")
+        }
+        let long = std.text.repeat("x", 1_048_577)
+        assert_refused(["verify"], long, "invalid_input: cannot read stdin or it exceeds 1048576 bytes")?
+    }
+}
+
+test "a granted edit breaks the promise of the other side after the merge" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let base = std.sys.Fs.read_text(MANIFEST)?
+        assert output(["impact", MANIFEST], std.sys.Fs.read_text("examples/policy.json")?, 0)?.starts_with("{\"verdict\":\"proved\"")
+        let identity = output(["id"], base, 0)?.trim()
+        let edit: Vec<str> = ["add_dependency", identity.clone(), "parser", "formatter", "examples/grant.json"]
+        let edited = output(edit, base, 0)?
+        assert_refused(edit, edited, "stale_base: the manifest is not the version `$identity`, read it again")?
+        let right = temp.join("right")?
+        std.sys.write_text(right, edited)?
+        let report = output(["merge", MANIFEST, MANIFEST, right.clone(), right], std.sys.Fs.read_text("examples/obligations.json")?, 1)?
+        assert report.starts_with("{\"verdict\":\"refuted\"")
+        assert report.contains("\"path\":[\"formatter\",\"parser\"]")
+    }
+}
+
+test "an edit without its grant prints no manifest" {
+    provide { std.sys.SystemFs } {
+        let base = std.sys.Fs.read_text(MANIFEST)?
+        let identity = sangulum_build.changes.identity(base)
+        let args: Vec<str> = ["add_dependency", identity, "compiler", "formatter", "examples/grant.json"]
+        assert_refused(args, base, "not_granted: the grant does not allow `compiler` to need `formatter`")?
+    }
+}
+
+test "a manifest is formatted and reduced to its graph" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(MANIFEST)?
+        assert output(["fmt"], "  ${source.replace("    ", "\t")}", 0)? == source
+        let core = "{\"name\":\"core\",\"inputs\":[\"package.blood\",\"package.lock\",\"src/core.blood\"],\"deps\":[]}"
+        assert output(["graph"], source, 0)?.contains(core)
+    }
+}
+
+test "wrong input is refused without a result" {
+    provide { std.sys.SystemFs } {
+        assert_refused(["fmt"], "target parser {", "invalid_manifest: BUILD.sangulum:1:16: target `parser`: expected a field or `}`, found the end of the file")?
+        assert_refused([], "", "usage: missing operation")?
+        assert_refused(["lower"], "", "usage: unknown operation `lower`")?
+        assert_refused(["fmt", "x"], "", "usage: unexpected operand `x`")?
+        assert_refused(["impact"], "", "usage: operation `impact` needs FILE")?
+        assert_refused(["impact", "/absent"], "", "invalid_input: cannot read `/absent`: No such file or directory")?
+        assert_refused(["a\u{1b}[2J"], "", r"usage: unknown operation `a\u001b[2J`")?
+    }
+}
+
+test "a result that cannot be written is a fault" {
+    provide { std.sys.SystemFs } {
+        provide { std.sys.Stdio.Full } { assert execute(["demo"]) == 2 }
+    }
+}

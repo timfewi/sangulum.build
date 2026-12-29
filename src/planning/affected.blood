@@ -74,7 +74,7 @@ priv fn find_roots(project: str) -> Vec<str> needs { std.sys.Fs } fails { sangul
 
 /// The path of `path` relative to the project, of which `roots` are the absolute paths.
 priv fn relative_name(path: str, roots: Vec<str>) -> str fails { sangulum_build.Problem } {
-    let quoted = sangulum_build.manifest.quote(path)
+    let quoted = sangulum_build.language.quote(path)
     if path.is_empty() { fail sangulum_build.problem("usage", "changed path $quoted is empty") }
     let names: Vec<str> = if std.path.is_abs(path) { roots.map { root => std.path.relative(root, path) } } else { [std.path.normalize(path)] }
     for name in names {

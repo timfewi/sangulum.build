@@ -54,13 +54,17 @@ priv struct Inputs {
 pub fn resolve(move manifest: sangulum_build.manifest.Manifest) -> Graph fails { sangulum_build.Problem } {
     let deps = find_deps(manifest.targets)?
     let order = sort_by_needs(deps)
-    if order.len() < deps.len() {
-        let names = find_cycle(deps, order).map { at => manifest.targets[at].name.clone() }
-        names.push(names[0].clone())
-        fail sangulum_build.problem("cycle", "dependencies form a cycle: ${std.text.join(names, " -> ")}")
-    }
+    let cycle = name_cycle(manifest.targets, deps, order)
+    if !cycle.is_empty() { fail sangulum_build.problem("cycle", "dependencies form a cycle: ${std.text.join(cycle, " -> ")}") }
     check_collisions(manifest.targets)?
     Graph { manifest, deps, order }
+}
+
+/// One cycle of `manifest` as the names along it in dependency order. The first name is also the last.
+/// Empty if there is no cycle. Every dependency must exist.
+pub fn find_cycle(manifest: sangulum_build.manifest.Manifest) -> Vec<str> fails { sangulum_build.Problem } {
+    let deps = find_deps(manifest.targets)?
+    name_cycle(manifest.targets, deps, sort_by_needs(deps))
 }
 
 /// The actions that build and test the target `name` and everything that it depends on. Each comes
@@ -83,7 +87,7 @@ pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Pro
             needs: needs[at].map { need => steps[need].id.clone() },
             inputs: inputs.sets[step.target].to_vec().map { file => inputs.files[file].clone() },
             outputs: if step.kind == .Build { target.outputs.clone() } else { [] },
-            command: command(target, step.kind),
+            command: sangulum_build.rules.command(target, step.kind),
         })
     }
     actions
@@ -92,24 +96,12 @@ pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Pro
 /// The position of the target that a caller asks for by name.
 pub fn find_target(graph: Graph, name: str) -> u64 fails { sangulum_build.Problem } {
     find(graph.manifest.targets, name) catch {
-        NotFound => fail sangulum_build.problem("unknown_target", "the manifest has no target ${sangulum_build.manifest.quote(name)}"),
+        NotFound => fail sangulum_build.problem("unknown_target", "the manifest has no target ${sangulum_build.language.quote(name)}"),
     }
 }
 
 /// For each target of `graph` those that depend on it directly, sorted.
 pub fn users(graph: Graph) -> Vec<Vec<u64>> { find_users(graph.deps) }
-
-/// The fixed commands of each rule.
-priv fn command(target: sangulum_build.manifest.Target, kind: Kind) -> Vec<str> {
-    match (target.rule, kind) {
-        (.BloodProgram, .Build) => ["blood", "--frozen", "build", target.entry.clone(), "--dev", "-o", target.outputs[0].clone()],
-        (.BloodProgram, .Test) => {
-            let words: Vec<str> = ["blood", "--frozen", "test"]
-            words.append_cloned(target.tests)
-            words
-        },
-    }
-}
 
 priv fn find(targets: Vec<sangulum_build.manifest.Target>, name: str) -> u64 fails { NotFound } {
     std.slice.binary_search_by(targets) { target => target.name.cmp(name) }?
@@ -161,10 +153,18 @@ priv fn sort_by_needs(needs: Vec<Vec<u64>>) -> Vec<u64> {
     order
 }
 
+/// The names along one cycle, closed by its first one, or nothing if `order` has every target.
+priv fn name_cycle(targets: Vec<sangulum_build.manifest.Target>, deps: Vec<Vec<u64>>, order: Vec<u64>) -> Vec<str> {
+    if order.len() == deps.len() { return [] }
+    let names = walk_cycle(deps, order).map { at => targets[at].name.clone() }
+    names.push(names[0].clone())
+    names
+}
+
 /// One cycle in dependency order, starting at its smallest target. `order` lacks the targets that
 /// are on a cycle or lead to one. Each of them depends on another one of them, so following these
 /// dependencies for as many steps as there are targets ends on a cycle.
-priv fn find_cycle(deps: Vec<Vec<u64>>, order: Vec<u64>) -> Vec<u64> {
+priv fn walk_cycle(deps: Vec<Vec<u64>>, order: Vec<u64>) -> Vec<u64> {
     let sorted = Vec.filled(deps.len(), false)
     for at in order { sorted[at] = true }
     let next = deps.map { list => list.filter { dep => !sorted[dep] }.get_cloned(0) ?? 0 }
@@ -192,8 +192,8 @@ priv fn check_collisions(targets: Vec<sangulum_build.manifest.Target>) fails { s
         let (path, owner) = outputs[i - 1]
         let (other_path, other_owner) = outputs[i]
         if sangulum_build.manifest.overlaps(path, other_path) {
-            let first = "output ${sangulum_build.manifest.quote(path)} of target `$owner`"
-            let second = "output ${sangulum_build.manifest.quote(other_path)} of target `$other_owner`"
+            let first = "output ${sangulum_build.language.quote(path)} of target `$owner`"
+            let second = "output ${sangulum_build.language.quote(other_path)} of target `$other_owner`"
             fail sangulum_build.problem("output_collision", "$first collides with $second")
         }
     }

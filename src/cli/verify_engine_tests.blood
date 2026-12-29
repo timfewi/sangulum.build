@@ -1,0 +1,180 @@
+namespace sangulum_build
+
+test "verify answers with every planned action, its result and the artifacts" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let build = "{\"id\":\"core:build\",\"target\":\"core\",\"kind\":\"build\",\"needs\":[],\"inputs\":[\"package.blood\",\"package.lock\",\"src/core.blood\"],\"outputs\":[\"build/core\"],\"command\":[\"blood\",\"--frozen\",\"build\",\"diamond.core.main\",\"--dev\",\"-o\",\"build/core\"]"
+        let tested = "{\"id\":\"core:test\",\"target\":\"core\",\"kind\":\"test\",\"needs\":[],\"inputs\":[\"package.blood\",\"package.lock\",\"src/core.blood\"],\"outputs\":[],\"command\":[\"blood\",\"--frozen\",\"test\",\"src/core.blood\"]"
+        // SHA-256 of "core\n".
+        let sha256 = "d1e6e9f24df974e4c75706d8dd4728911b230bb7162cdfe2689ef4b487263835"
+        let json = request(project, ["verify", "core", "--json"])?
+        let actions = "[$build,\"decision\":\"executed\",\"reason\":\"unverified_recipe\",\"exit_code\":0},$tested,\"decision\":\"executed\",\"reason\":\"tests_always_run\",\"exit_code\":0,\"tests\":{\"executed\":2,\"passed\":2,\"failed\":0,\"cached\":0}}]"
+        assert json == Outcome {
+            status: 0,
+            stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":true,\"target\":\"core\",\"actions\":$actions,\"artifacts\":[{\"path\":\"build/core\",\"sha256\":\"$sha256\"}]}\n",
+            stderr: "",
+        }
+        let outputs = "${project.home}/outputs"
+        assert !std.sys.Fs.exists(outputs)?
+        let args = ["verify", "core", "--json", "--keep-outputs", "my.run-1"].to_vec()
+        assert request(project, args)? == json
+        let file = "$outputs/my.run-1/build/core"
+        assert std.sys.Fs.read_text(file)? == "core\n"
+        std.sys.write_text(file, "mine")?
+        assert request(project, args)?.status == 2
+        assert std.sys.Fs.read_text(file)? == "mine"
+        std.sys.Fs.make_dir_all("$outputs/empty")?
+        std.sys.Fs.symlink("$outputs/absent", "$outputs/link")?
+        for name in ["empty", "link"] {
+            assert request(project, ["verify", "core", "--keep-outputs", name.clone()])?.status == 2
+        }
+        assert std.sys.Fs.list("$outputs/empty")?.is_empty()
+        assert std.sys.Fs.read_link("$outputs/link")? == "$outputs/absent"
+        let text = "core:build: executed (unverified_recipe)\ncore:test: executed (tests_always_run)\nbuild/core: sha256 $sha256\n"
+        assert request(project, ["verify", "core"])? == Outcome { status: 0, stdout: text, stderr: "" }
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
+test "verify reports a failed command with all planned actions and no artifacts" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        let json = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
+        assert json.status == 1
+        assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
+        assert json.stderr == "`parser:test` failed with exit code 1\nbad: assert failed\n"
+        assert json.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")
+        assert json.stdout.ends_with("}]}\n") && !json.stdout.contains("\"artifacts\"")
+        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+        let actions = sangulum_build.graph.expand(graph, "compiler")?
+        let at: u64 = 0
+        for action in actions {
+            let planned = std.json.encode(action)
+            at = json.stdout.find_from("${planned[0..planned.len() - 1]},\"decision\":", at)? + 1
+        }
+        assert std.json.Value.parse(json.stdout)?.get("actions")?.len() == actions.len()
+        assert json.stdout.contains("\"decision\":\"skipped\",\"reason\":\"need_failed\",\"exit_code\":null}")
+        let text = request(project, ["verify", "compiler"])?
+        assert text == Outcome {
+            status: 1,
+            stdout: "compiler:test: executed (tests_always_run)\ncore:build: executed (unverified_recipe)\ncore:test: executed (tests_always_run)\nparser:build: executed (unverified_recipe)\nparser:test: failed (command_failed)\ncompiler:build: skipped (need_failed)\n",
+            stderr: "${json.stderr}error: check_failed: failed: parser:test\n",
+        }
+    }
+}
+
+test "a signal ends verify with its number and leaves nothing" {
+    provide { sangulum_build.workspace.Machine } {
+        let calls: Vec<(std.sys.Signal, Vec<str>)> = [(.Int, ["verify", "core"]), (.Term, ["verify", "core", "--json"])]
+        for (signal, args) in calls {
+            let temp = std.test.TempDir.with_prefix("sangulum-build")?
+            defer std.test.TempDir.close_quiet(move temp)
+            let project = sangulum_build.verify.create_project(temp, [])?
+            provide { sangulum_build.workspace.Raised(project.log.clone(), signal) } {
+                let outcome = request(project, args)?
+                assert std.sys.Fs.exists(project.log)?
+                assert outcome.status == 128 + signal.number().to_u8()
+                let message = "stopped by signal ${signal.number()}"
+                if args.len() == 2 {
+                    assert outcome.stdout == "" && outcome.stderr == "error: interrupted: $message\n"
+                } else {
+                    assert outcome.stdout == "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"interrupted\",\"message\":\"$message\"}}\n"
+                    assert outcome.stderr == ""
+                }
+            }
+            assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+        }
+    }
+}
+
+/// The real Engine, which refuses the last step of every removal while the file `stuck` is beside it.
+priv const STUCK: str = r#"#!/bin/sh
+if [ "$2" = gc ] && [ -e "$0.stuck" ]; then
+    echo '{"schema_version":1,"operation":"gc","ok":false,"error":{"code":"busy","message":"in use"}}'
+    exit 1
+fi
+exec "REAL" "$@"
+"#
+
+test "cleanup failure preserves a failed check or an interruption and allows recovery" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        sangulum_build.workspace.install(temp.path(), "engine", STUCK.replace("REAL", std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
+        let engine = temp.join("engine")?
+        sangulum_build.workspace.write(temp.path(), "engine.stuck", "")?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", engine)?) } {
+            provide { sangulum_build.workspace.Hurried } {
+                let closed = request(project, ["verify", "core", "--json", "--keep-outputs", "closed"])?
+                let first = "${project.home}/runs/${sangulum_build.workspace.list_runs(project.home)?[0]}"
+                let trouble = "the run `$first` was not removed: the state `$first/home` is still in use; a later request removes it"
+                assert closed == Outcome {
+                    status: 1,
+                    stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"cleanup_failed\",\"message\":\"$trouble\"}}\n",
+                    stderr: "$trouble\n",
+                }
+                let failed = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
+                assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
+                assert failed.status == 1
+                assert failed.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")
+                assert std.json.Value.parse(failed.stdout)?.get("actions")?.len() == 6
+                assert failed.stdout.contains("\"decision\":\"failed\",\"reason\":\"command_failed\",\"exit_code\":1")
+                assert failed.stdout.contains("\"decision\":\"skipped\",\"reason\":\"need_failed\",\"exit_code\":null")
+                assert !failed.stdout.contains("\"artifacts\"")
+                assert failed.stdout.contains("\"tests\":{\"executed\":2,\"passed\":1,\"failed\":1,\"cached\":0}")
+                let pending = sangulum_build.workspace.list_runs(project.home)?
+                assert pending.len() == 2
+                for run in pending { assert failed.stderr.contains("the run `${project.home}/runs/$run` was not removed: ") }
+                std.sys.Fs.remove(project.log)?
+                provide { sangulum_build.workspace.Raised(project.log.clone(), .Term) } {
+                    let stopped = request(project, ["verify", "core", "--json"])?
+                    assert stopped.status == 143 && stopped.stdout.contains("\"error\":{\"code\":\"interrupted\",\"message\":\"stopped by signal 15\"}}")
+                    let runs = sangulum_build.workspace.list_runs(project.home)?
+                    assert runs.len() == 3
+                    for run in runs { assert stopped.stderr.contains("the run `${project.home}/runs/$run` was not removed: ") }
+                }
+            }
+            std.sys.Fs.remove("$engine.stuck")?
+            let next = request(project, ["verify", "core", "--json"])?
+            assert next.status == 0 && next.stderr == ""
+            assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+        }
+    }
+}
+
+test "cleanup failure in text mode reports the run and preserves failed actions" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        let baseline = request(project, ["verify", "compiler"])?
+        assert baseline.status == 1 && baseline.stdout.contains("compiler:build: skipped (need_failed)")
+        sangulum_build.workspace.install(temp.path(), "engine", STUCK.replace("REAL", std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
+        let engine = temp.join("engine")?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", engine)?) } {
+            for target in ["core", "compiler"] {
+                sangulum_build.workspace.write(temp.path(), "engine.stuck", "")?
+                let result = provide { sangulum_build.workspace.Hurried } { request(project, ["verify", target.clone()])? }
+                let runs = sangulum_build.workspace.list_runs(project.home)?
+                assert runs.len() == 1 && result.status == 1
+                let trouble = "the run `${project.home}/runs/${runs[0]}` was not removed: "
+                if target == "core" {
+                    assert result.stdout == "" && result.stderr.contains("error: cleanup_failed: $trouble")
+                } else {
+                    assert result.stdout == baseline.stdout
+                    assert result.stderr.contains("`parser:test` failed with exit code 1")
+                    assert result.stderr.contains(trouble) && result.stderr.ends_with("error: check_failed: failed: parser:test\n")
+                }
+                std.sys.Fs.remove("$engine.stuck")?
+                let next = request(project, ["verify", "core"])?
+                assert next.status == 0 && next.stderr == ""
+                assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+            }
+        }
+    }
+}

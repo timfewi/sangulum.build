@@ -222,7 +222,7 @@ priv fn discard(move client: sangulum_build.engine.Client, move claim: Claim)
     client.close()?
 }
 
-priv fn report(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(sangulum_build.manifest.escape_controls(message)) }
+priv fn report(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(sangulum_build.language.escape_controls(message)) }
 
 /// Imports the commit as the base of the run. Its files are only needed to see which outputs would
 /// replace one of them. A file that Git's attribute `export-ignore` keeps out of archives is missing
@@ -724,7 +724,7 @@ priv fn remove_home(home: str, deadline: u64, is_held: () -> bool)
     }
 }
 
-priv fn quote(text: str) -> str { sangulum_build.manifest.quote(text) }
+priv fn quote(text: str) -> str { sangulum_build.language.quote(text) }
 
 priv fn unsafe_output(target: str, output: str, fault: str) -> sangulum_build.Problem {
     invalid("output ${quote(output)} of target `$target` $fault")

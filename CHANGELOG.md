@@ -7,16 +7,18 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Added
 
-- The [Language CLI](language/) lowers `BUILD.sangulum` to JSON, applies
-  typed edits and checks graph impact and merge obligations.
-
+- Sangulum Build builds and tests itself. `just build` requires that two
+  generations of its programs are the same bytes.
+- `sangulum-lang` formats `BUILD.sangulum`, applies granted edits and checks
+  impact claims and merge obligations. Manifests can have comments.
+- `nix develop` provides the Sangulum Engine for `verify`.
 - `verify TARGET --keep-outputs NAME` keeps independent, writable
   executables after a successful verification.
 - Concurrent `verify` requests can share eligible builds. A request that
   picks up a verified result after a miss reports `joined`.
 - `verify` can reuse eligible local builds. Reports explain each build
   decision. Tests still run on every request.
-- Define Blood targets and their dependencies in `sangulum-build.json`.
+- Define Blood targets and their dependencies in `BUILD.sangulum`.
   Run `plan` to inspect build and test commands before executing them.
 - Use `affected` to list targets touched by an edit and `explain` to trace
   the shortest dependency path to a particular target.
@@ -26,7 +28,17 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Changed
 
-- Both packages and the supported build cache recipe now use Blood 0.0.26.
+- The manifest is now `BUILD.sangulum`. To migrate `sangulum-build.json`, write
+  each target as in the [reference](docs/cli.md#manifest) and rename `deps` to
+  `needs`. Messages about the manifest start with its line and column.
+- `language/` is part of the package. `just build` builds both programs.
+- `sangulum-lang` without an operation prints its usage and exits with 2. Run
+  `sangulum-lang demo` for the example.
+- The package and the supported build cache recipe now use Blood 0.0.26.
+
+### Removed
+
+- The JSON manifest and the operations `lower` and `to-source`.
 
 ### Fixed
 

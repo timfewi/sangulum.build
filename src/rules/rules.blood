@@ -1,0 +1,31 @@
+/// What each rule demands of a target and which commands it stands for. A manifest names a rule and never
+/// contains a command of its own, so everything that Build can run is written down here.
+namespace sangulum_build.rules
+
+/// The rule that a target names.
+pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manifest.Rule fails { sangulum_build.language.Fault } {
+    let name = target.rule
+    if name.value == "blood-program" { return .BloodProgram }
+    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, the only rule is `blood-program`"
+    fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
+}
+
+/// Checks what only `rule` knows about `target`, which is `declared` as a well-formed value.
+pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    match rule {
+        .BloodProgram => check_blood_program(declared, target)?,
+    }
+}
+
+/// The literal arguments of an action, starting with the program.
+pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+    match (target.rule, kind) {
+        (.BloodProgram, .Build) => ["blood", "--frozen", "build", target.entry.clone(), "--dev", "-o", target.outputs[0].clone()],
+        (.BloodProgram, .Test) => {
+            let words: Vec<str> = ["blood", "--frozen", "test"]
+            words.append_cloned(target.tests)
+            words
+        },
+    }
+}

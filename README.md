@@ -16,13 +16,12 @@ Sangulum Engine. Use `verify` only with [trusted projects](SECURITY.md).
 ## Quick start
 
 On Linux x86-64-v3 with Nix flakes enabled, enter the development shell
-at the repository root. It provides Blood 0.0.26 and Clang 23.1.7.
+at the repository root. It provides Blood 0.0.26, Clang 23.1.7 and the
+[Sangulum Engine](https://github.com/timfewi/sangulum.engine).
 
 ```sh
 nix develop
-export BLOOD_CC="$(command -v clang)"
-mkdir -p build
-blood --frozen build -o build/sangulum-build
+just build
 build/sangulum-build affected --project fixtures/diamond --changed src/parser.blood
 ```
 
@@ -41,7 +40,7 @@ inspect the build and test actions in order.
 ## Using your own project
 
 Define targets, inputs and dependencies in
-[`sangulum-build.json`](fixtures/diamond/sangulum-build.json) at the project root.
+[`BUILD.sangulum`](fixtures/diamond/BUILD.sangulum) at the project root.
 Run the CLI there or pass `--project DIR`. Add `--json` for machine-readable output.
 
 | Command | What it does |
@@ -49,7 +48,7 @@ Run the CLI there or pass `--project DIR`. Add `--json` for machine-readable out
 | `affected --changed PATH` | Lists targets affected by a change. |
 | `explain TARGET --changed PATH` | Shows why a target is affected or independent. |
 | `plan TARGET` | Lists build and test actions in order. |
-| `engine` | Checks the [Sangulum Engine](https://github.com/timfewi/sangulum-engine) backend. |
+| `engine` | Checks the backend of the Engine. |
 | `verify TARGET` | Reuses verified builds when possible and runs every test afresh. |
 
 Only `engine` and `verify` need the Engine. See the [CLI reference](docs/cli.md)
@@ -57,21 +56,29 @@ for the manifest format, [verification setup](docs/cli.md#verify) and JSON examp
 Add [`--keep-outputs NAME`](docs/cli.md#keeping-executables) to `verify`
 to keep private, writable copies of the executables.
 
-## Experimental language
+## Building itself
 
-The [language CLI](language/) converts `BUILD.sangulum` to a Build manifest
-and checks how edits affect the declared graph. Try it from the repository
-root in the same development shell.
+Sangulum Build is one of its own projects. [`BUILD.sangulum`](BUILD.sangulum)
+declares both of its programs, and `verify` builds and tests them like any other.
+`just build` bootstraps it from Blood, lets the result build itself twice and
+compares the bytes.
+
+## Checking agent edits
+
+`sangulum-lang` formats `BUILD.sangulum`, applies single edits that a host has
+granted and checks whether the promised impact of an edit still holds after a merge.
+This part is experimental. See the [language guide](docs/language/README.md).
 
 ```sh
-cd language
-just build
-build/sangulum-lang lower < examples/build/BUILD.sangulum
+build/sangulum-lang impact fixtures/diamond/BUILD.sangulum < examples/policy.json
 ```
 
 ## License
 
-Sangulum Build uses [Apache 2.0](LICENSE). The bundled
+Copyright 2026 Tim Witter
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE)
+for attributions. The bundled
 [Blood skill](.agents/skills/blood/SKILL.md) comes from
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/v0.0.26/skills/blood)
 under the [MIT license](.agents/skills/BLOOD-LICENSE.txt).

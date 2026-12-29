@@ -210,7 +210,7 @@ priv fn judge(action: sangulum_build.graph.Action, outcome: sangulum_build.works
     let report = read_report(outcome)
     if !succeeded {
         std.sys.Stdio.eprintln("`${action.id}` failed with exit code ${outcome.exit_code}")
-        for line in diagnose(outcome, report) { std.sys.Stdio.eprintln(sangulum_build.manifest.escape_controls(line)) }
+        for line in diagnose(outcome, report) { std.sys.Stdio.eprintln(sangulum_build.language.escape_controls(line)) }
     } else if is_test {
         let faults: Vec<str> = match report {
             .Ok(found) => find_faults(found),

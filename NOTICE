@@ -1,0 +1,8 @@
+Sangulum Build
+Copyright 2026 Tim Witter
+
+Licensed under the Apache License, Version 2.0.
+
+This repository bundles the Blood skill in .agents/skills/blood, which comes
+from https://github.com/anomalyco/blood under the MIT license. Its text is in
+.agents/skills/BLOOD-LICENSE.txt.

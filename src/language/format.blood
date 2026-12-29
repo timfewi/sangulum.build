@@ -1,0 +1,59 @@
+/// The one layout of `BUILD.sangulum`. Formatting keeps the order of targets and list entries and every
+/// comment. It puts the fields into the order of `FIELDS`, so formatting a second time changes nothing.
+namespace sangulum_build.language
+
+/// A list that would make its line longer than this gets a line for each entry.
+priv const MAX_LINE: u64 = 100
+
+priv const INDENT: str = "    "
+
+/// Writes `source` in the standard layout.
+pub fn format(source: Source) -> str {
+    let out = ""
+    for target in source.targets {
+        if !out.is_empty() { out.push("\n") }
+        push_comments(mut out, target.name.comments, "")
+        out.push("target ${target.name.value} {\n")
+        push_text(mut out, "rule", target.rule)
+        push_text(mut out, "entry", target.entry)
+        push_list(mut out, "inputs", target.inputs) { item => std.json.encode(item) }
+        push_list(mut out, "tests", target.tests) { item => std.json.encode(item) }
+        push_list(mut out, "outputs", target.outputs) { item => std.json.encode(item) }
+        push_list(mut out, "needs", target.needs) { item => item.clone() }
+        push_comments(mut out, target.trailing, INDENT)
+        out.push("}\n")
+    }
+    if !source.trailing.is_empty() {
+        if !out.is_empty() { out.push("\n") }
+        push_comments(mut out, source.trailing, "")
+    }
+    out
+}
+
+priv fn push_comments(mut out: str, comments: Vec<str>, indent: str) {
+    for comment in comments { out.push(if comment.is_empty() { "\n" } else { "$indent$comment\n" }) }
+}
+
+priv fn push_text(mut out: str, field: str, text: Text) {
+    push_comments(mut out, text.comments, INDENT)
+    out.push("$INDENT$field ${std.json.encode(text.value)}\n")
+}
+
+/// Writes a list on one line if it is short and nothing in it has a comment.
+priv fn push_list(mut out: str, field: str, list: List, encode: (str) -> str) {
+    push_comments(mut out, list.comments, INDENT)
+    let items = list.items.map { item => encode(item.value) }
+    let line = "$INDENT$field [${std.text.join(items, ", ")}]"
+    let has_comment = !list.trailing.is_empty() || list.items.any { item => !item.comments.is_empty() }
+    if !has_comment && line.len() <= MAX_LINE {
+        out.push("$line\n")
+        return
+    }
+    out.push("$INDENT$field [\n")
+    for i in 0..items.len() {
+        push_comments(mut out, list.items[i].comments, "$INDENT$INDENT")
+        out.push("$INDENT$INDENT${items[i]},\n")
+    }
+    push_comments(mut out, list.trailing, "$INDENT$INDENT")
+    out.push("$INDENT]\n")
+}

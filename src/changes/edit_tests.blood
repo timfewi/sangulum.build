@@ -1,0 +1,101 @@
+namespace sangulum_build.changes
+
+const DIAMOND: str = "fixtures/diamond/BUILD.sangulum"
+
+priv fn edge(target: str, dependency: str) -> sangulum_build.proof.Edit {
+    sangulum_build.proof.Edit { op: "add_dependency", target: target.clone(), dependency: dependency.clone() }
+}
+
+/// The code of the refusal of an edit that names the right base and has a matching grant.
+priv fn refusal(source: str, target: str, dependency: str) -> str {
+    let result = try apply(source, identity(source), edge(target, dependency), edge(target, dependency))
+    match result {
+        .Ok(_) => "",
+        .Err(problem) => problem.code.clone(),
+    }
+}
+
+test "an edit changes only the needs of its target" {
+    provide { std.sys.SystemFs } {
+        let source = "// Kept.\n${std.sys.Fs.read_text(DIAMOND)?}".replace("\n", "\r\n")
+        let allowed = edge("parser", "formatter")
+        let edited = apply(source, identity(source), edge("parser", "formatter"), allowed)?
+        assert edited != source
+        assert edited.replace("[core, formatter]", "[core]") == source
+    }
+}
+
+test "an edit fills an empty list" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?.replace("needs [parser]", "needs [ ]")
+        let edited = apply(source, identity(source), edge("compiler", "core"), edge("compiler", "core"))?
+        assert edited == source.replace("needs [ ]", "needs [core ]")
+    }
+}
+
+test "an edit goes behind the last entry, not behind its comma" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?.replace("needs [parser]", "needs [\n        parser,\n        // More.\n    ]")
+        let edited = apply(source, identity(source), edge("compiler", "core"), edge("compiler", "core"))?
+        assert edited == source.replace("parser,\n", "parser, core,\n")
+    }
+}
+
+test "an edit cannot outgrow the size limit" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?
+        let added = ", formatter".len()
+        let full = "$source${std.text.repeat(" ", 1_048_576 - added - source.len())}"
+        let allowed = edge("parser", "formatter")
+        assert apply(full, identity(full), edge("parser", "formatter"), allowed)?.len() == 1_048_576
+        assert refusal("$full ", "parser", "formatter") == "invalid_manifest"
+    }
+}
+
+test "a stale base is refused before anything else" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?
+        let allowed = edge("parser", "formatter")
+        let edited = apply(source, identity(source), edge("parser", "formatter"), allowed)?
+        let stale = (try apply(edited, identity(source), edge("parser", "formatter"), allowed)).err()
+        assert stale.map { move problem => problem.code } == .Some("stale_base")
+        assert apply(edited, identity(edited), edge("parser", "formatter"), allowed)? == edited
+    }
+}
+
+test "an edit needs a grant for exactly this edge" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?
+        let other = edge("parser", "formatter")
+        other.op = "remove_dependency"
+        for given in [edge("parser", "compiler"), edge("compiler", "formatter"), other] {
+            let refused = (try apply(source, identity(source), edge("parser", "formatter"), given)).err()
+            assert refused.map { move problem => problem.code } == .Some("not_granted")
+        }
+    }
+}
+
+test "an edit cannot create or hide a fault" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text(DIAMOND)?
+        assert refusal(source, "parser", "formatter") == ""
+        assert refusal(source, "parser", "compiler") == "cycle"
+        assert refusal(source, "parser", "absent") == "missing_dependency"
+        assert refusal(source, "absent", "core") == "unknown_target"
+        assert refusal(source, "parser", "a, b") == "missing_dependency"
+        assert refusal(source, "compiler", "core, formatter") == "invalid_manifest"
+        assert refusal(source, "parser", "core] needs [core") == "invalid_manifest"
+        for (from, to, code) in [
+            ("needs [core]", "needs [core] needs []", "invalid_manifest"),
+            ("target formatter", "target parser", "invalid_manifest"),
+            ("diamond.core.main", "invalid", "invalid_manifest"),
+            ("build/parser", "src/core.blood", "invalid_manifest"),
+            ("build/parser", "build/compiler", "output_collision"),
+            ("\"src/core.blood\"]\n    tests", "\"src/core.blood\", \"src\"]\n    tests", "inexact_inputs"),
+            ("\"src/core.blood\"]\n    tests", "\"src/core.blood\", \"BUILD.sangulum/x\"]\n    tests", "inexact_inputs"),
+        ] {
+            assert source.contains(from)
+            assert refusal(source.replace(from, to), "parser", "formatter") == code
+        }
+    }
+}

@@ -47,56 +47,68 @@ response strictly. The Engine's diagnostics go to stderr.
 | `engine_unsupported`      | The answer has another schema version than 1.                                                                                                             |
 
 Additional fields are ignored. The adapter was checked against Engine revision
-`8b62c2d04e2c8c23394c741b7170b4711cfcb4c6` and its `docs/cli-v1.md`.
+`5b3a1c8dd42a226b630e325b92e9c785b19dc81c` and its `docs/cli-v1.md`. The flake pins
+the same revision.
 
 ## Manifest
 
-A project describes its targets in `sangulum-build.json` in its root directory. A
+A project describes its targets in `BUILD.sangulum` in its root directory. A
 target is a result that you can ask for by name, as in [`plan parser`](#plan).
 
 The [diamond fixture](../fixtures/diamond) is a small Blood project with four
 targets. This is its manifest without `formatter` and `compiler`, which look like
 `parser`:
 
-```json
-{
-  "schema_version": 1,
-  "targets": {
-    "core": {
-      "rule": "blood-program",
-      "entry": "diamond.core.main",
-      "inputs": ["package.blood", "package.lock", "src/core.blood"],
-      "tests": ["src/core.blood"],
-      "outputs": ["build/core"],
-      "deps": []
-    },
-    "parser": {
-      "rule": "blood-program",
-      "entry": "diamond.parser.main",
-      "inputs": ["package.blood", "package.lock", "src/parser.blood"],
-      "tests": ["src/parser.blood"],
-      "outputs": ["build/parser"],
-      "deps": ["core"]
-    }
-  }
+```text
+target core {
+    rule "blood-program"
+    entry "diamond.core.main"
+    inputs ["package.blood", "package.lock", "src/core.blood"]
+    tests ["src/core.blood"]
+    outputs ["build/core"]
+    needs []
+}
+
+target parser {
+    rule "blood-program"
+    entry "diamond.parser.main"
+    inputs ["package.blood", "package.lock", "src/parser.blood"]
+    tests ["src/parser.blood"]
+    outputs ["build/parser"]
+    needs [core]
 }
 ```
 
-The file holds one JSON object with `schema_version`, which is always `1`, and
-`targets`, which maps the name of each target to its declaration. A declaration
-has exactly these keys. All of them are required:
+The file holds one or more targets. Each has exactly these fields. All of them are
+required, once each:
 
-| Key       | Value                                                                                                                 |
+| Field     | Value                                                                                                                 |
 | --------- | --------------------------------------------------------------------------------------------------------------------- |
 | `rule`    | How the target is built and tested. The only rule is `blood-program`.                                                 |
 | `entry`   | The function that starts the program: a namespace, a dot and a name.                                                  |
 | `inputs`  | The files that the target itself owns. Always includes `package.blood` and `package.lock`.                            |
 | `tests`   | The inputs whose tests belong to the target. At least one `.blood` file, but no `package.blood` or `workspace.blood`. |
 | `outputs` | The files that the build writes. For `blood-program` exactly one, the program.                                        |
-| `deps`    | The names of the targets whose files this one needs too. Their own `deps` follow by themselves. May be empty.         |
+| `needs`   | The names of the targets whose files this one needs too. Their own `needs` follow by themselves. May be empty.        |
 
-The order of keys, targets and list entries has no meaning. No list may name the
+The order of targets, fields and list entries has no meaning. No list may name the
 same entry twice.
+
+The manifest of [Sangulum Build itself](../BUILD.sangulum) is a larger example.
+
+### Syntax
+
+- `rule` and `entry` take a string, `needs` a list of bare target names and the other
+  fields a list of strings. A string follows the rules of JSON.
+- Entries of a list are separated by commas. A comma may follow the last one.
+- A comment starts with `//` and has a line of its own. It stands above a target, a
+  field, an entry of a list or a closing bracket. A comment behind code is an error,
+  so it is always clear what a comment describes.
+- White space has no meaning. There are no variables, conditions, patterns or commands.
+
+`sangulum-lang fmt` reads a manifest on stdin and prints it in the standard layout. It
+keeps every comment and the order of targets and entries, see the
+[language guide](language/README.md).
 
 ### Rule
 
@@ -115,7 +127,7 @@ to check the test report.
 ### Inputs and dependencies
 
 `inputs` lists only what the target owns. Files of another target are reached by
-naming that target in `deps`. The commands of a target may read its own inputs and
+naming that target in `needs`. The commands of a target may read its own inputs and
 those of every target that it depends on, directly or through others, and nothing
 else. `compiler` depends on `parser` and `parser` on `core`, so `compiler` reads
 these files:
@@ -153,7 +165,7 @@ and `build/ab` do not conflict.
 
 ### Files and links
 
-`sangulum-build.json` and every input must be regular files that can be opened for
+`BUILD.sangulum` and every input must be regular files that can be opened for
 reading. A missing or unreadable file, a directory and a special file such as a
 device or a FIFO are mistakes. Build opens each input only to see that it can be
 read and does not wait for it.
@@ -168,17 +180,17 @@ destination. The project directory itself may be a link or be reached through li
 The manifest is checked as a whole. One mistake in any target fails the request
 with the code `invalid_manifest`, even if it asks for another target. The message
 describes the first mistake found. A manifest of more than 1 MiB is a mistake too.
-For a syntax error it has the line and the column, both counted from 1 in
-characters. For other mistakes it names the target, the key and the value. These
-are the messages for a missing comma, a misspelled key, an absolute path, an
-absent file and an output over a source:
+A mistake in the text starts with its line and column, both counted from 1 in
+characters. Then follow the target, the field and the value. These are the messages
+for a missing comma, a misspelled field, an absolute path, an output over a source and
+an absent file:
 
 ```text
-sangulum-build.json: line 8, column 7: expected `,` or `}`, found a string
-sangulum-build.json: target `parser`, unknown key `input`, allowed are rule, entry, inputs, tests, outputs, deps
-sangulum-build.json: target `parser`, key `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
-sangulum-build.json: target `parser`, key `inputs`: `src/parsr.blood` does not exist
-sangulum-build.json: target `parser`, key `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
+BUILD.sangulum:13:29: target `parser`, field `inputs`: expected `,` or `]`, found `"`
+BUILD.sangulum:13:5: target `parser`: unknown field `input`, allowed are rule, entry, inputs, tests, outputs, needs
+BUILD.sangulum:13:46: target `parser`, field `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
+BUILD.sangulum:15:14: target `parser`, field `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
+BUILD.sangulum: target `parser`, field `inputs`: `src/parsr.blood` does not exist
 ```
 
 A dependency on a target that does not exist, dependencies in a circle and
@@ -353,7 +365,7 @@ declares. The path can be documentation, but also a source that somebody forgot 
 declare. Two files are always undeclared unless a target lists them, although an edit
 of them can change every target:
 
-- `sangulum-build.json`. The answer comes from the manifest as it is now. It does not
+- `BUILD.sangulum`. The answer comes from the manifest as it is now. It does not
   say what the edit of the manifest itself changed.
 - `workspace.blood`, which Blood reads if it stands beside `package.blood`.
 
@@ -508,6 +520,7 @@ Set these variables before running `verify`.
 | `SANGULUM_BLOOD_V1_PATH` | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_BUILD_HOME`    | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
 
+The [development shell](../flake.nix) sets all of them except `SANGULUM_BUILD_HOME`.
 Run `build/sangulum-build engine` to check the backend. Then run
 `build/sangulum-build verify TARGET --project DIR` with your target and project.
 

@@ -1,0 +1,347 @@
+/// The grammar of `BUILD.sangulum`. `parse` turns source text into declarations and remembers where
+/// each value stands. It touches no files and does not judge the values: that is the job of `manifest`.
+///
+/// ```text
+/// file    = { target }
+/// target  = "target" name "{" { field } "}"
+/// field   = "rule" string | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
+/// strings = "[" [ string { "," string } [ "," ] ] "]"
+/// names   = "[" [ name { "," name } [ "," ] ] "]"
+/// ```
+///
+/// Each field appears exactly once, in any order. A string is a JSON string. A comment starts with `//`
+/// and has a line of its own above a target, a field, an entry of a list or a closing bracket.
+namespace sangulum_build.language
+
+/// What is wrong with a source text and where.
+@derive(Eq, Show)
+pub struct Fault {
+    /// The name of the target around the fault. Empty outside of a target.
+    pub target: str,
+    /// The field around the fault. Empty outside of a field.
+    pub field: str,
+    /// The byte at which the offending text starts.
+    pub at: u64,
+    pub reason: str,
+}
+
+/// A string or a name and the lines above it.
+@derive(Eq, Show)
+pub struct Text {
+    pub value: str,
+    pub start: u64,
+    pub end: u64,
+    /// Comments with their `//`. An empty line stands for one or more blank lines after a comment.
+    pub comments: Vec<str>,
+}
+
+/// The value of a list field.
+@derive(Eq, Show)
+pub struct List {
+    pub items: Vec<Text>,
+    /// The comments above the field itself.
+    pub comments: Vec<str>,
+    /// The comments between the last item and the closing bracket.
+    pub trailing: Vec<str>,
+    /// Where the opening bracket stands.
+    pub start: u64,
+    /// The end of the last item, or of the opening bracket if there is none. A new item goes here.
+    pub tail: u64,
+}
+
+/// One `target` block. The comments above it belong to its name.
+@derive(Eq, Show)
+pub struct Declaration {
+    pub name: Text,
+    pub rule: Text,
+    pub entry: Text,
+    pub inputs: List,
+    pub tests: List,
+    pub outputs: List,
+    pub needs: List,
+    /// The comments between the last field and the closing brace.
+    pub trailing: Vec<str>,
+}
+
+/// A whole file in the order of its text.
+@derive(Eq, Show)
+pub struct Source {
+    pub targets: Vec<Declaration>,
+    /// The comments after the last target.
+    pub trailing: Vec<str>,
+}
+
+/// The fields of a target in the order in which `format` writes them.
+const FIELDS: [str; 6] = ["rule", "entry", "inputs", "tests", "outputs", "needs"]
+
+/// The position in a source text and what surrounds it.
+priv struct Reader {
+    source: str,
+    at: u64 = 0,
+    target: str = "",
+    field: str = "",
+}
+
+/// The fields of a target that were read so far.
+priv struct Draft {
+    rule: Option<Text> = .None,
+    entry: Option<Text> = .None,
+    inputs: Option<List> = .None,
+    tests: Option<List> = .None,
+    outputs: Option<List> = .None,
+    needs: Option<List> = .None,
+}
+
+/// Reads a whole file. The first fault in the order of the text ends the attempt.
+pub fn parse(source: str) -> Source fails { Fault } {
+    let r = Reader { source: source.clone() }
+    let targets: Vec<Declaration> = []
+    loop {
+        let comments = r.comments()?
+        if r.is_at_end() { return Source { targets, trailing: without_gap(comments) } }
+        targets.push(read_target(mut r, comments)?)
+        r.target = ""
+    }
+}
+
+/// The line and column of the byte `at`. Both count from 1, and a column is one character.
+pub fn position(source: [u8], at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let column: u64 = 1
+    for byte in source[..at] {
+        if byte == '\n' {
+            line += 1
+            column = 1
+        } else if byte & 0xc0 != 0x80 {
+            column += 1
+        }
+    }
+    (line, column)
+}
+
+priv fn read_target(mut r: Reader, move comments: Vec<str>) -> Declaration fails { Fault } {
+    let (word, start) = r.word()
+    if word != "target" { fail r.fault(start, "expected `target`, found ${r.describe(start)}") }
+    let name = r.name(comments)?
+    r.target = name.value.clone()
+    r.expect('{')?
+    let draft = Draft {}
+    loop {
+        let above = r.comments()?
+        if r.take('}') { return finish(r, name, move draft, without_gap(above))? }
+        read_field(mut r, mut draft, above)?
+        r.field = ""
+    }
+}
+
+/// Reads one field into `draft`, which must not have it yet.
+priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fails { Fault } {
+    let (word, start) = r.word()
+    if word.is_empty() { fail r.fault(start, "expected a field or `}`, found ${r.describe(start)}") }
+    if !FIELDS.to_vec().contains(word) {
+        fail r.fault(start, "unknown field `$word`, allowed are ${std.text.join(FIELDS.to_vec(), ", ")}")
+    }
+    r.field = word.clone()
+    let is_repeated = match word {
+        "rule" => draft.rule.is_some(),
+        "entry" => draft.entry.is_some(),
+        "inputs" => draft.inputs.is_some(),
+        "tests" => draft.tests.is_some(),
+        "outputs" => draft.outputs.is_some(),
+        _ => draft.needs.is_some(),
+    }
+    if is_repeated { fail r.fault(start, "the field appears twice") }
+    match word {
+        "rule" => draft.rule = .Some(r.string(comments)?),
+        "entry" => draft.entry = .Some(r.string(comments)?),
+        "inputs" => draft.inputs = .Some(r.list(comments, false)?),
+        "tests" => draft.tests = .Some(r.list(comments, false)?),
+        "outputs" => draft.outputs = .Some(r.list(comments, false)?),
+        _ => draft.needs = .Some(r.list(comments, true)?),
+    }
+}
+
+/// Requires that `draft` has every field.
+priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>) -> Declaration fails { Fault } {
+    let Draft { rule, entry, inputs, tests, outputs, needs } = move draft
+    Declaration {
+        name: name.clone(),
+        rule: rule ?? fail missing(r, name, "rule"),
+        entry: entry ?? fail missing(r, name, "entry"),
+        inputs: inputs ?? fail missing(r, name, "inputs"),
+        tests: tests ?? fail missing(r, name, "tests"),
+        outputs: outputs ?? fail missing(r, name, "outputs"),
+        needs: needs ?? fail missing(r, name, "needs"),
+        trailing,
+    }
+}
+
+priv fn missing(r: Reader, name: Text, field: str) -> Fault {
+    Fault { target: r.target.clone(), field: "", at: name.start, reason: "missing field `$field`" }
+}
+
+/// Drops the blank line that separated the last comment from a closing bracket or the end of the file.
+priv fn without_gap(move comments: Vec<str>) -> Vec<str> {
+    if !comments.is_empty() && comments[comments.len() - 1].is_empty() { let _ = comments.pop() ?? "" }
+    comments
+}
+
+priv fn Reader.is_at_end(r: Reader) -> bool { r.at == r.source.len() }
+
+priv fn Reader.fault(r: Reader, at: u64, reason: str) -> Fault {
+    Fault { target: r.target.clone(), field: r.field.clone(), at, reason: reason.clone() }
+}
+
+/// What stands at the byte `at`, in words for a message.
+priv fn Reader.describe(r: Reader, at: u64) -> str {
+    if at >= r.source.len() { return "the end of the file" }
+    let end = at
+    while end < r.source.len() && is_word(r.source.byte(end)) { end += 1 }
+    if end == at { end += std.text.decode_char(r.source, at).len }
+    quote(r.source[at..end].clone())
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || (byte is '.' | '_' | '-') }
+
+/// Skips white space. A comment ends it.
+priv fn Reader.space(mut r: Reader) {
+    while !r.is_at_end() && (r.source.byte(r.at) is ' ' | '\t' | '\r' | '\n') { r.at += 1 }
+}
+
+/// Skips white space and collects the comments in it.
+priv fn Reader.comments(mut r: Reader) -> Vec<str> fails { Fault } {
+    let found: Vec<str> = []
+    loop {
+        let start = r.at
+        r.space()
+        let breaks: u64 = 0
+        for byte in std.bytes.of_str(r.source[start..r.at].clone()) {
+            if byte == '\n' { breaks += 1 }
+        }
+        if !found.is_empty() && breaks > 1 { found.push("") }
+        if !r.source[r.at..].starts_with("//") { return found }
+        if breaks == 0 && start > 0 {
+            fail r.fault(r.at, "a comment needs a line of its own, move it above what it describes")
+        }
+        let from = r.at
+        while !r.is_at_end() && r.source.byte(r.at) != '\n' { r.at += 1 }
+        found.push(r.source[from..r.at].trim_end())
+    }
+}
+
+/// Skips `byte` and the white space before it. Moves only if it is there, so that `comments` can still
+/// see the line breaks.
+priv fn Reader.take(mut r: Reader, byte: u8) -> bool {
+    let start = r.at
+    r.space()
+    if r.is_at_end() || r.source.byte(r.at) != byte {
+        r.at = start
+        return false
+    }
+    r.at += 1
+    true
+}
+
+priv fn Reader.expect(mut r: Reader, byte: u8) fails { Fault } {
+    if r.take(byte) { return }
+    r.space()
+    fail r.fault(r.at, "expected `${std.text.from_utf8_lossy([byte])}`, found ${r.describe(r.at)}")
+}
+
+/// The next word and where it starts. The word is empty if something else comes next.
+priv fn Reader.word(mut r: Reader) -> (str, u64) {
+    r.space()
+    let start = r.at
+    while !r.is_at_end() && is_word(r.source.byte(r.at)) { r.at += 1 }
+    (r.source[start..r.at].clone(), start)
+}
+
+priv fn Reader.name(mut r: Reader, comments: Vec<str>) -> Text fails { Fault } {
+    let (value, start) = r.word()
+    if value.is_empty() {
+        if r.take('"') { fail r.fault(start, "a target name has no quotes") }
+        fail r.fault(start, "expected the name of a target, found ${r.describe(start)}")
+    }
+    Text { value, start, end: r.at, comments: comments.clone() }
+}
+
+/// Reads a JSON string. JSON itself decides about escapes and control characters, and its decoder rejects
+/// a string as a whole.
+priv fn Reader.string(mut r: Reader, comments: Vec<str>) -> Text fails { Fault } {
+    r.space()
+    let start = r.at
+    if !r.take('"') { fail r.fault(start, "expected a string in double quotes, found ${r.describe(start)}") }
+    while !r.is_at_end() && !(r.source.byte(r.at) is '"' | '\n') {
+        // An escaped quote does not end the string.
+        r.at += if r.source.byte(r.at) == '\\' && r.at + 1 < r.source.len() && r.source.byte(r.at + 1) != '\n' { 2 } else { 1 }
+    }
+    if r.is_at_end() || r.source.byte(r.at) == '\n' { fail r.fault(start, "the string has no closing quote") }
+    r.at += 1
+    let raw = r.source[start..r.at].clone()
+    let doc = std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => fail r.fault(start, "the string has an invalid escape or a control character"),
+    }
+    let value = doc.root().as_str() ?? fail r.fault(start, "expected a string")
+    Text { value, start, end: r.at, comments: comments.clone() }
+}
+
+/// Reads a list of names or of strings.
+priv fn Reader.list(mut r: Reader, move comments: Vec<str>, of_names: bool) -> List fails { Fault } {
+    r.expect('[')?
+    let start = r.at - 1
+    let tail = r.at
+    let items: Vec<Text> = []
+    let is_open = true
+    loop {
+        let above = r.comments()?
+        if r.take(']') { return List { items, comments, trailing: without_gap(above), start, tail } }
+        if !is_open {
+            if !above.is_empty() && r.take(',') { fail r.fault(r.at - 1, "the comma belongs right behind its entry") }
+            fail r.fault(r.at, "expected `,` or `]`, found ${r.describe(r.at)}")
+        }
+        let item = if of_names { r.name(above)? } else { r.string(above)? }
+        tail = item.end
+        items.push(item)
+        is_open = r.take(',')
+    }
+}
+
+/// How much of an offending text a message repeats.
+priv const MAX_QUOTED: u64 = 200
+
+/// Quotes text from a source. It shortens long text and escapes control characters, which would
+/// otherwise reach the terminal.
+pub fn quote(text: str) -> str {
+    let end = text.floor_char_boundary(MAX_QUOTED)
+    let short = if end < text.len() { "${text[..end]}..." } else { text.clone() }
+    if has_control(short) { "\"${escape(short)}\"" } else { "`$short`" }
+}
+
+/// Escapes each control character, such as `\u001b`, and keeps everything else. Quoted text has no
+/// control character left, so it stays as it is.
+pub fn escape_controls(text: str) -> str {
+    let escaped = ""
+    for c in text.chars() {
+        let char = ""
+        std.text.push_char(mut char, c)
+        escaped.push(if is_control(c) { escape(char) } else { char })
+    }
+    escaped
+}
+
+pub fn has_control(text: str) -> bool {
+    for c in text.chars() {
+        if is_control(c) { return true }
+    }
+    false
+}
+
+/// Writes `text` in ASCII as it stands between the quotes of a JSON string.
+priv fn escape(text: str) -> str {
+    let quoted = std.bytes.Bytes.new()
+    std.json.push_str_with(mut quoted, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    std.text.from_utf8_lossy(quoted.view_of()[1..quoted.len() - 1])
+}
+
+/// Whether `c` is in C0 or C1 or is DEL.
+priv fn is_control(c: std.text.Char) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }

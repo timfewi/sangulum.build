@@ -6,7 +6,7 @@ Report suspected vulnerabilities [privately](SECURITY.md).
 
 ## Proposing a change
 
-For a bug, include a minimal manifest, the exact command, expected and actual
+For a bug, include a minimal `BUILD.sangulum`, the exact command, expected and actual
 output, exit code and tool versions. For a new rule or JSON schema change,
 open an issue first with a concrete example and compatibility implications.
 
@@ -20,34 +20,46 @@ paths and credentials out of commits.
 Keep each `*_tests.blood` file beside the module it exercises.
 
 - `src/cli/` handles arguments, output and exit codes.
+- `src/language/` parses and formats `BUILD.sangulum`. It judges no value.
+- `src/rules/` checks targets of each rule and fixes their commands.
 - `src/planning/` reads manifests, builds the graph and explains affected targets.
 - `src/execution/` runs and verifies actions in Engine workspaces.
 - `src/cache/` fingerprints build actions and stores verified artifacts.
-- [`language/`](language/) contains the experimental language and its verifier.
-  Run `(cd language && just ci)` in the same development shell for its tests.
+- `src/changes/` applies granted edits and replays promises on a merge.
+- `src/proof/` checks impact claims and their certificates. It has no effects and
+  shares no traversal with the planner.
+
+`src/cli/main.blood` is the program `sangulum-build` and `src/cli/lang.blood` is
+`sangulum-lang`. List each new file in [`BUILD.sangulum`](BUILD.sangulum). A test
+file belongs into `tests` too. Only tests that start the Engine stay out of the manifest,
+in files with the suffix `_engine_tests.blood`. `just check` compares it with `src/`.
 
 ## Local checks
 
 Use Linux x86-64-v3 with Git. Run `nix develop` with flakes enabled or
-install the tools in the [quick start](README.md#quick-start). From the
-repository root, these checks work without Sangulum Engine in Bash.
+install the tools in the [quick start](README.md#quick-start) and Just. This
+command checks, lints and tests everything that works without Sangulum Engine:
 
-```bash
-export BLOOD_CC="$(command -v clang)"
-blood --frozen check
-blood --frozen lint
-(umask 077 && BLOOD_NO_VERDICT_CACHE=1 blood --frozen test \
-  src/planning/*_tests.blood src/execution/engine_tests.blood src/cache/*_tests.blood)
-mkdir -p build
-blood --frozen build -o build/sangulum-build
-build/sangulum-build plan compiler --project fixtures/diamond
+```sh
+just check
 ```
 
-For the full suite, install [Sangulum Engine](https://github.com/timfewi/sangulum-engine).
+The development shell also has the [Sangulum Engine](https://github.com/timfewi/sangulum.engine)
+at the revision in `flake.lock` and sets `SANGULUM_ENGINE`. Nix builds it once.
+In a shell of your own, set the variables of the [verification setup](docs/cli.md#verify).
 The Engine needs Git and `tar` on your `PATH`. The workspace tests also use
-GNU `find` and `cmp` (from diffutils). Set `SANGULUM_ENGINE` and
-`SANGULUM_BLOOD_V1_PATH` as described in the [verification setup](docs/cli.md#verify).
-Run the suite with fresh test verdicts. The tests create temporary state.
+GNU `find` and `cmp` (from diffutils).
+
+```sh
+just build
+```
+
+The [build](tools/self_build.sh) starts with a program that Blood built. That
+program verifies [`BUILD.sangulum`](BUILD.sangulum), and so does the result. Each run starts
+without a cache and must execute every Blood test that needs no Engine. Both results must be
+the same bytes and end up in `build/`. Run it after changes to the manifest, the rules or `verify`.
+
+Run the full suite with fresh test verdicts. The tests create temporary state.
 Limit parallel jobs to reduce contention between the integration tests,
 which each start several compiler processes.
 
@@ -61,14 +73,6 @@ and verify that a failing parser test stops the compiler build.
 
 Include the checks you ran and any missing prerequisites in the pull request.
 Run the full suite before releasing or merging changes to Engine integration.
-
-To check that lowering the language example preserves all four Build plans,
-build both CLIs and run the cross-package test from the repository root.
-
-```sh
-export SANGULUM_BUILD="$PWD/build/sangulum-build"
-(cd language && python3 -B tools/test_evidence.py Workflow.test_plans_and_replay)
-```
 
 ## Changelog
 

@@ -1,0 +1,116 @@
+namespace sangulum_build.proof
+
+priv fn target(move name: str, move inputs: Vec<str>, move deps: Vec<str>) -> Target {
+    Target { name, inputs, deps }
+}
+
+priv fn invalid(graph: Graph, message: str) {
+    let result = check_impact(graph, ["x"], [])
+    assert result.verdict == .Invalid
+    assert result.diagnostic == message
+    assert result.affected.is_empty() && result.path.is_empty()
+}
+
+test "cycles invalidate even disconnected components" {
+    invalid(Graph { targets: [
+        target("owner", ["x"], []),
+        target("a", [], ["b"]),
+        target("b", [], ["a"]),
+    ] }, "dependency cycle")
+    invalid(Graph { targets: [target("a", ["x"], ["a"])] }, "dependency cycle")
+}
+
+test "an unresolved edge invalidates the entire graph" {
+    invalid(Graph { targets: [target("a", ["x"], ["missing"])] }, "missing dependency 'missing' on 'a'")
+}
+
+test "duplicate declarations are rejected before indexing can hide them" {
+    invalid(Graph { targets: [target("a", [], []), target("a", ["x"], [])] }, "duplicate target 'a'")
+    invalid(Graph { targets: [target("a", ["x", "x"], [])] }, "duplicate input 'x' on 'a'")
+    invalid(Graph { targets: [target("a", [], []), target("b", [], ["a", "a"])] }, "duplicate dependency 'a' on 'b'")
+}
+
+test "unknown ownership prevents even a partial refutation" {
+    let graph = Graph { targets: [target("a", ["src/a"], [])] }
+    for path in ["src", "src/a/b", "src/x"] {
+        let result = check_impact(graph, ["src/a", path.clone()], [])
+        assert result.verdict == .Unknown
+        assert result.diagnostic == "undeclared source '$path'"
+        assert result.affected.is_empty() && result.path.is_empty()
+    }
+}
+
+test "paths must already be relative and normalized" {
+    let graph = Graph { targets: [target("a", ["x"], [])] }
+    for path in ["", "/", "/x", "./x", "a/../x", "x/", "a//x", "a\\x", "a\nx", "-x"] {
+        let bad = Graph { targets: [target("a", [path.clone()], [])] }
+        assert check_impact(bad, [], []).verdict == .Invalid
+        assert check_impact(graph, ["missing", path.clone()], []).verdict == .Invalid
+    }
+}
+
+test "names and allowed targets must resolve" {
+    for name in ["", ".hidden", "a/b", "a b", "a:b", "a@b", "12345678901234567890123456789012345678901234567890123456789012345"] {
+        let graph = Graph { targets: [target(name.clone(), [], [])] }
+        assert check_impact(graph, [], []).verdict == .Invalid
+    }
+    let valid = Graph { targets: [target("A.b_9-0", ["x"], [])] }
+    assert check_impact(valid, ["x"], ["missing"]).verdict == .Invalid
+    assert check_impact(valid, [], []).verdict == .Proved
+}
+
+test "shared inputs seed every owner and changed paths have set semantics" {
+    let graph = Graph { targets: [
+        target("parser", ["src/p", "shared"], ["formatter"]),
+        target("formatter", ["shared"], []),
+        target("compiler", [], ["parser"]),
+    ] }
+    let result = check_impact(graph, ["shared", "shared"], ["formatter", "formatter"])
+    assert result.verdict == .Refuted
+    assert result.affected == ["compiler", "formatter", "parser"]
+    assert result.path == ["parser"]
+}
+
+test "the first diagnostic is stable under reordering" {
+    let graph = Graph { targets: [
+        target("b", [], ["z"]),
+        target("a", ["y", "x"], ["w", "v"]),
+    ] }
+    let first = check_impact(graph, [], [])
+    assert first.diagnostic == "missing dependency 'v' on 'a'"
+    graph.targets[1].deps.reverse()
+    graph.targets[1].inputs.reverse()
+    graph.targets.reverse()
+    assert check_impact(graph, [], []) == first
+}
+
+test "all declaration orders choose the smallest whole path, not the smallest endpoint" {
+    let nodes = [
+        target("a", ["x", "y"], []),
+        target("b", ["y"], []),
+        target("c", [], ["b"]),
+        target("z", [], ["b", "a"]),
+    ]
+    let count: u64 = 0
+    for i in 0..4 {
+        for j in 0..4 {
+            if i == j { continue }
+            for k in 0..4 {
+                if k == i || k == j { continue }
+                let last = 6 - (i + j + k)
+                let graph = Graph { targets: [nodes[i].clone(), nodes[j].clone(), nodes[k].clone(), nodes[last].clone()] }
+                let result = check_impact(graph, ["y", "x"], ["b", "a"])
+                assert result.verdict == .Refuted
+                assert result.affected == ["a", "b", "c", "z"]
+                assert result.path == ["a", "z"]
+                for node in mut graph.targets {
+                    node.deps.reverse()
+                    node.inputs.reverse()
+                }
+                assert check_impact(graph, ["x", "y"], ["a", "b"]) == result
+                count += 1
+            }
+        }
+    }
+    assert count == 24
+}

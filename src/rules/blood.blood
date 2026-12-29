@@ -1,0 +1,52 @@
+/// The rule `blood-program`: one runnable Blood program and the tests of its own files.
+namespace sangulum_build.rules
+
+/// The files that Blood reads for every program. It runs without a lock, but reads one as soon as it
+/// exists, so an unlisted lock would be a hidden input.
+priv const PACKAGE_FILES: [str; 2] = ["package.blood", "package.lock"]
+
+priv fn check_blood_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    if !is_entry(target.entry) {
+        let reason = "expected a dotted Blood path such as `app.main`, found ${sangulum_build.language.quote(target.entry)}"
+        fail sangulum_build.manifest.fault(declared, "entry", declared.entry.start, reason)
+    }
+    for file in PACKAGE_FILES {
+        if !target.inputs.contains(file) {
+            let reason = "`$file` is missing, Blood reads it for every target"
+            fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
+        }
+    }
+    for file in declared.tests.items {
+        if test_fault(file.value, target.inputs) is .Some(reason) {
+            fail sangulum_build.manifest.fault(declared, "tests", file.start, "${sangulum_build.language.quote(file.value)} $reason")
+        }
+    }
+    let count = target.outputs.len()
+    if count != 1 {
+        let reason = "the rule `blood-program` has exactly one output, found $count"
+        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
+    }
+}
+
+/// Why `file` cannot hold tests of a target with these `inputs`.
+priv fn test_fault(file: str, inputs: Vec<str>) -> Option<str> {
+    if !file.ends_with(".blood") { return .Some("is not a `.blood` file") }
+    if (std.path.file_name(file) ?? "") is "package.blood" | "workspace.blood" {
+        return .Some("describes a package and holds no tests")
+    }
+    if !inputs.contains(file) { return .Some("is missing in `inputs`") }
+    .None
+}
+
+/// Whether `text` is a namespace and a function in it, such as `app.main`.
+priv fn is_entry(text: str) -> bool {
+    let parts = text.split(".")
+    for part in parts {
+        if part.is_empty() || std.text.is_ascii_digit(part.byte(0)) { return false }
+        for byte in std.bytes.of_str(part) {
+            if !std.text.is_ascii_alnum(byte) && byte != '_' { return false }
+        }
+    }
+    parts.len() > 1
+}

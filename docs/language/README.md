@@ -1,0 +1,84 @@
+# The language and its checks
+
+**Experimental.** `BUILD.sangulum` is the manifest of Sangulum Build. The
+[CLI reference](../cli.md#manifest) describes its syntax. This guide is about
+`sangulum-lang`, the program that edits such a file safely and checks what an
+edit may affect. Its operations and the certificate format may still change.
+
+Can a coding agent change a build and demonstrate exactly which targets its edit
+can affect, even after another agent changes the dependency graph?
+
+## Start with a broken promise
+
+An agent edits `src/formatter.blood`. Only the formatter depends on that file.
+Another agent makes the parser depend on the formatter. Both changes fit
+together without a cycle, yet the original edit now reaches the parser and
+the compiler too. A clean merge can invalidate the first agent's promise.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Edit a manifest and replay a merge | [Workflow](WORKFLOW.md) |
+| Reproduce the change by hand | [Diamond example](../../examples/diamond.json) and [walkthrough](PROOF.md#walkthrough) |
+| Define exactly what an agent may promise | [Proof rules](PROOF.md) |
+| Understand the checker and its certificate | [Implementation](IMPLEMENTATION.md) |
+| See what is missing before a stable release | [Roadmap](ROADMAP.md) |
+| Trace how other projects solve related problems | [Rattle, Blood, Bazel and Nix source guide](REFERENCES.md) |
+
+## Try it
+
+On Linux, enter the development shell with `nix develop` at the repository root.
+
+```sh
+just build
+build/sangulum-lang fmt < fixtures/diamond/BUILD.sangulum
+build/sangulum-lang impact fixtures/diamond/BUILD.sangulum < examples/policy.json
+build/sangulum-lang demo
+```
+
+`demo` checks the promise from above before and after the new dependency. Each
+line labels a graph and gives its result.
+
+```text
+base {"verdict":"proved","affected":["formatter"],"path":[],"diagnostic":""}
+candidate {"verdict":"refuted","affected":["compiler","formatter","parser"],"path":["formatter","parser"],"diagnostic":""}
+```
+
+The demo exits with 0 although it demonstrates a refutation. The example supplies
+the change and the policy for illustration. A real caller must supply both
+independently of the edit under review and accept only `proved`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The operation succeeded. For `impact`, `merge` and `verify` the claim is proved. |
+| 1 | The claim is refuted. |
+| 2 | The input is invalid, the claim is undecided or the call is wrong. |
+
+`impact`, `merge` and `verify` print their report on stdout even if the claim is refuted
+or undecided. An operation that is refused prints nothing there, and its message on stderr
+has the code of the error, such as `invalid_manifest`, `stale_base` or `not_granted`. Check
+the exit code before you use the output: if stdout itself fails, for example on a full
+disk, the program exits with 2 but may have written a part.
+
+## Replay a certificate
+
+```sh
+build/sangulum-lang certificate | build/sangulum-lang verify
+```
+
+Expect **exit 1** for the example. The record matches, but the candidate breaks the
+promise. Exporting a record alone never grants approval. A certificate has at most
+1 MiB and counts only byte for byte, including the final newline.
+
+Both commands use `examples/diamond.json` as their trusted example. Keep it
+independent of the supplied record. For integration, pass trusted graphs, edit and
+policy to [`verify_certificate`](../../src/proof/certificate.blood). The example does
+not authenticate a caller or establish a real policy.
+
+## What a verdict does not say
+
+A graph certificate bounds the impact **within the declared graph**. Hidden reads,
+runtime behavior and the correctness of a program need separate evidence. Sangulum
+Build plans actions and reports the results of builds and tests, and Sangulum Engine
+provides the workspaces for them.

@@ -163,7 +163,7 @@ test "missing and extra operands are usage errors" {
 
 /// Requires exit status 1 and one JSON object with the code `invalid_manifest`.
 priv fn assert_invalid(outcome: Outcome, message: str) needs { std.test.Asserts } {
-    let error = "{\"code\":\"invalid_manifest\",\"message\":\"sangulum-build.json: $message\"}"
+    let error = "{\"code\":\"invalid_manifest\",\"message\":\"BUILD.sangulum:$message\"}"
     assert outcome.stdout == "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":false,\"error\":$error}\n"
     assert outcome.stderr == ""
     assert outcome.status == 1
@@ -171,15 +171,15 @@ priv fn assert_invalid(outcome: Outcome, message: str) needs { std.test.Asserts 
 
 test "plan refuses a project without a valid manifest" {
     let args: Vec<str> = ["plan", "app", "--project", "/work", "--json"]
-    assert_invalid(invoke(["plan", "app", "--project", "/", "--json"])?, "cannot read the file: No such file or directory")
-    assert_invalid(invoke(args, .None, "{")?, "line 1, column 2: expected a string, found the end of the file")
+    assert_invalid(invoke(["plan", "app", "--project", "/", "--json"])?, " cannot read the file: No such file or directory")
+    assert_invalid(invoke(args, .None, "target app")?, "1:11: target `app`: expected `{`, found the end of the file")
     let inputs = "\"package.lock\", \"src/lib.blood\""
     let absent = sangulum_build.manifest.VALID.replace(inputs, "$inputs, \"absent\"")
-    assert_invalid(invoke(args, .None, absent)?, "target `lib`, key `inputs`: `absent` does not exist")
+    assert_invalid(invoke(args, .None, absent)?, " target `lib`, field `inputs`: `absent` does not exist")
     let text = invoke(["plan", "app", "--project", "/work"], .None, "[]")?
     assert text.status == 1
     assert text.stdout == ""
-    assert text.stderr == "error: invalid_manifest: sangulum-build.json: expected an object, found `[]`\n"
+    assert text.stderr == "error: invalid_manifest: BUILD.sangulum:1:1: expected `target`, found `[`\n"
 }
 
 /// The actions of the diamond fixture as JSON. They are the same in every plan that has them.
@@ -233,7 +233,7 @@ test "each invalid fixture has the error of its name" {
         ("cycle", "dependencies form a cycle: first -> second -> first"),
         ("missing_dependency", "target `first` depends on `absent`, but the manifest has no such target"),
         ("output_collision", "output `build/program` of target `first` collides with output `build/program` of target `second`"),
-        ("invalid_manifest", "sangulum-build.json: target `first`, missing key `outputs`"),
+        ("invalid_manifest", "BUILD.sangulum:1:8: target `first`: missing field `outputs`"),
     ]
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Process.Test } {
         for (code, message) in faults {
@@ -253,8 +253,8 @@ test "plan refuses a linked manifest" {
         defer std.test.TempDir.close_quiet(move temp)
         let project = temp.join("project")?
         sangulum_build.manifest.write_project(project, sangulum_build.manifest.VALID)?
-        std.sys.Fs.rename("$project/sangulum-build.json", temp.join("manifest")?)?
-        std.sys.Fs.symlink("../manifest", "$project/sangulum-build.json")?
+        std.sys.Fs.rename("$project/BUILD.sangulum", temp.join("manifest")?)?
+        std.sys.Fs.symlink("../manifest", "$project/BUILD.sangulum")?
         let error = "{\"code\":\"invalid_manifest\",\"message\":\"${sangulum_build.manifest.LINKED_MANIFEST}\"}"
         let object = "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":false,\"error\":$error}"
         provide { std.sys.Env.Test } {
@@ -265,16 +265,16 @@ test "plan refuses a linked manifest" {
 }
 
 /// Declares the targets of `VALID` and `all`, which owns their sources too, in two orders.
-const SORTED: str = r#"{"schema_version": 1, "targets": {
-    "all": {"rule": "blood-program", "entry": "demo.all.main", "inputs": ["package.blood", "package.lock", "src/app.blood", "src/lib.blood"], "tests": ["src/app.blood", "src/lib.blood"], "outputs": ["build/all"], "deps": ["app", "lib"]},
-    "app": {"rule": "blood-program", "entry": "demo.app.main", "inputs": ["package.blood", "package.lock", "src/app.blood"], "tests": ["src/app.blood"], "outputs": ["build/app"], "deps": ["lib"]},
-    "lib": {"rule": "blood-program", "entry": "demo.lib.main", "inputs": ["package.blood", "package.lock", "src/lib.blood"], "tests": ["src/lib.blood"], "outputs": ["build/lib"], "deps": []}
-}}"#
-const SHUFFLED: str = r#"{"targets": {
-    "lib": {"deps": [], "outputs": ["build/lib"], "tests": ["src/lib.blood"], "inputs": ["src/lib.blood", "package.lock", "package.blood"], "entry": "demo.lib.main", "rule": "blood-program"},
-    "all": {"entry": "demo.all.main", "deps": ["lib", "app"], "inputs": ["src/lib.blood", "package.lock", "src/app.blood", "package.blood"], "outputs": ["build/all"], "rule": "blood-program", "tests": ["src/lib.blood", "src/app.blood"]},
-    "app": {"tests": ["src/app.blood"], "rule": "blood-program", "deps": ["lib"], "entry": "demo.app.main", "outputs": ["build/app"], "inputs": ["package.lock", "src/app.blood", "package.blood"]}
-}, "schema_version": 1}"#
+const SORTED: str = r#"
+target all { rule "blood-program" entry "demo.all.main" inputs ["package.blood", "package.lock", "src/app.blood", "src/lib.blood"] tests ["src/app.blood", "src/lib.blood"] outputs ["build/all"] needs [app, lib] }
+target app { rule "blood-program" entry "demo.app.main" inputs ["package.blood", "package.lock", "src/app.blood"] tests ["src/app.blood"] outputs ["build/app"] needs [lib] }
+target lib { rule "blood-program" entry "demo.lib.main" inputs ["package.blood", "package.lock", "src/lib.blood"] tests ["src/lib.blood"] outputs ["build/lib"] needs [] }
+"#
+const SHUFFLED: str = r#"
+target lib { needs [] outputs ["build/lib"] tests ["src/lib.blood"] inputs ["src/lib.blood", "package.lock", "package.blood"] entry "demo.lib.main" rule "blood-program" }
+target all { entry "demo.all.main" needs [lib, app] inputs ["src/lib.blood", "package.lock", "src/app.blood", "package.blood"] outputs ["build/all"] rule "blood-program" tests ["src/lib.blood", "src/app.blood"] }
+target app { tests ["src/app.blood"] rule "blood-program" needs [lib] entry "demo.app.main" outputs ["build/app"] inputs ["package.lock", "src/app.blood", "package.blood"] }
+"#
 
 test "declaration order does not change a plan" {
     for target in ["all", "app", "lib"] {
@@ -287,8 +287,8 @@ test "declaration order does not change a plan" {
 /// Each edit causes two faults of the same kind.
 test "declaration order does not change which fault of the graph is reported" {
     let edits = [
-        (r#""lib":"#, r#""other":"#, "missing_dependency: target `all` depends on `lib`, but the manifest has no such target"),
-        (r#""deps": []"#, r#""deps": ["all"]"#, "cycle: dependencies form a cycle: all -> app -> lib -> all"),
+        ("target lib", "target other", "missing_dependency: target `all` depends on `lib`, but the manifest has no such target"),
+        ("needs []", "needs [all]", "cycle: dependencies form a cycle: all -> app -> lib -> all"),
         (r#""build/a"#, r#""build/lib/a"#, "output_collision: output `build/lib` of target `lib` collides with output `build/lib/all` of target `all`"),
     ]
     for (from, to, error) in edits {
@@ -303,11 +303,11 @@ test "declaration order does not change which fault of the graph is reported" {
 /// other brings up the next.
 test "plan reports the kinds of faults in a fixed order" {
     let faults = [
-        (r#""tests": ["src/app.blood", "src/lib.blood"], "#, "", "invalid_manifest: sangulum-build.json: target `all`, missing key `tests`"),
-        (r#""deps": ["app", "lib"]"#, r#""deps": ["absent", "app"]"#, "missing_dependency: target `all` depends on `absent`, but the manifest has no such target"),
-        (r#""deps": ["lib"]"#, r#""deps": ["all"]"#, "cycle: dependencies form a cycle: all -> app -> all"),
+        (r#"tests ["src/app.blood", "src/lib.blood"] "#, "", "invalid_manifest: BUILD.sangulum:2:8: target `all`: missing field `tests`"),
+        ("needs [app, lib]", "needs [absent, app]", "missing_dependency: target `all` depends on `absent`, but the manifest has no such target"),
+        ("needs [lib]", "needs [all]", "cycle: dependencies form a cycle: all -> app -> all"),
         ("build/all", "build/app/all", "output_collision: output `build/app` of target `app` collides with output `build/app/all` of target `all`"),
-        (r#""src/app.blood"], "tests": ["src/app.blood"]"#, r#""src/app.blood", "src/no"], "tests": ["src/app.blood"]"#, "invalid_manifest: sangulum-build.json: target `app`, key `inputs`: `src/no` does not exist"),
+        (r#""src/app.blood"] tests ["src/app.blood"]"#, r#""src/app.blood", "src/no"] tests ["src/app.blood"]"#, "invalid_manifest: BUILD.sangulum: target `app`, field `inputs`: `src/no` does not exist"),
     ]
     let manifest = SORTED.clone()
     for i in 1..=faults.len() {
@@ -391,7 +391,7 @@ test "affected reports the paths that no target declares" {
         let (json, text) = invoke_fixture("diamond", changes(["affected"], ["README.md"]))?
         assert json == Outcome { status: 0, stdout: affected_json([], ["README.md"], "no_declared_input"), stderr: "" }
         assert text == Outcome { status: 0, stdout: "undeclared: README.md\n", stderr: "" }
-        let others: Vec<str> = ["build/core", "sangulum-build.json", "workspace.blood"]
+        let others: Vec<str> = ["BUILD.sangulum", "build/core", "workspace.blood"]
         let (unknown, _) = invoke_fixture("diamond", changes(["affected"], others))?
         assert unknown.stdout == affected_json([], others, "no_declared_input")
         let (mixed, lines) = invoke_fixture("diamond", changes(["affected"], ["src/parser.blood", "notes.md", "README.md"]))?
@@ -512,7 +512,7 @@ test "the location of the project and the current directory do not change a byte
 test "deleted and renamed files count like any other" {
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/work")?
-        std.sys.write_text("/work/sangulum-build.json", sangulum_build.manifest.VALID)?
+        std.sys.write_text("/work/BUILD.sangulum", sangulum_build.manifest.VALID)?
         let renamed: Vec<str> = ["src/lib.blood", "src/renamed.blood"]
         let edits: Vec<(Vec<str>, str)> = [
             (changes(["affected"], ["src/app.blood"]), affected_json(["app"], [], "input_changed")),
@@ -864,286 +864,4 @@ test "an unset Engine fails with exit status 1" {
     assert outcome.stdout == "{\"schema_version\":1,\"operation\":\"engine\",\"ok\":false,\"error\":{\"code\":\"engine_unavailable\",\"message\":\"$message\"}}\n"
     assert outcome.stderr == ""
     assert outcome.status == 1
-}
-
-/// Executes `args` for `project` on the real machine, with the made-up `blood` of the project.
-priv fn request(project: sangulum_build.verify.Project, args: Vec<str>) -> Outcome
-    needs { sangulum_build.workspace.Machine } fails { std.Malformed } {
-    let whole = args.clone()
-    whole.append_cloned(["--project", project.dir.clone()])
-    provide { std.sys.Env.Overlay(sangulum_build.verify.environment(project)?), std.sys.Stdio.Capture } {
-        let status = execute(to_bytes(whole))
-        Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
-    }
-}
-
-test "verify answers with every planned action, its result and the artifacts" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [])?
-        let build = "{\"id\":\"core:build\",\"target\":\"core\",\"kind\":\"build\",\"needs\":[],\"inputs\":[\"package.blood\",\"package.lock\",\"src/core.blood\"],\"outputs\":[\"build/core\"],\"command\":[\"blood\",\"--frozen\",\"build\",\"diamond.core.main\",\"--dev\",\"-o\",\"build/core\"]"
-        let tested = "{\"id\":\"core:test\",\"target\":\"core\",\"kind\":\"test\",\"needs\":[],\"inputs\":[\"package.blood\",\"package.lock\",\"src/core.blood\"],\"outputs\":[],\"command\":[\"blood\",\"--frozen\",\"test\",\"src/core.blood\"]"
-        // SHA-256 of "core\n".
-        let sha256 = "d1e6e9f24df974e4c75706d8dd4728911b230bb7162cdfe2689ef4b487263835"
-        let json = request(project, ["verify", "core", "--json"])?
-        let actions = "[$build,\"decision\":\"executed\",\"reason\":\"unverified_recipe\",\"exit_code\":0},$tested,\"decision\":\"executed\",\"reason\":\"tests_always_run\",\"exit_code\":0,\"tests\":{\"executed\":2,\"passed\":2,\"failed\":0,\"cached\":0}}]"
-        assert json == Outcome {
-            status: 0,
-            stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":true,\"target\":\"core\",\"actions\":$actions,\"artifacts\":[{\"path\":\"build/core\",\"sha256\":\"$sha256\"}]}\n",
-            stderr: "",
-        }
-        let outputs = "${project.home}/outputs"
-        assert !std.sys.Fs.exists(outputs)?
-        let args = ["verify", "core", "--json", "--keep-outputs", "my.run-1"].to_vec()
-        assert request(project, args)? == json
-        let file = "$outputs/my.run-1/build/core"
-        assert std.sys.Fs.read_text(file)? == "core\n"
-        std.sys.write_text(file, "mine")?
-        assert request(project, args)?.status == 2
-        assert std.sys.Fs.read_text(file)? == "mine"
-        std.sys.Fs.make_dir_all("$outputs/empty")?
-        std.sys.Fs.symlink("$outputs/absent", "$outputs/link")?
-        for name in ["empty", "link"] {
-            assert request(project, ["verify", "core", "--keep-outputs", name.clone()])?.status == 2
-        }
-        assert std.sys.Fs.list("$outputs/empty")?.is_empty()
-        assert std.sys.Fs.read_link("$outputs/link")? == "$outputs/absent"
-        let text = "core:build: executed (unverified_recipe)\ncore:test: executed (tests_always_run)\nbuild/core: sha256 $sha256\n"
-        assert request(project, ["verify", "core"])? == Outcome { status: 0, stdout: text, stderr: "" }
-        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
-    }
-}
-
-test "verify reports a failed command with all planned actions and no artifacts" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
-        let json = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
-        assert json.status == 1
-        assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
-        assert json.stderr == "`parser:test` failed with exit code 1\nbad: assert failed\n"
-        assert json.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")
-        assert json.stdout.ends_with("}]}\n") && !json.stdout.contains("\"artifacts\"")
-        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-        let actions = sangulum_build.graph.expand(graph, "compiler")?
-        let at: u64 = 0
-        for action in actions {
-            let planned = std.json.encode(action)
-            at = json.stdout.find_from("${planned[0..planned.len() - 1]},\"decision\":", at)? + 1
-        }
-        assert std.json.Value.parse(json.stdout)?.get("actions")?.len() == actions.len()
-        assert json.stdout.contains("\"decision\":\"skipped\",\"reason\":\"need_failed\",\"exit_code\":null}")
-        let text = request(project, ["verify", "compiler"])?
-        assert text == Outcome {
-            status: 1,
-            stdout: "compiler:test: executed (tests_always_run)\ncore:build: executed (unverified_recipe)\ncore:test: executed (tests_always_run)\nparser:build: executed (unverified_recipe)\nparser:test: failed (command_failed)\ncompiler:build: skipped (need_failed)\n",
-            stderr: "${json.stderr}error: check_failed: failed: parser:test\n",
-        }
-    }
-}
-
-test "verify checks the call, the manifest, the inputs, the target and the state directory in this order" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [])?
-        let manifest = std.sys.Fs.read("${project.dir}/sangulum-build.json")?
-        std.sys.Fs.write("${project.dir}/sangulum-build.json", std.bytes.of_str("{"))?
-        std.sys.Fs.remove("${project.dir}/src/formatter.blood")?
-        assert request(project, ["verify"])?.stderr == "error: usage: operation `verify` needs TARGET\n"
-        assert request(project, ["verify", "absent", "other"])?.stderr == "error: usage: unexpected operand `other`\n"
-        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: operation `verify` does not accept `--changed`\n"
-        let invalid = request(project, ["verify", "absent"])?
-        assert invalid.stderr.starts_with("error: invalid_manifest: ") && !invalid.stderr.contains("formatter")
-        std.sys.Fs.write("${project.dir}/sangulum-build.json", manifest)?
-        let missing = request(project, ["verify", "absent"])?
-        assert missing.status == 1 && missing.stdout == ""
-        assert missing.stderr.starts_with("error: invalid_manifest: ") && missing.stderr.ends_with("key `inputs`: `src/formatter.blood` does not exist\n")
-        std.sys.Fs.write("${project.dir}/src/formatter.blood", std.bytes.of_str(""))?
-        assert request(project, ["verify", "absent"])? == Outcome { status: 1, stdout: "", stderr: "error: unknown_target: the manifest has no target `absent`\n" }
-        assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
-    }
-}
-
-/// Even a temporary write changes the metadata snapshot.
-priv fn check_metadata(project: sangulum_build.verify.Project, metadata: str)
-    needs { sangulum_build.workspace.Machine } fails { std.sys.IoError, std.Malformed } {
-    let before = sangulum_build.workspace.describe(metadata)?
-    let outcome = request(project, ["verify", "core"])?
-    assert outcome.status == 2 && outcome.stdout == ""
-    assert outcome.stderr.starts_with("error: usage: SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout")
-    assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
-    assert sangulum_build.workspace.describe(metadata)? == before
-}
-
-test "verify preserves literal paths to separate Git metadata" {
-    provide { sangulum_build.workspace.Machine } {
-        for name in ["archive gitdir: data", "archive ", "archive\t"] {
-            let temp = std.test.TempDir.with_prefix("sangulum-build")?
-            defer std.test.TempDir.close_quiet(move temp)
-            let project = sangulum_build.verify.create_project(temp, [])?
-            let metadata = temp.join(name)?
-            let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", metadata.clone()])?
-            assert sangulum_build.workspace.git(project.dir, ["rev-parse", "--absolute-git-dir"])? == "$metadata\n"
-            project.home = "$metadata/state"
-            check_metadata(project, metadata)?
-        }
-    }
-}
-
-test "verify protects private and shared Git metadata through relative worktree paths" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [])?
-        let common = temp.join("shared ")?
-        let linked = temp.join("linked")?
-        let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", common.clone()])?
-        let _ = sangulum_build.workspace.git(project.dir, ["worktree", "add", "--quiet", "--detach", linked.clone()])?
-        let private = "$common/worktrees/linked"
-        std.sys.Fs.symlink(private, "$linked/ private")?
-        std.sys.Fs.write("$linked/.git", std.bytes.of_str("gitdir:  private\r\n"))?
-        std.sys.Fs.write("$private/commondir", std.bytes.of_str("$common\r\n"))?
-        assert sangulum_build.workspace.git(linked, ["rev-parse", "--absolute-git-dir"])? == "$private\n"
-        assert sangulum_build.workspace.git(linked, ["rev-parse", "--path-format=absolute", "--git-common-dir"])? == "$common\n"
-        project.dir = linked
-        for dir in [private, common.clone()] {
-            project.home = "$dir/state"
-            check_metadata(project, common)?
-        }
-    }
-}
-
-test "verify rejects malformed Git metadata pointers before creating state" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [])?
-        let metadata = temp.join("metadata")?
-        let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", metadata.clone()])?
-        let pointer = "${project.dir}/.git"
-        for (file, text) in [
-            ("$metadata/commondir", "\r\n"), (pointer.clone(), "missing marker\n"),
-            (pointer.clone(), "gitdir: \n"), (pointer, "gitdir: $metadata\x00extra\n"),
-        ] {
-            std.sys.Fs.write(file, std.bytes.of_str(text))?
-            let outcome = request(project, ["verify", "core"])?
-            assert outcome.status == 2 && outcome.stderr.contains("cannot find the Git checkout of the project, see `$file`")
-            assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
-        }
-    }
-}
-
-test "a signal ends verify with its number and leaves nothing" {
-    provide { sangulum_build.workspace.Machine } {
-        let calls: Vec<(std.sys.Signal, Vec<str>)> = [(.Int, ["verify", "core"]), (.Term, ["verify", "core", "--json"])]
-        for (signal, args) in calls {
-            let temp = std.test.TempDir.with_prefix("sangulum-build")?
-            defer std.test.TempDir.close_quiet(move temp)
-            let project = sangulum_build.verify.create_project(temp, [])?
-            provide { sangulum_build.workspace.Raised(project.log.clone(), signal) } {
-                let outcome = request(project, args)?
-                assert std.sys.Fs.exists(project.log)?
-                assert outcome.status == 128 + signal.number().to_u8()
-                let message = "stopped by signal ${signal.number()}"
-                if args.len() == 2 {
-                    assert outcome.stdout == "" && outcome.stderr == "error: interrupted: $message\n"
-                } else {
-                    assert outcome.stdout == "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"interrupted\",\"message\":\"$message\"}}\n"
-                    assert outcome.stderr == ""
-                }
-            }
-            assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
-        }
-    }
-}
-
-/// The real Engine, which refuses the last step of every removal while the file `stuck` is beside it.
-priv const STUCK: str = r#"#!/bin/sh
-if [ "$2" = gc ] && [ -e "$0.stuck" ]; then
-    echo '{"schema_version":1,"operation":"gc","ok":false,"error":{"code":"busy","message":"in use"}}'
-    exit 1
-fi
-exec "REAL" "$@"
-"#
-
-test "cleanup failure preserves a failed check or an interruption and allows recovery" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
-        sangulum_build.workspace.install(temp.path(), "engine", STUCK.replace("REAL", std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
-        let engine = temp.join("engine")?
-        sangulum_build.workspace.write(temp.path(), "engine.stuck", "")?
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", engine)?) } {
-            provide { sangulum_build.workspace.Hurried } {
-                let closed = request(project, ["verify", "core", "--json", "--keep-outputs", "closed"])?
-                let first = "${project.home}/runs/${sangulum_build.workspace.list_runs(project.home)?[0]}"
-                let trouble = "the run `$first` was not removed: the state `$first/home` is still in use; a later request removes it"
-                assert closed == Outcome {
-                    status: 1,
-                    stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"cleanup_failed\",\"message\":\"$trouble\"}}\n",
-                    stderr: "$trouble\n",
-                }
-                let failed = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
-                assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
-                assert failed.status == 1
-                assert failed.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")
-                assert std.json.Value.parse(failed.stdout)?.get("actions")?.len() == 6
-                assert failed.stdout.contains("\"decision\":\"failed\",\"reason\":\"command_failed\",\"exit_code\":1")
-                assert failed.stdout.contains("\"decision\":\"skipped\",\"reason\":\"need_failed\",\"exit_code\":null")
-                assert !failed.stdout.contains("\"artifacts\"")
-                assert failed.stdout.contains("\"tests\":{\"executed\":2,\"passed\":1,\"failed\":1,\"cached\":0}")
-                let pending = sangulum_build.workspace.list_runs(project.home)?
-                assert pending.len() == 2
-                for run in pending { assert failed.stderr.contains("the run `${project.home}/runs/$run` was not removed: ") }
-                std.sys.Fs.remove(project.log)?
-                provide { sangulum_build.workspace.Raised(project.log.clone(), .Term) } {
-                    let stopped = request(project, ["verify", "core", "--json"])?
-                    assert stopped.status == 143 && stopped.stdout.contains("\"error\":{\"code\":\"interrupted\",\"message\":\"stopped by signal 15\"}}")
-                    let runs = sangulum_build.workspace.list_runs(project.home)?
-                    assert runs.len() == 3
-                    for run in runs { assert stopped.stderr.contains("the run `${project.home}/runs/$run` was not removed: ") }
-                }
-            }
-            std.sys.Fs.remove("$engine.stuck")?
-            let next = request(project, ["verify", "core", "--json"])?
-            assert next.status == 0 && next.stderr == ""
-            assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
-        }
-    }
-}
-
-test "cleanup failure in text mode reports the run and preserves failed actions" {
-    provide { sangulum_build.workspace.Machine } {
-        let temp = std.test.TempDir.with_prefix("sangulum-build")?
-        defer std.test.TempDir.close_quiet(move temp)
-        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
-        let baseline = request(project, ["verify", "compiler"])?
-        assert baseline.status == 1 && baseline.stdout.contains("compiler:build: skipped (need_failed)")
-        sangulum_build.workspace.install(temp.path(), "engine", STUCK.replace("REAL", std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
-        let engine = temp.join("engine")?
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", engine)?) } {
-            for target in ["core", "compiler"] {
-                sangulum_build.workspace.write(temp.path(), "engine.stuck", "")?
-                let result = provide { sangulum_build.workspace.Hurried } { request(project, ["verify", target.clone()])? }
-                let runs = sangulum_build.workspace.list_runs(project.home)?
-                assert runs.len() == 1 && result.status == 1
-                let trouble = "the run `${project.home}/runs/${runs[0]}` was not removed: "
-                if target == "core" {
-                    assert result.stdout == "" && result.stderr.contains("error: cleanup_failed: $trouble")
-                } else {
-                    assert result.stdout == baseline.stdout
-                    assert result.stderr.contains("`parser:test` failed with exit code 1")
-                    assert result.stderr.contains(trouble) && result.stderr.ends_with("error: check_failed: failed: parser:test\n")
-                }
-                std.sys.Fs.remove("$engine.stuck")?
-                let next = request(project, ["verify", "core"])?
-                assert next.status == 0 && next.stderr == ""
-                assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
-            }
-        }
-    }
 }

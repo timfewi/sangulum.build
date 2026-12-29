@@ -1,0 +1,39 @@
+namespace sangulum_build.proof
+
+/// The claim of `examples/diamond.json`, because a benchmark cannot read files. A test compares the two.
+fn diamond_input() -> Claim {
+    let base = Graph { targets: [
+        Target { name: "core", inputs: ["src/core.blood"], deps: [] },
+        Target { name: "formatter", inputs: ["src/formatter.blood"], deps: ["core"] },
+        Target { name: "parser", inputs: ["src/parser.blood"], deps: ["core"] },
+        Target { name: "compiler", inputs: ["src/compiler.blood"], deps: ["parser"] },
+    ] }
+    let edit = Edit { op: "add_dependency", target: "parser", dependency: "formatter" }
+    let obligation = Obligation { changed: ["src/formatter.blood"], allowed_targets: ["formatter"] }
+    let candidate = base.clone()
+    candidate.targets[2].deps.push("formatter")
+    Claim { base, candidate, edit, obligation }
+}
+
+pub fn bench_two_closures(mut b: std.perf.Bencher) -> u64 {
+    let input = diamond_input()
+    let rule = input.obligation
+    let total: u64 = 0
+    while b.step() {
+        let before = check_impact(input.base, rule.changed, rule.allowed_targets)
+        let after = check_impact(input.candidate, rule.changed, rule.allowed_targets)
+        total += before.affected.len() + after.affected.len()
+    }
+    total
+}
+
+pub fn bench_verify_certificate(mut b: std.perf.Bencher) -> u64 {
+    let input = diamond_input()
+    let .Ok(bytes) = issue_certificate(input) else { assert false; return 0 }
+    let total: u64 = 0
+    while b.step() {
+        let result = verify_certificate(input, bytes)
+        total += result.affected.len()
+    }
+    total
+}

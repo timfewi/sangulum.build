@@ -1,0 +1,112 @@
+/// Certificates for impact claims. A certificate records the claim and both results in one canonical form.
+/// It convinces nobody by itself: the verifier recomputes everything from data that it trusts.
+namespace sangulum_build.proof
+
+/// The promise that an edit of the files `changed` affects no target outside of `allowed_targets`.
+@derive(std.Json)
+pub struct Obligation {
+    pub changed: Vec<str>,
+    pub allowed_targets: Vec<str>,
+}
+
+/// An operation on one edge of the graph.
+@derive(Eq, Show, std.Json)
+pub struct Edit {
+    pub op: str,
+    pub target: str,
+    pub dependency: str,
+}
+
+/// Supplied by the host independently of the certificate.
+@derive(std.Json)
+pub struct Claim {
+    pub base: Graph,
+    pub candidate: Graph,
+    pub edit: Edit,
+    pub obligation: Obligation,
+}
+
+@derive(std.Json)
+priv struct Certificate {
+    version: u64,
+    claim: Claim,
+    before: Impact,
+    after: Impact,
+}
+
+priv fn canonical_set(values: Vec<str>) -> Vec<str> {
+    let sorted = values.clone()
+    sorted.sort()
+    let distinct: Vec<str> = []
+    for i in 0..sorted.len() {
+        if i == 0 || sorted[i] != sorted[i - 1] { distinct.push(sorted[i].clone()) }
+    }
+    distinct
+}
+
+/// Applies `edit` to `base`, where an existing edge changes nothing. The caller validates both graphs.
+pub fn apply_edge(base: Graph, edit: Edit) -> Option<Graph> {
+    if edit.op != "add_dependency" { return .None }
+    let graph = base.clone()
+    for target in mut graph.targets {
+        if target.name != edit.target { continue }
+        if !target.deps.contains(edit.dependency) {
+            target.deps.push(edit.dependency.clone())
+        }
+        return .Some(graph)
+    }
+    .None
+}
+
+/// Version 1 binds the complete canonical inputs, including the protected policy. Nothing of it is taken
+/// from the received bytes.
+priv fn recompute(trusted: Claim) -> Result<Certificate, Impact> {
+    let rule = Obligation {
+        changed: canonical_set(trusted.obligation.changed),
+        allowed_targets: canonical_set(trusted.obligation.allowed_targets),
+    }
+    let base = canonical_graph(trusted.base)
+    let before = check_sorted(base.targets, rule.changed, rule.allowed_targets)
+    if before.verdict == .Invalid || before.verdict == .Unknown { return .Err(before) }
+    let .Some(expected) = apply_edge(trusted.base, trusted.edit) else {
+        return .Err(refusal(.Invalid, "unsupported edit or missing target"))
+    }
+    let candidate = canonical_graph(trusted.candidate)
+    if canonical_graph(expected) != candidate {
+        return .Err(refusal(.Invalid, "candidate differs from the declared edit"))
+    }
+    let after = check_sorted(candidate.targets, rule.changed, rule.allowed_targets)
+    if after.verdict == .Invalid || after.verdict == .Unknown { return .Err(after) }
+    let claim = Claim {
+        base,
+        candidate,
+        edit: trusted.edit.clone(),
+        obligation: rule,
+    }
+    .Ok(Certificate { version: 1, claim, before, after })
+}
+
+priv fn encode_certificate(record: Certificate) -> str {
+    "${std.json.encode(record)}\n"
+}
+
+/// Exports an exact explanation for a proved or refuted candidate.
+pub fn issue_certificate(trusted: Claim) -> Result<str, Impact> {
+    match recompute(trusted) {
+        .Err(reason) => .Err(reason)
+        .Ok(record) => .Ok(encode_certificate(record))
+    }
+}
+
+/// Recomputes the certificate from trusted data. Only a matching one with the verdict `Proved` permits the claim.
+pub fn verify_certificate(trusted: Claim, supplied: str) -> Impact {
+    match recompute(trusted) {
+        .Err(reason) => reason
+        .Ok(record) => {
+            if supplied != encode_certificate(record) {
+                return refusal(.Invalid, "certificate mismatch")
+            }
+            record.after
+        }
+    }
+}

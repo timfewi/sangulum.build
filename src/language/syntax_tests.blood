@@ -1,0 +1,214 @@
+namespace sangulum_build.language
+
+/// One target in the standard layout. Tests of faults change one part of it.
+priv const VALID: str = r#"target app {
+    rule "blood-program"
+    entry "demo.app.main"
+    inputs ["package.blood", "src/app.blood"]
+    tests ["src/app.blood"]
+    outputs ["build/app"]
+    needs [core, util]
+}
+"#
+
+/// Requires that `source` has this fault right behind the first `before`.
+priv fn assert_fault(source: str, before: str, field: str, reason: str) needs { std.test.Asserts } {
+    let .Some(fault) = (try parse(source)).err() else { assert false; return }
+    assert fault.reason == reason
+    assert fault.field == field
+    let at = std.text.find(source, before) catch { _ => { assert false; return } }
+    assert fault.at == at + before.len()
+}
+
+/// Replaces `from` in the valid source and requires a fault at the text that follows `before`.
+priv fn assert_edit(from: str, to: str, before: str, field: str, reason: str) needs { std.test.Asserts } {
+    assert VALID.contains(from)
+    assert_fault(VALID.replace(from, to), before, field, reason)
+}
+
+priv fn values(list: List) -> Vec<str> { list.items.map { item => item.value.clone() } }
+
+test "a target keeps its values in the order of the text" {
+    let source = parse(VALID)?
+    assert source.targets.len() == 1
+    let app = source.targets[0]
+    assert app.name.value == "app"
+    assert app.rule.value == "blood-program"
+    assert app.entry.value == "demo.app.main"
+    assert values(app.inputs) == ["package.blood", "src/app.blood"]
+    assert values(app.tests) == ["src/app.blood"]
+    assert values(app.outputs) == ["build/app"]
+    assert values(app.needs) == ["core", "util"]
+}
+
+test "spans select the exact text of a value" {
+    let app = parse(VALID)?.targets[0]
+    assert VALID[app.name.start..app.name.end] == "app"
+    assert VALID[app.rule.start..app.rule.end] == "\"blood-program\""
+    assert VALID[app.inputs.start..app.inputs.tail] == "[\"package.blood\", \"src/app.blood\""
+    assert VALID[app.needs.items[1].start..app.needs.items[1].end] == "util"
+    assert app.needs.tail == app.needs.items[1].end
+    let alone = parse(VALID.replace("core, util", ""))?.targets[0]
+    assert alone.needs.tail == alone.needs.start + 1
+}
+
+test "fields may have any order and any white space" {
+    let shuffled = "target app{needs[core,util,]\r\n\toutputs [\"build/app\" , ]entry\"demo.app.main\"rule \"blood-program\"tests [\"src/app.blood\"]\n\n\ninputs [\n\"package.blood\",\n\"src/app.blood\"\n]}"
+    assert format(parse(shuffled)?) == VALID
+}
+
+test "a file without a target is well-formed" {
+    assert parse("")? == Source { targets: [], trailing: [] }
+    assert parse(" \n\t\r\n")? == Source { targets: [], trailing: [] }
+    assert parse("// Only a note.")?.trailing == ["// Only a note."]
+}
+
+test "strings follow the rules of JSON" {
+    let escaped = parse(VALID.replace("build/app", r#"a\"b\\c\u00e9/é"#))?
+    assert values(escaped.targets[0].outputs) == [r#"a"b\cé/é"#]
+    let bad = "the string has an invalid escape or a control character"
+    for text in [r"\x", r"\u12", r"\ud800", "a\tb", "\u{1}"] {
+        assert_edit("\"demo.app.main\"", "\"$text\"", "entry ", "entry", bad)
+    }
+    for text in ["\"demo", "\"demo\\", r#""demo\""#] {
+        assert_edit("\"demo.app.main\"", text, "entry ", "entry", "the string has no closing quote")
+    }
+    assert_fault("target a { rule \"unfinished", "rule ", "rule", "the string has no closing quote")
+}
+
+test "every field is required once" {
+    for line in VALID.split("\n") {
+        if !line.starts_with("    ") { continue }
+        let field = line.trim().split(" ")[0]
+        assert_edit("$line\n", "", "target ", "", "missing field `$field`")
+        let twice = VALID.replace(line, "$line\n$line")
+        let .Some(fault) = (try parse(twice)).err() else { assert false; continue }
+        assert fault.target == "app" && fault.field == field && fault.reason == "the field appears twice"
+        assert position(std.bytes.of_str(twice), fault.at).1 == 5
+    }
+}
+
+test "unknown and misplaced words are refused" {
+    let allowed = "allowed are rule, entry, inputs, tests, outputs, needs"
+    assert_edit("needs [", "deps [", "outputs [\"build/app\"]\n    ", "", "unknown field `deps`, $allowed")
+    assert_fault("target a { Rule \"x\" }", "{ ", "", "unknown field `Rule`, $allowed")
+    assert_fault("target a { \"rule\" }", "{ ", "", "expected a field or `}`, found `\"`")
+    assert_fault("target a {", "{", "", "expected a field or `}`, found the end of the file")
+    assert_fault("target a { rule", "rule", "rule", "expected a string in double quotes, found the end of the file")
+    assert_fault("target a { rule blood-program }", "rule ", "rule", "expected a string in double quotes, found `blood-program`")
+    assert_fault("goal a {}", "", "", "expected `target`, found `goal`")
+    assert_fault("{\"schema_version\": 1}", "", "", "expected `target`, found `{`")
+    assert_fault("target {}", "target ", "", "expected the name of a target, found `{`")
+    assert_fault("target \"a\" {}", "target ", "", "a target name has no quotes")
+    assert_fault("target é {}", "target ", "", "expected the name of a target, found `é`")
+    assert_fault("target a b {}", "target a ", "", "expected `{`, found `b`")
+    assert_fault("target a/b {}", "target a", "", "expected `{`, found `/`")
+    assert_fault("$VALID}", VALID, "", "expected `target`, found `}`")
+}
+
+test "lists are separated by commas" {
+    let named = "core, util"
+    assert format(parse(VALID.replace(named, "core, util,"))?) == VALID
+    assert_edit(named, "core util", "[core ", "needs", "expected `,` or `]`, found `util`")
+    assert_edit(named, "core,, util", "[core,", "needs", "expected the name of a target, found `,`")
+    assert_edit(named, ",", "needs [", "needs", "expected the name of a target, found `,`")
+    assert_edit(named, "\"core\"", "needs [", "needs", "a target name has no quotes")
+    assert_edit("[$named]", "core", "needs ", "needs", "expected `[`, found `core`")
+    assert_edit("[\"build/app\"]", "[build/app]", "outputs [", "outputs", "expected a string in double quotes, found `build`")
+    assert_edit("[$named]\n}\n", "[core", "needs [core", "needs", "expected `,` or `]`, found the end of the file")
+}
+
+/// Comments at every place that allows one, with blank lines between them.
+priv const COMMENTED: str = r#"// The license.
+
+// The application.
+target app {
+    // The rule.
+    rule "blood-program"
+    entry "demo.app.main"
+    // First.
+    //
+    // Second.
+
+    // Third.
+    inputs [
+        "package.blood",
+        // The program.
+        "src/app.blood",
+    ]
+    tests [
+        "src/app.blood",
+        // Add more tests.
+    ]
+    // The output.
+    outputs ["build/app"]
+    needs [
+        // Nothing yet.
+    ]
+    // The end of the target.
+}
+
+// The end of the file.
+"#
+
+test "formatting keeps every comment" {
+    let source = parse(COMMENTED)?
+    assert format(source) == COMMENTED
+    let app = source.targets[0]
+    assert app.name.comments == ["// The license.", "", "// The application."]
+    assert app.inputs.comments == ["// First.", "//", "// Second.", "", "// Third."]
+    assert app.needs.trailing == ["// Nothing yet."]
+    assert format(parse(COMMENTED.replace("\n", "\r\n"))?) == COMMENTED
+    assert format(parse(COMMENTED.replace("\",\n        // Add", "\"\n        // Add"))?) == COMMENTED
+    assert format(parse(COMMENTED.replace("\n\n", "\n \n\n\t\n"))?) == COMMENTED
+}
+
+test "a comment has a line of its own" {
+    let reason = "a comment needs a line of its own, move it above what it describes"
+    assert_edit("target app {\n", "target app { // x\n", "target app { ", "", reason)
+    assert_edit("\"demo.app.main\"\n", "\"demo.app.main\" // x\n", "\"demo.app.main\" ", "", reason)
+    assert_edit("core, util", "core, // x\n util", "core, ", "needs", reason)
+    assert_edit("core, util", "core // x\n, util", "core ", "needs", reason)
+}
+
+test "a comment cannot hide a separator" {
+    let reason = "the comma belongs right behind its entry"
+    assert_edit("core, util", "core\n// x\n, util", "// x\n", "needs", reason)
+    assert_edit("app {", "app\n// x\n{", "app\n", "", "expected `{`, found `/`")
+}
+
+test "a long list has a line for each entry" {
+    let files: Vec<str> = []
+    for i in 10..15 { files.push("src/module_$i.blood") }
+    let quoted = files.map { file => "\"$file\"" }
+    let line = "inputs [${std.text.join(quoted, ", ")}]"
+    let long = "inputs [\n        ${std.text.join(quoted, ",\n        ")},\n    ]"
+    let before = "inputs [\"package.blood\", \"src/app.blood\"]"
+    assert line.len() > 100
+    let expected = VALID.replace(before, long)
+    assert format(parse(VALID.replace(before, line))?) == expected
+    assert format(parse(expected)?) == expected
+}
+
+test "targets are separated by one blank line" {
+    let two = "$VALID\n${VALID.replace("target app", "target tool")}"
+    assert format(parse(two)?) == two
+    assert format(parse(two.replace("}\n\n", "} "))?) == two
+}
+
+test "a position counts characters, not bytes" {
+    let source = std.bytes.of_str("é日🙂\n\tab")
+    assert position(source, 0) == (1, 1)
+    assert position(source, 9) == (1, 4)
+    assert position(source, 10) == (2, 1)
+    assert position(source, 11) == (2, 2)
+    assert position(source, source.len()) == (2, 4)
+}
+
+test "quoted text is short and harmless" {
+    assert quote("a b") == "`a b`"
+    assert quote("a\u{1b}[2Jé") == r#""a\u001b[2J\u00e9""#
+    let long = ""
+    for _ in 0..150 { long.push("é") }
+    assert quote(long) == "`${long[..200]}...`"
+}

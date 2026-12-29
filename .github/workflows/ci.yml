@@ -24,29 +24,20 @@ jobs:
             exit 1
           fi
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Evaluate both Linux shells
+      - name: Evaluate the shell for both Linux systems
         run: nix flake check --all-systems --no-update-lock-file
-      - name: Check, lint, test the planner and exercise the CLI
-        run: |
-          nix develop --no-update-lock-file -c bash -ec '
-            blood --frozen check
-            blood --frozen lint
-            (umask 077 && BLOOD_NO_VERDICT_CACHE=1 blood --frozen test \
-              src/planning/*_tests.blood src/execution/engine_tests.blood src/cache/*_tests.blood)
-            mkdir -p build
-            blood --frozen build -o build/sangulum-build
-            plan=$(build/sangulum-build plan compiler --project fixtures/diamond)
-            test "$plan" = "$(printf "%s\n" compiler:test core:build core:test parser:build parser:test compiler:build)"
-            affected=$(build/sangulum-build affected --project fixtures/diamond --changed src/parser.blood)
-            test "$affected" = "$(printf "%s\n" compiler parser)"
-            why=$(build/sangulum-build explain compiler --project fixtures/diamond --changed src/parser.blood)
-            test "$why" = "$(printf "%s\n" "compiler is affected by changes to inputs of parser: src/parser.blood" "path from the edit: parser, compiler")"
-          '
-      - name: Check Language and compare lowered plans with Build
-        run: |
-          nix develop --no-update-lock-file -c bash -ec '
-            export SANGULUM_BUILD="$PWD/build/sangulum-build"
-            cd language
-            just ci
-            python3 -B tools/test_evidence.py Workflow.test_plans_and_replay -v
-          '
+      - name: Check, lint, test and exercise both programs
+        run: nix develop --no-update-lock-file -c just check
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Let Sangulum Build build itself with the pinned Engine
+        run: nix develop --no-update-lock-file -c just build
+      - name: Check the execution evidence of the diamond
+        run: nix develop --no-update-lock-file -c python3 -B tools/test_evidence.py

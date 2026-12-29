@@ -1,0 +1,114 @@
+// Sangulum Build builds itself. `just build` proves it: a program that was built this way
+// builds the same bytes again. Every file is listed, because an undeclared one does not exist for a build.
+
+// The planner and executor, and the reader of this file.
+target sangulum-build {
+    rule "blood-program"
+    entry "sangulum_build.main"
+    inputs [
+        "package.blood",
+        "package.lock",
+        "src/cache/fingerprint.blood",
+        "src/cache/fingerprint_tests.blood",
+        "src/cache/objects.blood",
+        "src/cache/objects_tests.blood",
+        "src/cache/reuse.blood",
+        "src/cache/reuse_tests.blood",
+        "src/cli/main.blood",
+        "src/cli/main_tests.blood",
+        "src/cli/verify_tests.blood",
+        "src/execution/engine.blood",
+        "src/execution/engine_tests.blood",
+        "src/execution/jobs.blood",
+        "src/execution/outputs.blood",
+        "src/execution/outputs_tests.blood",
+        "src/execution/support_tests.blood",
+        "src/execution/verify.blood",
+        "src/execution/verify_tests.blood",
+        "src/execution/workspace.blood",
+        "src/execution/workspace_tests.blood",
+        "src/language/format.blood",
+        "src/language/syntax.blood",
+        "src/language/syntax_tests.blood",
+        "src/planning/affected.blood",
+        "src/planning/affected_tests.blood",
+        "src/planning/explain.blood",
+        "src/planning/explain_tests.blood",
+        "src/planning/graph.blood",
+        "src/planning/graph_tests.blood",
+        "src/planning/manifest.blood",
+        "src/planning/manifest_tests.blood",
+        "src/rules/blood.blood",
+        "src/rules/rules.blood",
+        // The projects that the tests plan.
+        "fixtures/diamond/BUILD.sangulum",
+        "fixtures/diamond/package.blood",
+        "fixtures/diamond/package.lock",
+        "fixtures/diamond/src/compiler.blood",
+        "fixtures/diamond/src/core.blood",
+        "fixtures/diamond/src/formatter.blood",
+        "fixtures/diamond/src/parser.blood",
+        "fixtures/invalid/cycle/BUILD.sangulum",
+        "fixtures/invalid/invalid_manifest/BUILD.sangulum",
+        "fixtures/invalid/missing_dependency/BUILD.sangulum",
+        "fixtures/invalid/output_collision/BUILD.sangulum",
+    ]
+    // The tests that need no Engine. A build runs inside of one and cannot start another.
+    tests [
+        "src/cache/fingerprint_tests.blood",
+        "src/cache/objects_tests.blood",
+        "src/cache/reuse_tests.blood",
+        "src/cli/main_tests.blood",
+        "src/cli/verify_tests.blood",
+        "src/execution/engine_tests.blood",
+        "src/execution/outputs_tests.blood",
+        "src/execution/verify_tests.blood",
+        "src/execution/workspace_tests.blood",
+        "src/language/syntax_tests.blood",
+        "src/planning/affected_tests.blood",
+        "src/planning/explain_tests.blood",
+        "src/planning/graph_tests.blood",
+        "src/planning/manifest_tests.blood",
+    ]
+    outputs ["build/sangulum-build"]
+    needs []
+}
+
+// The formatter, typed edits and the checker of impact claims.
+target sangulum-lang {
+    rule "blood-program"
+    entry "sangulum_build.lang.main"
+    inputs [
+        "package.blood",
+        "package.lock",
+        "src/changes/edit.blood",
+        "src/changes/edit_tests.blood",
+        "src/changes/merge.blood",
+        "src/changes/merge_tests.blood",
+        "src/changes/policy.blood",
+        "src/changes/policy_tests.blood",
+        "src/cli/lang.blood",
+        "src/cli/lang_tests.blood",
+        "src/proof/certificate.blood",
+        "src/proof/certificate_bench.blood",
+        "src/proof/certificate_tests.blood",
+        "src/proof/diamond_tests.blood",
+        "src/proof/impact.blood",
+        "src/proof/impact_tests.blood",
+        "examples/diamond.json",
+        "examples/grant.json",
+        "examples/obligations.json",
+        "examples/policy.json",
+    ]
+    tests [
+        "src/changes/edit_tests.blood",
+        "src/changes/merge_tests.blood",
+        "src/changes/policy_tests.blood",
+        "src/cli/lang_tests.blood",
+        "src/proof/certificate_tests.blood",
+        "src/proof/diamond_tests.blood",
+        "src/proof/impact_tests.blood",
+    ]
+    outputs ["build/sangulum-lang"]
+    needs [sangulum-build]
+}

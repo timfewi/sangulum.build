@@ -1,0 +1,146 @@
+namespace sangulum_build.changes
+
+/// The diamond with other needs, given by target.
+priv fn diamond(needs: Vec<(str, str)>) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text(DIAMOND)?
+    for (target, names) in needs {
+        let before = if target == "compiler" { "parser" } else { "core" }
+        let output = "outputs [\"build/$target\"]\n    needs"
+        assert source.contains("$output [$before]")
+        source = source.replace("$output [$before]", "$output [$names]")
+    }
+    source
+}
+
+/// An edit of `formatter` must not affect any other target.
+priv fn only_formatter() -> sangulum_build.proof.Obligation {
+    sangulum_build.proof.Obligation { changed: ["src/formatter.blood"], allowed_targets: ["formatter"] }
+}
+
+priv fn no_edit() -> sangulum_build.proof.Obligation {
+    sangulum_build.proof.Obligation { changed: [], allowed_targets: [] }
+}
+
+priv fn change(op: str, target: str, dependency: str) -> sangulum_build.proof.Edit {
+    sangulum_build.proof.Edit { op: op.clone(), target: target.clone(), dependency: dependency.clone() }
+}
+
+priv fn snapshots(base: str, left: str, right: str, merged: str) -> Snapshots {
+    Snapshots { base: base.clone(), left: left.clone(), right: right.clone(), merged: merged.clone() }
+}
+
+test "a merge without a change keeps every promise" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let report = merge(snapshots(base, base, base, base), only_formatter(), no_edit())?
+        assert report.verdict == .Proved && report.reason == ""
+        assert report.checks.map { check => check.side.clone() } == ["left", "right"]
+    }
+}
+
+test "another order of the same declarations is no change" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let moved = base.replace("\"package.blood\", \"package.lock\"", "\"package.lock\", \"package.blood\"")
+        let targets = moved.trim().split("\n\n")
+        targets.reverse()
+        let left = "${std.text.join(targets, "\n\n")}\n"
+        assert moved != base && targets.len() == 4
+        assert merge(snapshots(base, left, base, left), only_formatter(), no_edit())?.verdict == .Proved
+    }
+}
+
+test "an edge of the other side breaks a promise" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let right = diamond([("parser", "core, formatter")])?
+        let report = merge(snapshots(base, base, right, right), only_formatter(), no_edit())?
+        assert report.verdict == .Refuted
+        let left = report.checks[0]
+        assert left.base.verdict == .Proved && left.branch.verdict == .Proved
+        assert left.merged.path == ["formatter", "parser"]
+        assert left.added == [change("add_dependency", "parser", "formatter")]
+        assert left.branch_added.is_empty()
+    }
+}
+
+test "a removed edge names what the base had" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([("parser", "core, formatter")])?
+        let right = diamond([])?
+        let report = merge(snapshots(base, base, right, right), only_formatter(), no_edit())?
+        assert report.verdict == .Refuted
+        assert report.checks[0].merged.verdict == .Proved
+        assert report.checks[0].removed == [change("remove_dependency", "parser", "formatter")]
+    }
+}
+
+test "a branch violation still names its edge after a concurrent removal" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let left = diamond([("parser", "core, formatter")])?
+        let right = diamond([("compiler", "")])?
+        let both = diamond([("parser", "core, formatter"), ("compiler", "")])?
+        let promise = only_formatter()
+        promise.allowed_targets.push("parser")
+        let report = merge(snapshots(base, left, right, both), promise, no_edit())?
+        assert report.verdict == .Refuted
+        let first = report.checks[0]
+        assert first.base.verdict == .Proved && first.merged.verdict == .Proved
+        assert first.branch.path == ["formatter", "parser", "compiler"]
+        assert first.branch_added == [change("add_dependency", "parser", "formatter")]
+    }
+}
+
+/// Requires that the merge is stopped before the replay.
+priv fn assert_stopped(report: MergeReport, verdict: sangulum_build.proof.Verdict, reason: str) needs { std.test.Asserts } {
+    assert report == MergeReport { verdict, reason: reason.clone(), checks: [] }
+}
+
+test "a merge must have exactly the edges of both sides" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let changed = diamond([("parser", "core, formatter")])?
+        assert_stopped(merge(snapshots(base, base, changed, base), only_formatter(), no_edit())?, .Invalid, "missing edge `parser` -> `formatter`")
+        assert_stopped(merge(snapshots(base, base, base, changed), only_formatter(), no_edit())?, .Invalid, "unexpected edge `parser` -> `formatter`")
+    }
+}
+
+test "two valid branches can form a cycle" {
+    provide { std.sys.SystemFs } {
+        let left = diamond([("formatter", "core, parser")])?
+        let right = diamond([("parser", "core, formatter")])?
+        let both = diamond([("formatter", "core, parser"), ("parser", "core, formatter")])?
+        let edges = "added formatter -> parser, added parser -> formatter"
+        let reason = "merged graph violates acyclicity for both obligations ($edges)"
+        assert_stopped(merge(snapshots(diamond([])?, left, right, both), only_formatter(), no_edit())?, .Invalid, reason)
+    }
+}
+
+test "a change that the replay does not model stops it" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let entry = "diamond.parser.main"
+        let left = base.replace(entry, "new.main")
+        let right = base.replace(entry, "other.main")
+        let rule = only_formatter()
+        assert_stopped(merge(snapshots(base, left, right, base), rule, no_edit())?, .Invalid, "conflicting rules on `parser`")
+        assert_stopped(merge(snapshots(base, left, base, left), rule, no_edit())?, .Unknown, "unmodeled rule change on `parser`")
+        assert_stopped(merge(snapshots(base, base, base, base), rule, rule)?, .Invalid, "both edits change `src/formatter.blood`")
+        let owned = base.replace("\"src/parser.blood\"]\n    tests", "\"src/parser.blood\", \"unused\"]\n    tests")
+        assert_stopped(merge(snapshots(owned, owned, base, base), rule, no_edit())?, .Unknown, "input ownership changed on `parser`")
+        let renamed = base.replace("target compiler", "target tool")
+        assert_stopped(merge(snapshots(base, renamed, base, base), rule, no_edit())?, .Unknown, "target membership changed near `compiler`")
+    }
+}
+
+test "a snapshot with a fault is refused" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let broken = base.replace("build/parser", "build/compiler")
+        for files in [[broken.clone(), base.clone(), base.clone(), base.clone()], [base.clone(), base.clone(), base.clone(), broken]] {
+            let refusal = (try merge(snapshots(files[0], files[1], files[2], files[3]), only_formatter(), no_edit())).err()
+            assert refusal.map { move problem => problem.code } == .Some("output_collision")
+        }
+    }
+}

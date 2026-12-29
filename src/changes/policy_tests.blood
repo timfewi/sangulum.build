@@ -1,0 +1,35 @@
+namespace sangulum_build.changes
+
+priv fn assert_refused(source: str, message: str) needs { std.test.Asserts } {
+    let refusal = (try read_grant(std.bytes.of_str(source))).err()
+    assert refusal == .Some(sangulum_build.problem("invalid_policy", message))
+}
+
+test "a grant names one edge" {
+    let grant = read_grant(b"{\"dependency\": \"c\", \"target\": \"b\", \"op\": \"add_dependency\"}")?
+    assert grant == sangulum_build.proof.Edit { op: "add_dependency", target: "b", dependency: "c" }
+}
+
+test "a grant with a second meaning is refused" {
+    assert_refused(r#"{"op":"add_dependency","target":"a","target":"b","dependency":"c"}"#, "duplicate key `target`")
+    assert_refused(r#"{"op":"add_dependency","target":"a","t\u0061rget":"b","dependency":"c"}"#, "duplicate key `target`")
+    assert_refused(r#"{"op":"x","target":"a","dependency":"c","extra":1}"#, "unknown key `extra`, allowed are op, target, dependency")
+    assert_refused(r#"{"op":"x","target":"a"}"#, "missing key `dependency`")
+    assert_refused(r#"{"op":1,"target":"a","dependency":"c"}"#, "key `op`: expected a string, found `1`")
+    assert_refused("[]", "expected an object, found `[]`")
+    assert_refused("{\n  \"op\" 1}", "line 2, column 8: expected valid JSON")
+    assert_refused("", "line 1, column 1: expected valid JSON")
+}
+
+test "a merge has two obligations with lists of strings" {
+    let side = r#"{"changed": ["src/a.blood"], "allowed_targets": ["b", "c"]}"#
+    let (first, second) = read_obligations(std.bytes.of_str("[$side, ${side.replace("src/a", "src/d")}]"))?
+    assert first.changed == ["src/a.blood"] && second.changed == ["src/d.blood"]
+    assert first.allowed_targets == ["b", "c"]
+    for source in ["[]", "[$side]", "[$side, $side, $side]", side.clone()] {
+        let refusal = (try read_obligations(std.bytes.of_str(source))).err()
+        assert refusal == .Some(sangulum_build.problem("invalid_policy", "expected a list of two obligations"))
+    }
+    let mixed = (try read_obligation(std.bytes.of_str(side.replace("\"c\"", "1")))).err()
+    assert mixed == .Some(sangulum_build.problem("invalid_policy", "key `allowed_targets`: expected only strings, found `1`"))
+}

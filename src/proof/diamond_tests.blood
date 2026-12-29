@@ -1,0 +1,149 @@
+namespace sangulum_build.proof
+
+// Test-only records for the reduced fixture. The checker must never see Expected.
+@derive(std.Json)
+priv struct Base {
+    verdict: str,
+    affected: Vec<str>,
+    closed_set: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Candidate {
+    verdict: str,
+    affected: Vec<str>,
+    path: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Expected {
+    base: Base,
+    candidate: Candidate,
+}
+
+@derive(std.Json)
+priv struct Diamond {
+    schema_version: u64,
+    base: Graph,
+    obligation: Obligation,
+    edit: Edit,
+    expected: Expected,
+}
+
+// Walk declared edges from each target back to owners. Only for tiny DAGs.
+priv fn paths_to(graph: Graph, name: str, changed: Vec<str>, depth: u64) -> Vec<Vec<str>> {
+    assert depth < graph.targets.len()
+    let paths: Vec<Vec<str>> = []
+    let found = false
+    for target in graph.targets {
+        if target.name != name { continue }
+        assert !found
+        found = true
+        if (target.inputs.any { input => changed.contains(input) }) {
+            paths.push([name.clone()])
+        }
+        for dep in target.deps {
+            for prefix in paths_to(graph, dep, changed, depth + 1) {
+                let path = prefix.clone()
+                path.push(name.clone())
+                paths.push(path)
+            }
+        }
+    }
+    assert found
+    paths
+}
+
+priv fn enumerate(graph: Graph, rule: Obligation) -> (Vec<str>, Vec<str>) {
+    for file in rule.changed {
+        assert graph.targets.any { target => target.inputs.contains(file) }
+    }
+    let affected: Vec<str> = []
+    let violations: Vec<Vec<str>> = []
+    for target in graph.targets {
+        let paths = paths_to(graph, target.name, rule.changed, 0)
+        if paths.is_empty() { continue }
+        affected.push(target.name.clone())
+        if !rule.allowed_targets.contains(target.name) {
+            for path in paths { violations.push(path.clone()) }
+        }
+    }
+    affected.sort()
+    violations.sort_by_key { path => (path.len(), path.clone()) }
+    (affected, violations.get_cloned(0) ?? [])
+}
+
+test "Diamond loses its impact bound when parser uses formatter" {
+    provide { std.sys.Host } {
+        let fixture = std.json.decode<Diamond>(std.sys.Fs.read_text("examples/diamond.json")?)?
+        assert fixture.schema_version == 1
+        let (before, first) = enumerate(fixture.base, fixture.obligation)
+        let base = check_impact(fixture.base, fixture.obligation.changed, fixture.obligation.allowed_targets)
+        assert base.verdict == .Proved
+        assert base.affected == before && base.path == first
+        assert first.is_empty()
+        assert fixture.expected.base.verdict == "proved"
+        assert before == fixture.expected.base.affected
+        assert before == fixture.expected.base.closed_set
+
+        assert fixture.edit.op == "add_dependency"
+        let applied = false
+        for target in mut fixture.base.targets {
+            if target.name != fixture.edit.target { continue }
+            assert !target.deps.contains(fixture.edit.dependency)
+            target.deps.push(fixture.edit.dependency.clone())
+            applied = true
+        }
+        assert applied
+        let (after, witness) = enumerate(fixture.base, fixture.obligation)
+        let candidate = check_impact(fixture.base, fixture.obligation.changed, fixture.obligation.allowed_targets)
+        assert candidate.verdict == .Refuted
+        assert candidate.affected == after && candidate.path == witness
+        assert !witness.is_empty()
+        assert fixture.expected.candidate.verdict == "refuted"
+        assert after == fixture.expected.candidate.affected
+        assert witness == fixture.expected.candidate.path
+    }
+}
+
+// Every subset of the six possible forward edges in this topological order.
+// Names deliberately differ from that order.
+priv fn small_dag(edges: u64, names: Vec<str>) -> Graph {
+    let targets: Vec<Target> = []
+    let bit: u64 = 0
+    for i in 0..names.len() {
+        let deps: Vec<str> = []
+        for j in 0..i {
+            if (edges >> bit) & 1 == 1 { deps.push(names[j].clone()) }
+            bit += 1
+        }
+        targets.push(Target { name: names[i].clone(), inputs: [names[i].clone()], deps })
+    }
+    Graph { targets }
+}
+
+priv fn subset(mask: u64, names: Vec<str>) -> Vec<str> {
+    let items: Vec<str> = []
+    for i in 0..names.len() {
+        if (mask >> i) & 1 == 1 { items.push(names[i].clone()) }
+    }
+    items
+}
+
+test "compare closure and shortest violation with independent path enumeration" {
+    let names: Vec<str> = ["d", "a", "c", "b"]
+    for edges in 0..64 {
+        let graph = small_dag(edges, names)
+        for changes in 0..16 {
+            for bound in 0..16 {
+                let rule = Obligation { changed: subset(changes, names), allowed_targets: subset(bound, names) }
+                let (affected, path) = enumerate(graph, rule)
+                let result = check_impact(graph, rule.changed, rule.allowed_targets)
+                let verdict: Verdict = if path.is_empty() { .Proved } else { .Refuted }
+                assert result.verdict == verdict
+                assert result.affected == affected
+                assert result.path == path
+            }
+        }
+    }
+}

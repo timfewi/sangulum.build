@@ -1,0 +1,190 @@
+/// The checker of impact claims. It decides whether an edit of exact files stays within the targets that
+/// a host allows and explains a violation by its shortest path. It has no effects and does not share its
+/// traversal with `affected`, so each can be tested against the other.
+namespace sangulum_build.proof
+
+/// What a claim needs to know about a target.
+@derive(Eq, std.Json)
+pub struct Target {
+    pub name: str,
+    pub inputs: Vec<str>,
+    pub deps: Vec<str>,
+}
+
+@derive(Eq, std.Json)
+pub struct Graph {
+    pub targets: Vec<Target>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Verdict {
+    /// Every affected target is allowed.
+    Proved
+    /// The edit reaches a target that is not allowed.
+    Refuted
+    /// The graph does not say what the edit affects.
+    Unknown
+    /// The graph or the claim itself has a fault.
+    Invalid
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Impact {
+    pub verdict: Verdict,
+    /// All targets that the edit reaches, sorted.
+    pub affected: Vec<str>,
+    /// The shortest path from an edited target to one that is not allowed. Only a refutation has one.
+    pub path: Vec<str>,
+    pub diagnostic: str,
+}
+
+/// The graph of a manifest without anything that a claim does not use.
+pub fn reduce(manifest: sangulum_build.manifest.Manifest) -> Graph {
+    Graph { targets: manifest.targets.map { target =>
+        Target { name: target.name.clone(), inputs: target.inputs.clone(), deps: target.deps.clone() }
+    } }
+}
+
+priv fn refusal(verdict: Verdict, move diagnostic: str) -> Impact {
+    Impact { verdict, affected: [], path: [], diagnostic }
+}
+
+/// The number of unresolved dependencies of each target after all that can be resolved are. Empty if there
+/// is no cycle. It looks at the entire graph, even at parts that the edit does not reach.
+priv fn cycle_residue(users: Vec<Vec<u64>>, move remaining: Vec<u64>) -> Vec<u64> {
+    let ready: Vec<u64> = []
+    for i in 0..remaining.len() {
+        if remaining[i] == 0 { ready.push(i) }
+    }
+    let head: u64 = 0
+    while head < ready.len() {
+        for user in users[ready[head]] {
+            remaining[user] -= 1
+            if remaining[user] == 0 { ready.push(user) }
+        }
+        head += 1
+    }
+    if head == remaining.len() { [] } else { remaining }
+}
+
+/// Sorts the declarations and keeps duplicates, because the validation must still see them.
+priv fn canonical_graph(graph: Graph) -> Graph {
+    let targets = graph.targets.clone()
+    targets.sort_by_key { target => target.name.clone() }
+    for target in mut targets {
+        target.deps.sort()
+        target.inputs.sort()
+    }
+    Graph { targets }
+}
+
+/// Checks a complete list of edited files against a bound that the host supplies independently. The caller
+/// must handle changes of ownership or build configuration separately.
+pub fn check_impact(graph: Graph, changed: Vec<str>, allowed_targets: Vec<str>) -> Impact {
+    check_sorted(canonical_graph(graph).targets, changed, allowed_targets)
+}
+
+/// Checks targets in the order of `canonical_graph`. Their positions decide between equally short paths.
+priv fn check_sorted(targets: Vec<Target>, changed: Vec<str>, allowed_targets: Vec<str>) -> Impact {
+    let ids = Map.new<str, u64>()
+    for i in 0..targets.len() {
+        let name = targets[i].name
+        if !sangulum_build.manifest.is_name(name) { return refusal(.Invalid, "invalid target '$name'") }
+        if ids.contains(name) { return refusal(.Invalid, "duplicate target '$name'") }
+        ids.insert(name.clone(), i)
+    }
+
+    // Appending in target order also puts each consumer list in byte order.
+    let users: Vec<Vec<u64>> = Vec.filled(targets.len(), [])
+    for i in 0..targets.len() {
+        let target = targets[i]
+        for j in 0..target.deps.len() {
+            let dep = target.deps[j]
+            if j > 0 && dep == target.deps[j - 1] {
+                return refusal(.Invalid, "duplicate dependency '$dep' on '${target.name}'")
+            }
+            let .Some(id) = ids.lookup(dep) else {
+                return refusal(.Invalid, "missing dependency '$dep' on '${target.name}'")
+            }
+            users[id].push(i)
+        }
+        for j in 0..target.inputs.len() {
+            let input = target.inputs[j]
+            if sangulum_build.manifest.path_fault(input).is_some() { return refusal(.Invalid, "invalid input '$input' on '${target.name}'") }
+            if j > 0 && input == target.inputs[j - 1] {
+                return refusal(.Invalid, "duplicate input '$input' on '${target.name}'")
+            }
+        }
+    }
+    if !cycle_residue(users, targets.map { target => target.deps.len() }).is_empty() {
+        return refusal(.Invalid, "dependency cycle")
+    }
+
+    let allowed = Vec.filled(targets.len(), false)
+    let names = allowed_targets.clone()
+    names.sort()
+    for name in names {
+        let .Some(id) = ids.lookup(name) else { return refusal(.Invalid, "missing allowed target '$name'") }
+        allowed[id] = true
+    }
+
+    let paths = changed.clone()
+    paths.sort()
+    let edits = Set.new<str>()
+    for path in paths {
+        if sangulum_build.manifest.path_fault(path).is_some() { return refusal(.Invalid, "invalid changed path '$path'") }
+        let _ = edits.insert(path.clone())
+    }
+    // Scan inputs once. A shared file seeds every owner, even after its first match.
+    let owned = Set.new<str>()
+    let owners: Vec<u64> = []
+    for i in 0..targets.len() {
+        let direct = false
+        for input in targets[i].inputs {
+            if edits.contains(input) {
+                direct = true
+                let _ = owned.insert(input.clone())
+            }
+        }
+        if direct { owners.push(i) }
+    }
+    for path in paths {
+        if !owned.contains(path) { return refusal(.Unknown, "undeclared source '$path'") }
+    }
+    traverse(targets, users, allowed, owners)
+}
+
+/// Visits every target that `queue`, the owners of the edit, can reach.
+priv fn traverse(targets: Vec<Target>, users: Vec<Vec<u64>>, allowed: Vec<bool>, move queue: Vec<u64>) -> Impact {
+    // An owner points to itself. An undiscovered node has no predecessor.
+    let parent = Vec.filled(targets.len(), targets.len())
+    for owner in queue { parent[owner] = owner }
+    let path: Vec<str> = []
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head]
+        head += 1
+        // FIFO order breaks ties by the entire path. Keep walking after the first violation.
+        if !allowed[at] && path.is_empty() {
+            let node = at
+            while parent[node] != node {
+                path.push(targets[node].name.clone())
+                node = parent[node]
+            }
+            path.push(targets[node].name.clone())
+            path.reverse()
+        }
+        for user in users[at] {
+            if parent[user] != targets.len() { continue }
+            parent[user] = at
+            queue.push(user)
+        }
+    }
+    let affected: Vec<str> = []
+    for i in 0..targets.len() {
+        if parent[i] != targets.len() { affected.push(targets[i].name.clone()) }
+    }
+    let verdict: Verdict = if path.is_empty() { .Proved } else { .Refuted }
+    Impact { verdict, affected, path, diagnostic: "" }
+}

@@ -1,0 +1,92 @@
+/// The rules that a host sets for an agent: grants for single edits and obligations about their impact.
+/// They are JSON, because hosts produce them and nobody edits them by hand. A key that is unknown, missing
+/// or repeated is refused, so that no two readers can disagree about what was allowed.
+namespace sangulum_build.changes
+
+/// Reads the grant for one edit.
+pub fn read_grant(source: [u8]) -> sangulum_build.proof.Edit fails { sangulum_build.Problem } {
+    let doc = read_json(source)?
+    let root = doc.root()
+    check_keys(root, ["op", "target", "dependency"])?
+    sangulum_build.proof.Edit {
+        op: read_text(root, "op")?,
+        target: read_text(root, "target")?,
+        dependency: read_text(root, "dependency")?,
+    }
+}
+
+/// Reads one obligation.
+pub fn read_obligation(source: [u8]) -> sangulum_build.proof.Obligation fails { sangulum_build.Problem } {
+    let doc = read_json(source)?
+    decode_obligation(doc.root())?
+}
+
+/// Reads the obligations of the two sides of a merge, the left one first.
+pub fn read_obligations(source: [u8]) -> (sangulum_build.proof.Obligation, sangulum_build.proof.Obligation)
+    fails { sangulum_build.Problem } {
+    let doc = read_json(source)?
+    let root = doc.root()
+    let sides: Vec<sangulum_build.proof.Obligation> = []
+    if root.is_array() {
+        let elems = root.elems()
+        while elems.next(root) is .Some(side) { sides.push(decode_obligation(side)?) }
+    }
+    if sides.len() != 2 { fail invalid("expected a list of two obligations") }
+    (sides[0].clone(), sides[1].clone())
+}
+
+priv fn decode_obligation(node: std.json.DocNode) -> sangulum_build.proof.Obligation fails { sangulum_build.Problem } {
+    check_keys(node, ["changed", "allowed_targets"])?
+    sangulum_build.proof.Obligation {
+        changed: read_list(node, "changed")?,
+        allowed_targets: read_list(node, "allowed_targets")?,
+    }
+}
+
+priv fn invalid(message: str) -> sangulum_build.Problem { sangulum_build.problem("invalid_policy", message) }
+
+priv fn read_json(source: [u8]) -> std.json.Doc from { source } fails { sangulum_build.Problem } {
+    std.json.Doc.parse_bytes_with(source, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { at, .. } => {
+            let (line, column) = sangulum_build.language.position(source, std.num.min(at, source.len()))
+            fail invalid("line $line, column $column: expected valid JSON")
+        },
+    }
+}
+
+/// Requires that `node` is an object that has each of `keys` once and nothing else.
+priv fn check_keys(node: std.json.DocNode, keys: Vec<str>) fails { sangulum_build.Problem } {
+    if !node.is_object() { fail invalid("expected an object, found ${show(node)}") }
+    let seen: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if !keys.contains(key) {
+            fail invalid("unknown key ${sangulum_build.language.quote(key)}, allowed are ${std.text.join(keys, ", ")}")
+        }
+        if seen.contains(key) { fail invalid("duplicate key `$key`") }
+        seen.push(key)
+    }
+    for key in keys {
+        if !seen.contains(key) { fail invalid("missing key `$key`") }
+    }
+}
+
+priv fn read_text(node: std.json.DocNode, key: str) -> str fails { sangulum_build.Problem } {
+    let .Some(value) = node.get(key) else { fail invalid("missing key `$key`") }
+    value.as_str() ?? fail invalid("key `$key`: expected a string, found ${show(value)}")
+}
+
+priv fn read_list(node: std.json.DocNode, key: str) -> Vec<str> fails { sangulum_build.Problem } {
+    let .Some(list) = node.get(key) else { fail invalid("missing key `$key`") }
+    if !list.is_array() { fail invalid("key `$key`: expected a list of strings, found ${show(list)}") }
+    let texts: Vec<str> = []
+    let elems = list.elems()
+    while elems.next(list) is .Some(value) {
+        texts.push(value.as_str() ?? fail invalid("key `$key`: expected only strings, found ${show(value)}"))
+    }
+    texts
+}
+
+/// A value as it is written in the source.
+priv fn show(value: std.json.DocNode) -> str { sangulum_build.language.quote(std.text.from_utf8_lossy(value.raw_bytes())) }

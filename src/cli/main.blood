@@ -295,7 +295,7 @@ priv fn reply(request: Request, lines: Vec<str>, fields: (mut std.json.Writer) -
 /// Engine can put control characters into a line. Escaped, they neither reach the terminal nor
 /// start another line.
 priv fn printable(lines: Vec<str>) -> str {
-    std.text.join(lines.map { line => sangulum_build.manifest.escape_controls(line) }, "\n")
+    std.text.join(lines.map { line => sangulum_build.language.escape_controls(line) }, "\n")
 }
 
 priv fn reject(request: Request, error: Problem) -> u8 needs { std.sys.Stdio } {

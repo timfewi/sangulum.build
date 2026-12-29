@@ -1,0 +1,464 @@
+namespace sangulum_build.verify
+
+/// Verifies `name` in `project` with the test tool path.
+priv fn verify(project: Project, name: str) -> Report
+    needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
+    provide { std.sys.Env.Overlay(environment(project)?) } {
+        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+        run(project.dir, graph.manifest.targets, sangulum_build.graph.expand(graph, name)?)?
+    }
+}
+
+/// The code and message of a request that must end without a report.
+priv fn refusal(project: Project, name: str) -> str needs { sangulum_build.workspace.Machine } {
+    try { "finished with ${verify(project, name)?.steps.len()} actions" } catch {
+        sangulum_build.Problem { code, message } => "$code: $message",
+        sangulum_build.engine.Interrupted { signal } => "interrupted by ${signal.number()}",
+        std.Malformed { at } => "malformed at $at",
+    }
+}
+
+/// One line for each action.
+priv fn summarize(report: Report) -> Vec<str> {
+    report.steps.map { step =>
+        let code = if step.exit_code is .Some(code) { "$code" } else { "-" }
+        "${step.action.id} ${std.json.encode(step.decision).replace("\"", "")} ${step.reason} $code"
+    }
+}
+
+test "every action of the plan runs once and in its order" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = create_project(temp, [("parser", "edited later")])?
+        std.sys.Fs.write("${project.dir}/src/parser.blood", std.bytes.of_str("edited\n"))?
+        let before = sangulum_build.workspace.describe(project.dir)?
+        let report = verify(project, "compiler")?
+        assert summarize(report) == [
+            "compiler:test executed tests_always_run 0", "core:build executed unverified_recipe 0", "core:test executed tests_always_run 0",
+            "parser:build executed unverified_recipe 0", "parser:test executed tests_always_run 0", "compiler:build executed unverified_recipe 0",
+        ]
+        let plan = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?, "compiler")?
+        assert report.steps.map { step => step.action.clone() } == plan
+        assert std.sys.Fs.read_text(project.log)?.trim().split("\n") == [
+            "--frozen test --json src/compiler.blood", "--frozen build diamond.core.main --dev -o build/core",
+            "--frozen test --json src/core.blood", "--frozen build diamond.parser.main --dev -o build/parser",
+            "--frozen test --json src/parser.blood", "--frozen build diamond.compiler.main --dev -o build/compiler",
+        ]
+        let digests: Vec<Artifact> = [
+            Artifact { path: "build/compiler", sha256: digest(std.bytes.of_str("compiler\ncore\nedited\n")) },
+            Artifact { path: "build/core", sha256: digest(std.bytes.of_str("core\n")) },
+            Artifact { path: "build/parser", sha256: digest(std.bytes.of_str("core\nedited\n")) },
+        ]
+        assert report.artifacts == digests
+        assert report.failures().is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert sangulum_build.workspace.describe(project.dir)? == before
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
+/// Run the real compiler before the Engine discards its workspace.
+priv const OBSERVE: str = r#"#!/bin/sh
+PATH=${PATH#*:}
+if [ "$2" = build ] && [ "$6" = build/compiler ]; then
+    echo build >> "$0.out" || exit 1
+    blood "$@" && "$6" 41 >> "$0.out"
+else
+    exec blood "$@"
+fi
+"#
+
+priv fn real_diamond(temp: std.test.TempDir) -> Project
+    needs { sangulum_build.workspace.Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    let project = diamond(temp)?
+    for name in ["compiler", "core", "formatter", "parser"] {
+        let path = "src/$name.blood"
+        sangulum_build.workspace.write(project.dir, path, std.sys.Fs.read("fixtures/diamond/$path")?)?
+    }
+    sangulum_build.workspace.commit(project.dir)?
+    sangulum_build.workspace.install(project.path, "blood", OBSERVE)?
+    project
+}
+
+priv fn edit_parser(project: Project) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let parser = "${project.dir}/src/parser.blood"
+    let edited = std.sys.Fs.read_text(parser)?.replace("let tokens =", "if source == \"41\" { return .Number(42) }\n    let tokens =")
+    std.sys.Fs.write(parser, std.bytes.of_str(edited))?
+}
+
+/// Run a command outside the Engine with an independent, empty tool state.
+priv fn clean(dir: str, args: Vec<str>) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let state = std.test.TempDir.with_prefix("sangulum-clean")?
+    defer std.test.TempDir.close_quiet(move state)
+    let home = state.path()
+    let command = std.sys.command("env")
+    let env = [
+        "PATH=${std.sys.Env.var("SANGULUM_BLOOD_V1_PATH") ?? ""}", "BLOOD_CC=${std.sys.Env.var("BLOOD_CC") ?? ""}",
+        "HOME=$home", "TMPDIR=$home", "BLOOD_CPU=generic", "BLOOD_JOBS=2", "BLOOD_OFFLINE=1",
+        "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1", "SOURCE_DATE_EPOCH=1", "LC_ALL=C",
+    ]
+    command.env = .Some(env.to_vec())
+    std.sys.in_dir(mut command, dir)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.Process.run(command)?.stdout
+}
+
+priv fn check_diamond(project: Project, target: str) -> Report
+    needs { sangulum_build.workspace.Machine, std.test.Asserts }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed, std.sys.Nonzero, std.sys.IoError } {
+    let status = sangulum_build.workspace.git(project.dir, ["status", "--porcelain=v2"])?
+    let before = sangulum_build.workspace.describe(project.dir)?
+    let report = verify(project, target)?
+    assert sangulum_build.workspace.describe(project.dir)? == before
+    assert sangulum_build.workspace.git(project.dir, ["status", "--porcelain=v2"])? == status
+    assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    report
+}
+
+/// Build just the inputs of one target, independently of the planner and workspace staging.
+priv fn direct_build(project: Project, dir: str, name: str) -> Artifact
+    needs { sangulum_build.workspace.Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    let files: Vec<str> = ["package.blood", "package.lock", "src/core.blood"]
+    if name != "core" { files.push("src/parser.blood") }
+    if name == "compiler" { files.push("src/compiler.blood") }
+    for file in files { sangulum_build.workspace.write(dir, file, std.sys.Fs.read("${project.dir}/$file")?)? }
+    let _ = clean(dir, ["blood", "--frozen", "build", "diamond.$name.main", "--dev", "-o", "build/$name"])?
+    Artifact { path: "build/$name", sha256: digest(std.sys.Fs.read("$dir/build/$name")?) }
+}
+
+priv fn compare_tests(report: Report, dir: str, name: str, count: u64)
+    needs { sangulum_build.workspace.Machine, std.test.Asserts } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let tests = std.json.decode<Counters>(clean(dir, ["blood", "--frozen", "test", "--json", "src/$name.blood"])?)?
+    assert tests == Counters { executed: count, passed: count, failed: 0, cached: 0 }
+    assert report.steps.any { step => step.action.id == "$name:test" && step.tests == .Some(.Some(tests)) }
+}
+
+/// The two dependencies each have two tests. Both must execute on every request.
+priv fn check_dependency_tests(report: Report) needs { std.test.Asserts } {
+    let fresh = Counters { executed: 2, passed: 2, failed: 0, cached: 0 }
+    for name in ["core:test", "parser:test"] {
+        assert report.steps.any { step => step.action.id == name && step.tests == .Some(.Some(fresh)) }
+    }
+}
+
+/// Observe Engine exec requests without substituting a mutable tool in the recipe.
+priv const COUNT_EXEC: str = r#"#!/bin/sh
+if [ "$2" = exec ]; then
+    case " $* " in
+        *" blood --frozen build "*) echo build >> "$0.calls" ;;
+        *" blood --frozen test --json "*) echo test >> "$0.calls" ;;
+        *) exit 91 ;;
+    esac
+fi
+exec "$REAL_ENGINE" "$@"
+"#
+
+priv fn pinned_tools() -> bool needs { std.sys.Env } {
+    let tools = (std.sys.Env.var("SANGULUM_BLOOD_V1_PATH") ?? "").split(":")
+    tools.all { dir => dir.starts_with("/nix/store/") } && (std.sys.Env.var("BLOOD_CC") ?? "").starts_with("/nix/store/")
+}
+
+test "warm verification skips a real build but executes its tests and repairs damaged output" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        let engine = temp.join("engine")?
+        sangulum_build.workspace.install(temp.path(), "engine", COUNT_EXEC)?
+        let env = sangulum_build.workspace.with_home(project.home)?
+            .set("REAL_ENGINE", std.sys.Env.var("SANGULUM_ENGINE") ?? "")?.set("SANGULUM_ENGINE", engine)?
+        provide { std.sys.Env.Overlay(env) } {
+            let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+            let actions = sangulum_build.graph.expand(graph, "core")?
+            let cold = run(project.dir, graph.manifest.targets, actions)?
+            assert cold.failures().is_empty()
+            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\n"
+            sangulum_build.workspace.write(project.dir, "README.md", "documentation only")?
+            let warm = run(project.dir, graph.manifest.targets, actions)?
+            assert warm.artifacts == cold.artifacts && warm.failures().is_empty()
+            if !pinned_tools() {
+                assert warm.steps[0].reason == "unverified_recipe"
+                assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\nbuild\ntest\n"
+                return
+            }
+            assert cold.steps[0].reason == "not_indexed"
+            assert summarize(warm) == ["core:build reused cache_hit -", "core:test executed tests_always_run 0"]
+            assert warm.steps[1].tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
+            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\n"
+            let path = "${project.home}/objects/${cold.artifacts[0].sha256}"
+            std.sys.write_text(path, "damaged")?
+            let repaired = run(project.dir, graph.manifest.targets, actions)?
+            assert repaired.artifacts == cold.artifacts
+            assert repaired.steps[0].reason == "object_unavailable"
+            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\nbuild\ntest\n"
+            assert digest(std.sys.Fs.read(path)?) == cold.artifacts[0].sha256
+            std.sys.Fs.remove("${project.dir}/src/core.blood")?
+            let failure = try { "accepted ${run(project.dir, graph.manifest.targets, actions)?.steps.len()} actions" } catch {
+                sangulum_build.Problem { code, .. } => code,
+                sangulum_build.engine.Interrupted { .. } => "interrupted",
+            }
+            assert failure == "invalid_manifest"
+            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\nbuild\ntest\n"
+        }
+    }
+}
+
+/// Keep the full graph test fast by substituting the existing command double
+/// inside the test Engine. Only this test's private store sees synthetic outputs.
+priv const STUB_COMMANDS: str = r#"#!/bin/sh
+if [ "$2" = exec ]; then
+    for arg do
+        shift
+        if [ "$arg" = blood ]; then arg=$TEST_BLOOD; fi
+        set -- "$@" "$arg"
+    done
+fi
+exec "$REAL_ENGINE" "$@"
+"#
+
+test "a warm compiler plan reuses dependencies until a parser edit or a failing test" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = create_project(temp, [])?
+        sangulum_build.workspace.install(temp.path(), "engine", STUB_COMMANDS)?
+        let env = sangulum_build.workspace.with_home(project.home)?
+            .set("REAL_ENGINE", std.sys.Env.var("SANGULUM_ENGINE") ?? "")?.set("SANGULUM_ENGINE", temp.join("engine")?)?
+            .set("TEST_BLOOD", "${project.path}/blood")?
+        provide { std.sys.Env.Overlay(env) } {
+            let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+            let actions = sangulum_build.graph.expand(graph, "compiler")?
+            let cold = run(project.dir, graph.manifest.targets, actions)?
+            assert cold.steps.all { step => step.decision == .Executed }
+            std.sys.write_text(project.log, "")?
+            let warm = run(project.dir, graph.manifest.targets, actions)?
+            assert warm.artifacts == cold.artifacts && warm.failures().is_empty()
+            assert warm.steps.filter { step => step.decision == .Reused }.map { step => step.action.id.clone() }
+                == ["core:build", "parser:build", "compiler:build"]
+            let tests = "--frozen test --json src/compiler.blood\n--frozen test --json src/core.blood\n--frozen test --json src/parser.blood\n"
+            assert std.sys.Fs.read_text(project.log)? == tests
+            std.sys.write_text(project.log, "")?
+            sangulum_build.workspace.write(project.dir, "src/parser.blood", "edited\n")?
+            let edited = run(project.dir, graph.manifest.targets, actions)?
+            assert summarize(edited) == [
+                "compiler:test executed tests_always_run 0", "core:build reused cache_hit -", "core:test executed tests_always_run 0",
+                "parser:build executed inputs_changed 0", "parser:test executed tests_always_run 0", "compiler:build executed inputs_changed 0",
+            ]
+            assert edited.artifacts[1] == cold.artifacts[1]
+            assert edited.artifacts[0] != cold.artifacts[0] && edited.artifacts[2] != cold.artifacts[2]
+            assert std.sys.Fs.read_text(project.log)?.trim().split("\n") == [
+                "--frozen test --json src/compiler.blood", "--frozen test --json src/core.blood",
+                "--frozen build diamond.parser.main --dev -o build/parser", "--frozen test --json src/parser.blood",
+                "--frozen build diamond.compiler.main --dev -o build/compiler",
+            ]
+            // Fail the test without changing a single byte of the indexed build inputs.
+            std.sys.write_text(project.log, "")?
+            std.sys.write_text("${project.path}/blood.fail", "")?
+            let failed = run(project.dir, graph.manifest.targets, actions)?
+            assert failed.failures() == ["parser:test"]
+            assert summarize(failed)[5] == "compiler:build skipped need_failed -"
+            assert std.sys.Fs.read_text(project.log)? == tests
+        }
+    }
+}
+
+test "a second diamond verification sees the parser edit and retests both targets" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        let original = check_diamond(project, "parser")?
+        assert original.failures().is_empty()
+        check_dependency_tests(original)
+        edit_parser(project)?
+        let edited = check_diamond(project, "parser")?
+        assert edited.failures().is_empty()
+        check_dependency_tests(edited)
+        assert original.artifacts.map { artifact => artifact.path.clone() } == ["build/core", "build/parser"]
+        assert edited.artifacts.map { artifact => artifact.path.clone() } == ["build/core", "build/parser"]
+        assert original.artifacts[0] == edited.artifacts[0]
+        assert original.artifacts[1] != edited.artifacts[1]
+    }
+}
+
+test "a second compiler verification sees an edit to its dependency" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        // Group core and parser so both compiler requests fit in one test.
+        sangulum_build.workspace.write(project.dir, "BUILD.sangulum", r#"
+target parser {
+    rule "blood-program"
+    entry "diamond.parser.main"
+    inputs ["package.blood", "package.lock", "src/core.blood", "src/parser.blood"]
+    tests ["src/core.blood", "src/parser.blood"]
+    outputs ["build/parser"]
+    needs []
+}
+target compiler {
+    rule "blood-program"
+    entry "diamond.compiler.main"
+    inputs ["package.blood", "package.lock", "src/compiler.blood"]
+    tests ["src/compiler.blood"]
+    outputs ["build/compiler"]
+    needs [parser]
+}
+"#)?
+        let before = check_diamond(project, "compiler")?
+        assert before.failures().is_empty()
+        assert std.sys.Fs.read_text("${project.path}/blood.out")? == "build\npush 41\n"
+        edit_parser(project)?
+        let after = check_diamond(project, "compiler")?
+        assert after.failures().is_empty()
+        assert std.sys.Fs.read_text("${project.path}/blood.out")? == "build\npush 41\nbuild\npush 42\n"
+        assert before.artifacts.len() == 2 && after.artifacts.len() == 2
+        assert before.artifacts[0] != after.artifacts[0] && before.artifacts[1] != after.artifacts[1]
+        for report in [before, after] {
+            assert report.artifacts.map { artifact => artifact.path.clone() } == ["build/compiler", "build/parser"]
+            let compiler = Counters { executed: 1, passed: 1, failed: 0, cached: 0 }
+            let parser = Counters { executed: 4, passed: 4, failed: 0, cached: 0 }
+            assert report.steps.any { step => step.action.id == "compiler:test" && step.tests == .Some(.Some(compiler)) }
+            assert report.steps.any { step => step.action.id == "parser:test" && step.tests == .Some(.Some(parser)) }
+        }
+    }
+}
+
+test "the edited diamond parser and its dependency match clean builds and test runs" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        let core = temp.join("clean-core")?
+        let parser = temp.join("clean-parser")?
+        let unchanged = direct_build(project, core, "core")?
+        edit_parser(project)?
+        let report = check_diamond(project, "parser")?
+        assert report.failures().is_empty()
+        let edited = direct_build(project, parser, "parser")?
+        assert report.artifacts == [unchanged, edited]
+        compare_tests(report, core, "core", 2)?
+        compare_tests(report, parser, "parser", 2)?
+    }
+}
+
+test "Engine verification matches a clean diamond compiler build even with a broken formatter" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        let baseline = temp.join("original")?
+        let original = direct_build(project, baseline, "compiler")?
+        assert clean(baseline, ["build/compiler", "41"])? == "push 41\n"
+        edit_parser(project)?
+        sangulum_build.workspace.write(project.dir, "src/formatter.blood", "invalid source")?
+        let report = check_diamond(project, "compiler")?
+        assert report.failures().is_empty()
+        assert report.steps.len() == 6
+        check_dependency_tests(report)
+        assert report.artifacts.map { artifact => artifact.path.clone() } == ["build/compiler", "build/core", "build/parser"]
+        let dir = temp.join("clean-compiler")?
+        let edited = direct_build(project, dir, "compiler")?
+        assert edited != original && report.artifacts.contains(edited)
+        compare_tests(report, dir, "compiler", 1)?
+        let output = clean(dir, ["build/compiler", "41"])?
+        assert output == "push 42\n"
+        assert std.sys.Fs.read_text("${project.path}/blood.out")? == "build\n$output"
+    }
+}
+
+test "a failing diamond parser test prevents the compiler build" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        edit_parser(project)?
+        let parser = "${project.dir}/src/parser.blood"
+        let source = std.sys.Fs.read_text(parser)?
+        std.sys.Fs.write(parser, std.bytes.of_str("$source\ntest \"original number\" { assert parse(\"41\")? == .Number(41) }\n"))?
+        let failed = check_diamond(project, "compiler")?
+        assert failed.failures() == ["parser:test"]
+        assert failed.steps[4].tests == .Some(.Some(Counters { executed: 3, passed: 2, failed: 1, cached: 0 }))
+        assert summarize(failed)[5] == "compiler:build skipped need_failed -"
+        assert !std.sys.Fs.exists("${project.path}/blood.out")?
+        let core = direct_build(project, temp.join("clean-core")?, "core")?
+        let dependency = direct_build(project, temp.join("clean-parser")?, "parser")?
+        assert failed.artifacts == [core, dependency]
+    }
+}
+
+test "a failed test stops the builds after it and nothing else" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let report = verify(create_project(temp, [("parser", "failing")])?, "compiler")?
+        assert summarize(report) == [
+            "compiler:test executed tests_always_run 0", "core:build executed unverified_recipe 0", "core:test executed tests_always_run 0",
+            "parser:build executed unverified_recipe 0", "parser:test failed command_failed 1", "compiler:build skipped need_failed -",
+        ]
+        assert report.failures() == ["parser:test"]
+        assert report.steps[4].tests == .Some(.Some(Counters { executed: 2, passed: 1, failed: 1, cached: 0 }))
+        assert std.sys.Stdio.Capture.stderr_text()? == "`parser:test` failed with exit code 1\nbad: assert failed\n"
+    }
+}
+
+test "a failed build stops every build that needs it, also through another one" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let report = verify(create_project(temp, [("core", "broken"), ("compiler", "crashing"), ("parser", "refused")])?, "compiler")?
+        let ends = summarize(report)
+        ends.sort()
+        assert ends == [
+            "compiler:build skipped need_failed -", "compiler:test failed command_failed 3", "core:build failed command_failed 4",
+            "core:test executed tests_always_run 0", "parser:build skipped need_failed -", "parser:test failed command_failed 2",
+        ]
+        for step in report.steps {
+            let counters: Option<Option<Counters>> = match step.action.id {
+                "compiler:test" | "parser:test" => .Some(.None),
+                "core:test" => .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 })),
+                _ => .None,
+            }
+            assert step.tests == counters
+        }
+        let shown = std.sys.Stdio.Capture.stderr_text()?
+        assert shown.contains("`core:build` failed with exit code 4\ncannot build build/core\n\\u001b[31mred\n")
+        assert shown.contains("`compiler:test` failed with exit code 3\nno report\n")
+        assert shown.contains("`parser:test` failed with exit code 2\ntypo: unknown name\n")
+    }
+}
+
+test "tests without proof end the request and leave nothing" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = create_project(temp, [("core", "report ${change("cached", "1")}")])?
+        assert refusal(project, "core") == "tests_unproved: `core:test` succeeded, but its report does not prove that all tests ran afresh: `cached` is 1"
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
+test "an unsafe output of any target is refused, a broken source only matters to its own target" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = create_project(temp, [("formatter", "broken")])?
+        let manifest = std.sys.Fs.read_text("${project.dir}/BUILD.sangulum")?
+        std.sys.Fs.symlink("..", "${project.dir}/link")?
+        for output in [".git/HEAD", "README.md", "link/formatter"] {
+            std.sys.Fs.write("${project.dir}/BUILD.sangulum", std.bytes.of_str(manifest.replace("build/formatter", output)))?
+            let before = sangulum_build.workspace.describe(project.dir)?
+            let status = sangulum_build.workspace.git(project.dir, ["status", "--porcelain=v2"])?
+            assert refusal(project, "compiler").starts_with("invalid_manifest: output `$output` of target `formatter` ")
+            assert sangulum_build.workspace.describe(project.dir)? == before
+            assert sangulum_build.workspace.git(project.dir, ["status", "--porcelain=v2"])? == status
+        }
+        assert !std.sys.Fs.exists(project.log)?
+        std.sys.Fs.write("${project.dir}/BUILD.sangulum", std.bytes.of_str(manifest))?
+        assert verify(project, "compiler")?.failures().is_empty()
+        assert verify(project, "formatter")?.failures() == ["formatter:build"]
+    }
+}

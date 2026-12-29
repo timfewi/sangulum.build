@@ -1,0 +1,105 @@
+/// `verify` from the command line.
+namespace sangulum_build
+
+/// Executes `args` for `project` on the real machine, with the made-up `blood` of the project.
+priv fn request(project: sangulum_build.verify.Project, args: Vec<str>) -> Outcome
+    needs { sangulum_build.workspace.Machine } fails { std.Malformed } {
+    let whole = args.clone()
+    whole.append_cloned(["--project", project.dir.clone()])
+    provide { std.sys.Env.Overlay(sangulum_build.verify.environment(project)?), std.sys.Stdio.Capture } {
+        let status = execute(to_bytes(whole))
+        Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "verify checks the call, the manifest, the inputs, the target and the state directory in this order" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let manifest = std.sys.Fs.read("${project.dir}/BUILD.sangulum")?
+        std.sys.Fs.write("${project.dir}/BUILD.sangulum", std.bytes.of_str("{"))?
+        std.sys.Fs.remove("${project.dir}/src/formatter.blood")?
+        assert request(project, ["verify"])?.stderr == "error: usage: operation `verify` needs TARGET\n"
+        assert request(project, ["verify", "absent", "other"])?.stderr == "error: usage: unexpected operand `other`\n"
+        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: operation `verify` does not accept `--changed`\n"
+        let invalid = request(project, ["verify", "absent"])?
+        assert invalid.stderr.starts_with("error: invalid_manifest: ") && !invalid.stderr.contains("formatter")
+        std.sys.Fs.write("${project.dir}/BUILD.sangulum", manifest)?
+        let missing = request(project, ["verify", "absent"])?
+        assert missing.status == 1 && missing.stdout == ""
+        assert missing.stderr.starts_with("error: invalid_manifest: ") && missing.stderr.ends_with("field `inputs`: `src/formatter.blood` does not exist\n")
+        std.sys.Fs.write("${project.dir}/src/formatter.blood", std.bytes.of_str(""))?
+        assert request(project, ["verify", "absent"])? == Outcome { status: 1, stdout: "", stderr: "error: unknown_target: the manifest has no target `absent`\n" }
+        assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
+    }
+}
+
+/// Even a temporary write changes the metadata snapshot.
+priv fn check_metadata(project: sangulum_build.verify.Project, metadata: str)
+    needs { sangulum_build.workspace.Machine } fails { std.sys.IoError, std.Malformed } {
+    let before = sangulum_build.workspace.describe(metadata)?
+    let outcome = request(project, ["verify", "core"])?
+    assert outcome.status == 2 && outcome.stdout == ""
+    assert outcome.stderr.starts_with("error: usage: SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout")
+    assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
+    assert sangulum_build.workspace.describe(metadata)? == before
+}
+
+test "verify preserves literal paths to separate Git metadata" {
+    provide { sangulum_build.workspace.Machine } {
+        for name in ["archive gitdir: data", "archive ", "archive\t"] {
+            let temp = std.test.TempDir.with_prefix("sangulum-build")?
+            defer std.test.TempDir.close_quiet(move temp)
+            let project = sangulum_build.verify.create_project(temp, [])?
+            let metadata = temp.join(name)?
+            let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", metadata.clone()])?
+            assert sangulum_build.workspace.git(project.dir, ["rev-parse", "--absolute-git-dir"])? == "$metadata\n"
+            project.home = "$metadata/state"
+            check_metadata(project, metadata)?
+        }
+    }
+}
+
+test "verify protects private and shared Git metadata through relative worktree paths" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let common = temp.join("shared ")?
+        let linked = temp.join("linked")?
+        let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", common.clone()])?
+        let _ = sangulum_build.workspace.git(project.dir, ["worktree", "add", "--quiet", "--detach", linked.clone()])?
+        let private = "$common/worktrees/linked"
+        std.sys.Fs.symlink(private, "$linked/ private")?
+        std.sys.Fs.write("$linked/.git", std.bytes.of_str("gitdir:  private\r\n"))?
+        std.sys.Fs.write("$private/commondir", std.bytes.of_str("$common\r\n"))?
+        assert sangulum_build.workspace.git(linked, ["rev-parse", "--absolute-git-dir"])? == "$private\n"
+        assert sangulum_build.workspace.git(linked, ["rev-parse", "--path-format=absolute", "--git-common-dir"])? == "$common\n"
+        project.dir = linked
+        for dir in [private, common.clone()] {
+            project.home = "$dir/state"
+            check_metadata(project, common)?
+        }
+    }
+}
+
+test "verify rejects malformed Git metadata pointers before creating state" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let metadata = temp.join("metadata")?
+        let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet", "--separate-git-dir", metadata.clone()])?
+        let pointer = "${project.dir}/.git"
+        for (file, text) in [
+            ("$metadata/commondir", "\r\n"), (pointer.clone(), "missing marker\n"),
+            (pointer.clone(), "gitdir: \n"), (pointer, "gitdir: $metadata\x00extra\n"),
+        ] {
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+            let outcome = request(project, ["verify", "core"])?
+            assert outcome.status == 2 && outcome.stderr.contains("cannot find the Git checkout of the project, see `$file`")
+            assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
+        }
+    }
+}

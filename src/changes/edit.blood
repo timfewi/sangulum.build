@@ -1,0 +1,73 @@
+/// Typed edits of `BUILD.sangulum`. An agent names the exact bytes that it saw, and a host grants exactly
+/// one edge. The result differs from the source only by the new entry.
+namespace sangulum_build.changes
+
+/// The identifier of the exact bytes of a manifest.
+pub fn identity(source: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(source))) }
+
+/// The targets of a manifest whose graph has no fault. Claims name exact files, so in contrast to a build
+/// no input may lie below another one: an edit of the lower one would miss the owner of the upper one.
+pub fn read_manifest(source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    let manifest = sangulum_build.manifest.parse(std.bytes.of_str(source))?
+    check_exact(manifest)?
+    sangulum_build.graph.resolve(manifest.clone())?
+    manifest
+}
+
+/// Adds an edge to `source`. `base` must be the identity of `source`, which rules out an edit of a version
+/// that the agent never saw, and `edit` must be the granted one. An edge that is already there leaves every
+/// byte as it is.
+pub fn apply(source: str, base: str, edit: sangulum_build.proof.Edit, grant: sangulum_build.proof.Edit) -> str
+    fails { sangulum_build.Problem } {
+    if base != identity(source) {
+        fail sangulum_build.problem("stale_base", "the manifest is not the version `$base`, read it again")
+    }
+    if edit != grant || edit.op != "add_dependency" {
+        fail sangulum_build.problem("not_granted", "the grant does not allow `${edit.target}` to need `${edit.dependency}`")
+    }
+    let before = sangulum_build.proof.reduce(read_manifest(source)?)
+    let .Some(expected) = sangulum_build.proof.apply_edge(before, edit) else { fail unknown_target(edit.target) }
+    if expected == before { return source.clone() }
+    let edited = insert_need(source, edit)?
+    let after = sangulum_build.proof.reduce(read_manifest(edited)?)
+    if sorted_deps(after) != sorted_deps(expected) {
+        fail sangulum_build.problem("invalid_manifest", "the edit changed more than the needs of `${edit.target}`")
+    }
+    edited
+}
+
+priv fn unknown_target(name: str) -> sangulum_build.Problem {
+    sangulum_build.problem("unknown_target", "the manifest has no target ${sangulum_build.language.quote(name)}")
+}
+
+/// Writes the dependency behind the last entry of `needs`, or behind the bracket if the list is empty.
+priv fn insert_need(source: str, edit: sangulum_build.proof.Edit) -> str fails { sangulum_build.Problem } {
+    for declared in sangulum_build.manifest.read_source(std.bytes.of_str(source))?.targets {
+        if declared.name.value != edit.target { continue }
+        let at = declared.needs.tail
+        let separator = if declared.needs.items.is_empty() { "" } else { ", " }
+        return "${source[..at]}$separator${edit.dependency}${source[at..]}"
+    }
+    fail unknown_target(edit.target)
+}
+
+/// `apply_edge` appends the new edge, but a manifest has its edges in order.
+priv fn sorted_deps(graph: sangulum_build.proof.Graph) -> sangulum_build.proof.Graph {
+    let sorted = graph.clone()
+    for target in mut sorted.targets { target.deps.sort() }
+    sorted
+}
+
+/// Refuses inputs of which one lies below the other. Several targets may own the same file. Sorted by its
+/// parts, an input comes right before everything below it. The manifest is a file too.
+priv fn check_exact(manifest: sangulum_build.manifest.Manifest) fails { sangulum_build.Problem } {
+    let inputs: Vec<str> = [sangulum_build.manifest.FILE.clone()]
+    for target in manifest.targets { inputs.append_cloned(target.inputs) }
+    inputs.sort_by_key { input => input.split("/") }
+    for i in 1..inputs.len() {
+        if inputs[i] != inputs[i - 1] && sangulum_build.manifest.overlaps(inputs[i - 1], inputs[i]) {
+            let pair = "${sangulum_build.language.quote(inputs[i])} lies below ${sangulum_build.language.quote(inputs[i - 1])}"
+            fail sangulum_build.problem("inexact_inputs", "the input $pair, so the owner of an edit is not clear")
+        }
+    }
+}

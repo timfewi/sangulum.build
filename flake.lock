@@ -18,7 +18,25 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "sangulum-engine": "sangulum-engine"
+      }
+    },
+    "sangulum-engine": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798556759,
+        "narHash": "sha256-gJtlyNdcW64J62pJ/YFDMEDb3uXk6mvW1OaFO5EKeLA=",
+        "owner": "timfewi",
+        "repo": "sangulum.engine",
+        "rev": "5b3a1c8dd42a226b630e325b92e9c785b19dc81c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "timfewi",
+        "repo": "sangulum.engine",
+        "rev": "5b3a1c8dd42a226b630e325b92e9c785b19dc81c",
+        "type": "github"
       }
     }
   },

@@ -1,107 +1,155 @@
 {
   description = "Sangulum Build development shell for change analysis, build planning and testing in Blood";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
+    sangulum-engine = {
+      url = "github:timfewi/sangulum.engine/5b3a1c8dd42a226b630e325b92e9c785b19dc81c";
+      flake = false;
+    };
+  };
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, sangulum-engine, ... }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
-    in
-    {
-      devShells = forAllSystems (
-        system:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-          version = "0.0.26";
-          release =
-            {
-              x86_64-linux = {
-                arch = "x86_64";
-                biomeArch = "x64";
-                biomeHash = "sha256-0o8cRnZVseHdCpDjRZ1vlUxQqen0Y4OAQv2C3bLe5AA=";
-                hash = "sha256-SNhVlUCDERKuNdVpnbmQ7sUXZWbu6OOsKVBf005iweY=";
-              };
-              aarch64-linux = {
-                arch = "arm64";
-                biomeArch = "arm64";
-                biomeHash = "sha256-L6joUECIdM3AEwL0nVlRJzvgdlIeTV4IcqyNRVv5xwM=";
-                hash = "sha256-Xft1E8lRuAaqMsr2wr/t79B+UJVxY0Yk9fJwYq0hmHA=";
-              };
-            }
-            .${system} or (throw "No Blood ${version} release configured for ${system}");
-          biome = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
-            pname = "biome";
-            version = "2.6.12";
-            src = pkgs.fetchurl {
-              url = "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%40${finalAttrs.version}/biome-linux-${release.biomeArch}";
-              hash = release.biomeHash;
-            };
-            dontUnpack = true;
-            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-            buildInputs = [ pkgs.stdenv.cc.cc.lib ];
-            installPhase = ''install -Dm755 "$src" "$out/bin/biome"'';
-          });
-          blood = pkgs.stdenvNoCC.mkDerivation {
-            pname = "blood";
-            inherit version;
-            src = pkgs.fetchurl {
-              url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-${release.arch}.tar.gz";
-              inherit (release) hash;
-            };
-            sourceRoot = ".";
-            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-            dontStrip = true;
-            dontAutoPatchelf = true;
-            installPhase = ''
-              mkdir -p "$out/bin" "$out/libexec/blood"
-              cp -r blood std-store share LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt "$out/libexec/blood/"
-              ln -s "$out/libexec/blood/blood" "$out/bin/blood"
-            '';
-            postFixup = ''
-              autoPatchelf "$out/libexec/blood/blood"
-            '';
+      forAllSystems =
+        f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system} releases.${system});
+
+      # The published binaries for each system. The Engine pins a Blood release of its own.
+      releases = {
+        x86_64-linux = {
+          arch = "x86_64";
+          blood = "sha256-SNhVlUCDERKuNdVpnbmQ7sUXZWbu6OOsKVBf005iweY=";
+          engineBlood = "sha256-DF6Qh37aKhdFANvgLzezWwxedxp+YJGbPrQstRf9foQ=";
+          biomeArch = "x64";
+          biome = "sha256-0o8cRnZVseHdCpDjRZ1vlUxQqen0Y4OAQv2C3bLe5AA=";
+        };
+        aarch64-linux = {
+          arch = "arm64";
+          blood = "sha256-Xft1E8lRuAaqMsr2wr/t79B+UJVxY0Yk9fJwYq0hmHA=";
+          engineBlood = "sha256-aKDdCfQ4buijnEEghX4BX8lK+hgwypg0G7eg+ylLIkk=";
+          biomeArch = "arm64";
+          biome = "sha256-L6joUECIdM3AEwL0nVlRJzvgdlIeTV4IcqyNRVv5xwM=";
+        };
+      };
+
+      mkBlood =
+        pkgs: release: version: hash:
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "blood";
+          inherit version;
+          src = pkgs.fetchurl {
+            url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-${release.arch}.tar.gz";
+            inherit hash;
           };
+          sourceRoot = ".";
+          nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+          dontStrip = true;
+          dontAutoPatchelf = true;
+          installPhase = ''
+            mkdir -p "$out/bin" "$out/libexec/blood"
+            cp -r blood std-store share LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt "$out/libexec/blood/"
+            ln -s "$out/libexec/blood/blood" "$out/bin/blood"
+          '';
+          postFixup = ''
+            autoPatchelf "$out/libexec/blood/blood"
+          '';
+        };
+
+      mkBiome =
+        pkgs: release:
+        pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+          pname = "biome";
+          version = "2.6.12";
+          src = pkgs.fetchurl {
+            url = "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%40${finalAttrs.version}/biome-linux-${release.biomeArch}";
+            hash = release.biome;
+          };
+          dontUnpack = true;
+          nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+          installPhase = ''install -Dm755 "$src" "$out/bin/biome"'';
+        });
+
+      mkEngine =
+        pkgs: release:
+        let
+          blood = mkBlood pkgs release "0.0.25" release.engineBlood;
         in
-        {
-          default = pkgs.mkShell {
-            packages = [
-              blood
-              pkgs.clang
-              pkgs.bashInteractive
-              pkgs.coreutils
-              pkgs.git
-              pkgs.nixVersions.latest
-              pkgs.just
-              pkgs.python3
-              pkgs.gnutar
-              pkgs.findutils
-              pkgs.diffutils
-              biome
-            ];
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "sangulum-engine";
+          version = builtins.substring 0 7 sangulum-engine.rev;
+          src = sangulum-engine;
+          nativeBuildInputs = [
+            blood
+            pkgs.clang
+          ];
+          env = {
             BLOOD_CC = "${pkgs.clang}/bin/clang";
             BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
             BLOOD_TOOLCHAIN_AUTO = "0";
-            SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
-              blood
-              pkgs.clang
-              pkgs.bash
-              pkgs.coreutils
-              pkgs.findutils
-              pkgs.git
-              pkgs.gnugrep
-              pkgs.gnused
-              pkgs.gawk
-              pkgs.gnutar
-            ];
           };
-        }
-      );
+          buildPhase = ''
+            runHook preBuild
+            HOME=$TMPDIR blood --frozen build -o sangulum
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 sangulum "$out/bin/sangulum"
+            runHook postInstall
+          '';
+          meta.mainProgram = "sangulum";
+        };
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
+      mkShell =
+        pkgs: release:
+        let
+          blood = mkBlood pkgs release "0.0.26" release.blood;
+        in
+        pkgs.mkShell {
+          packages = [
+            blood
+            pkgs.clang
+            pkgs.bashInteractive
+            pkgs.coreutils
+            pkgs.git
+            pkgs.nixVersions.latest
+            pkgs.just
+            pkgs.python3
+            pkgs.gnutar
+            pkgs.findutils
+            pkgs.diffutils
+            (mkBiome pkgs release)
+          ];
+          BLOOD_CC = "${pkgs.clang}/bin/clang";
+          BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
+          BLOOD_TOOLCHAIN_AUTO = "0";
+          SANGULUM_ENGINE = pkgs.lib.getExe (mkEngine pkgs release);
+          SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
+            blood
+            pkgs.clang
+            pkgs.bash
+            pkgs.coreutils
+            pkgs.findutils
+            pkgs.git
+            pkgs.gnugrep
+            pkgs.gnused
+            pkgs.gawk
+            pkgs.gnutar
+          ];
+        };
+    in
+    {
+      packages = forAllSystems (pkgs: release: { engine = mkEngine pkgs release; });
+
+      devShells = forAllSystems (pkgs: release: { default = mkShell pkgs release; });
+
+      formatter = forAllSystems (pkgs: _: pkgs.nixfmt-tree);
     };
 }
