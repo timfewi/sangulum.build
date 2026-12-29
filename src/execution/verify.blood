@@ -1,0 +1,286 @@
+/// Builds and tests a target and its dependencies. A verified artifact may
+/// satisfy a build. Every test runs in a fresh workspace.
+namespace sangulum_build.verify
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Decision {
+    /// The command ran and succeeded.
+    Executed
+    /// The stored output matched the build and passed its integrity check.
+    Reused
+    /// Another request supplied a verified result after this request missed.
+    Joined
+    /// The command ran and failed.
+    Failed
+    /// The command did not run, because an action that it needs did not succeed.
+    Skipped
+}
+
+/// An action of the plan and what became of it.
+@derive(Eq, Show, std.Json)
+pub struct Step {
+    @std.Json(flatten)
+    pub action: sangulum_build.graph.Action,
+    pub decision: Decision,
+    /// A stable code for the decision.
+    pub reason: str,
+    /// `.None` if the command did not run.
+    pub exit_code: Option<i64>,
+    /// Only a test has this. The inner value is `.None` if its report says nothing about executed tests.
+    @std.Json(omit_empty)
+    pub tests: Option<Option<Counters>>,
+}
+
+/// How many tests a command ran. A cached verdict is no run.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Counters {
+    pub executed: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub cached: u64,
+}
+
+/// A build output of a successful request.
+@derive(Eq, Show, std.Json)
+pub struct Artifact {
+    pub path: str,
+    pub sha256: str,
+}
+
+/// The actions in the order of the plan. If one of them failed, `artifacts` says nothing about the
+/// whole target.
+pub struct Report {
+    pub steps: Vec<Step>,
+    /// Sorted by path.
+    pub artifacts: Vec<Artifact>,
+}
+
+/// The summary that `blood test --json` prints. Every field without a default must be there. It has more
+/// fields, which do not matter here.
+@derive(std.Json)
+priv struct TestReport {
+    listing: bool,
+    ok: bool,
+    exit_code: i64,
+    picked: u64,
+    executed: u64,
+    passed: u64,
+    failed: u64,
+    cached: u64,
+    skipped: u64,
+    refused: u64,
+    omitted: u64,
+    choices: Vec<Choice> = [],
+    refusals: Vec<Refusal> = [],
+}
+
+/// A test that was selected.
+@derive(std.Json)
+priv struct Choice {
+    name: str,
+    observation: Observation,
+}
+
+@derive(std.Json)
+priv struct Observation {
+    detail: str = "",
+    stdout: str = "",
+    stderr: str = "",
+}
+
+/// A test that does not compile.
+@derive(std.Json)
+priv struct Refusal {
+    name: str,
+    why: str,
+}
+
+/// Runs the planned `actions` one after another. A failed command does not end the request: everything
+/// that does not need it still runs. Its diagnostics go to stderr. `targets` are all targets of the
+/// manifest. Workspaces that cannot be removed also fail the request, unless a command failed: then the
+/// report stands.
+pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>,
+    keep_outputs: Option<str> = .None) -> Report
+    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let run = sangulum_build.workspace.open(project, targets, actions)?
+    let outputs = run.prepare_outputs(keep_outputs) catch { error => {
+        run.close() ?? ()
+        fail error
+    } }
+    defer sangulum_build.workspace.release_outputs(move outputs)
+    let report = perform(mut run, actions, outputs) catch { error => {
+        run.close() ?? ()
+        fail error
+    } }
+    run.close() catch {
+        // The workspace already reported the leftover run on stderr.
+        sangulum_build.Problem { code: "cleanup_failed", .. } if !report.failures().is_empty() => return report,
+        _ => ?
+    }
+    if report.failures().is_empty() { sangulum_build.workspace.publish_outputs(outputs)? }
+    report
+}
+
+/// Runs `actions` in their order. One that needs a failed or skipped action is skipped.
+priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_build.graph.Action>,
+    outputs: Option<sangulum_build.workspace.Outputs>) -> Report
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let report = Report { steps: [], artifacts: [] }
+    let missing: Set<str> = Set.new()
+    let completed: Map<str, Artifact> = Map.new()
+    for action in actions {
+        let blocked = action.needs.any { need => missing.contains(need) }
+        let step = if blocked {
+            Step { action: action.clone(), decision: .Skipped, reason: "need_failed", exit_code: .None, tests: .None }
+        } else if action.kind == .Test {
+            let outcome = run.execute(command(action), action.inputs, action.outputs)?
+            judge(action, outcome)?
+        } else {
+            let (step, output): (Step, Option<str>) = match run.build(action, completed, outputs)? {
+                .Reused(hash) => (
+                    Step { action: action.clone(), decision: .Reused, reason: "cache_hit", exit_code: .None, tests: .None },
+                    .Some(hash.clone()),
+                ),
+                .Joined(hash) => (
+                    Step { action: action.clone(), decision: .Joined, reason: "shared_build", exit_code: .None, tests: .None },
+                    .Some(hash.clone()),
+                ),
+                .Ran { outcome, reason } => {
+                    let output: Option<str> = if outcome.exit_code == 0 {
+                        sangulum_build.workspace.keep(outputs, action.outputs[0], outcome.outputs[0].view_of())?
+                        .Some(digest(outcome.outputs[0]))
+                    } else { .None }
+                    (judge(action, outcome, reason)?, output)
+                },
+            }
+            if output is .Some(hash) {
+                let artifact = Artifact { path: action.outputs[0].clone(), sha256: hash.clone() }
+                completed.insert(action.id.clone(), artifact.clone())
+                report.artifacts.push(artifact)
+            }
+            step
+        }
+        if step.decision is .Failed | .Skipped { let _ = missing.insert(action.id.clone()) }
+        report.steps.push(step)
+    }
+    report.artifacts.sort_by { a, b => a.path.cmp(b.path) }
+    report
+}
+
+/// The IDs of the actions that failed. They say why others were skipped.
+pub fn Report.failures(report: Report) -> Vec<str> {
+    report.steps.filter { step => step.decision == .Failed }.map { step => step.action.id.clone() }
+}
+
+/// What became of each action and which artifacts there are, one line each.
+pub fn Report.describe(report: Report) -> Vec<str> {
+    let lines: Vec<str> = []
+    for step in report.steps {
+        let decision = match step.decision {
+            .Executed => "executed",
+            .Reused => "reused",
+            .Joined => "joined",
+            .Failed => "failed",
+            .Skipped => "skipped",
+        }
+        lines.push("${step.action.id}: $decision (${step.reason})")
+    }
+    if report.failures().is_empty() {
+        for artifact in report.artifacts { lines.push("${artifact.path}: sha256 ${artifact.sha256}") }
+    }
+    lines
+}
+
+/// The planned command. A test also reports its counters.
+priv fn command(action: sangulum_build.graph.Action) -> Vec<str> {
+    let words = action.command.clone()
+    let at = words.find_index { word => word == "test" }
+    if action.kind == .Test && at is .Some(found) { words.insert(found + 1, "--json") ?? () }
+    words
+}
+
+/// Decides what the end of a command means. A test that succeeded must prove that all of it really ran.
+priv fn judge(action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome, reason: str = "tests_always_run") -> Step
+    needs { std.sys.Stdio } fails { sangulum_build.Problem } {
+    let succeeded = outcome.exit_code == 0
+    let is_test = action.kind == .Test
+    let report = read_report(outcome)
+    if !succeeded {
+        std.sys.Stdio.eprintln("`${action.id}` failed with exit code ${outcome.exit_code}")
+        for line in diagnose(outcome, report) { std.sys.Stdio.eprintln(sangulum_build.manifest.escape_controls(line)) }
+    } else if is_test {
+        let faults: Vec<str> = match report {
+            .Ok(found) => find_faults(found),
+            .Err(fault) => [fault.clone()],
+        }
+        if !faults.is_empty() {
+            fail sangulum_build.problem("tests_unproved", "`${action.id}` succeeded, but its report does not prove that all tests ran afresh: ${std.text.join(faults, ", ")}")
+        }
+    }
+    Step {
+        action: action.clone(),
+        decision: if succeeded { .Executed } else { .Failed },
+        reason: if succeeded { reason.clone() } else { "command_failed" },
+        exit_code: .Some(outcome.exit_code),
+        tests: if is_test { .Some(count_tests(report, outcome.exit_code)) } else { .None },
+    }
+}
+
+/// The report on stdout or what is wrong with it.
+priv fn read_report(outcome: sangulum_build.workspace.Outcome) -> Result<TestReport, str> {
+    try { .Ok(std.json.decode<TestReport>(outcome.stdout.to_str()?)?) } catch {
+        std.Malformed { at } => .Err("it is not UTF-8 at byte $at"),
+        std.json.Bad { field: .Some(name), .. } => .Err("`$name` is missing or has a wrong type"),
+        std.json.Bad { at, .. } => .Err("it is not a summary, see byte $at"),
+    }
+}
+
+/// Every value of a report that contradicts a complete and fresh run in which all tests passed.
+priv fn find_faults(report: TestReport) -> Vec<str> {
+    let faults: Vec<str> = []
+    if report.listing { faults.push("`listing` is true") }
+    if !report.ok { faults.push("`ok` is false") }
+    if report.exit_code != 0 { faults.push("`exit_code` is ${report.exit_code}") }
+    if report.picked == 0 { faults.push("`picked` is 0") }
+    for (name, value) in [("executed", report.executed), ("passed", report.passed)] {
+        if value != report.picked { faults.push("`$name` is $value, but `picked` is ${report.picked}") }
+    }
+    for (name, value) in [("failed", report.failed), ("cached", report.cached), ("skipped", report.skipped), ("refused", report.refused)] {
+        if value != 0 { faults.push("`$name` is $value") }
+    }
+    if report.omitted != 0 {
+        faults.push("`omitted` is ${report.omitted}, because tests in files outside of the `tests` of this target reach its code")
+    }
+    faults
+}
+
+priv fn count_tests(report: Result<TestReport, str>, exit_code: i64) -> Option<Counters> {
+    let .Ok(found) = report else { return .None }
+    let agrees = found.exit_code == exit_code && found.ok == (exit_code == 0)
+    if !agrees || found.refused > 0 || found.executed == 0 { return .None }
+    .Some(Counters { executed: found.executed, passed: found.passed, failed: found.failed, cached: found.cached })
+}
+
+/// What a failed command says about its failure. A report names the tests that failed or do not compile.
+/// Without one, it is everything that the command printed.
+priv fn diagnose(outcome: sangulum_build.workspace.Outcome, report: Result<TestReport, str>) -> Vec<str> {
+    let texts: Vec<str> = [std.text.from_utf8_lossy(outcome.stderr)]
+    if report is .Ok(found) {
+        for refusal in found.refusals { texts.push("${refusal.name}: ${refusal.why}") }
+        for choice in found.choices {
+            let Observation { detail, stdout, stderr } = choice.observation
+            if !detail.is_empty() { texts.push("${choice.name}: $detail$stdout$stderr") }
+        }
+    }
+    if texts.len() == 1 { texts.push(std.text.from_utf8_lossy(outcome.stdout)) }
+    let lines: Vec<str> = []
+    for text in texts {
+        if !text.is_empty() { lines.append_move(text.trim_end().split("\n")) }
+    }
+    lines
+}
+
+priv fn digest(bytes: [u8]) -> str { std.text.to_hex(std.crypto.sha256(bytes).to_vec()) }

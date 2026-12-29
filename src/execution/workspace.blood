@@ -1,0 +1,740 @@
+/// Private Engine workspaces for the actions of one request. This module manages
+/// `runs` below `SANGULUM_BUILD_HOME`. Jobs and the cache own sibling directories.
+///
+/// - `runs/ID/` is one run. It holds nothing but `owner` and `home`.
+/// - `owner` proves that this program made the run: it names a format, the ID and the device and inode of
+///   its own file, so that a copy proves nothing. The process that uses the run holds a lock on this file,
+///   which the system releases if the process is killed.
+/// - The directory itself is the lease. The same process also holds a lock on it, which every program that it
+///   starts inherits. So the lease is held until the last one of them has ended, whatever became of the process.
+/// - `home` is the `SANGULUM_HOME` that no other run uses.
+///
+/// The next request removes the run of a killed process if it gets the lease in time, otherwise a later one.
+/// Whatever is not proved to be a run of this program is only looked at: it stays as it is and is no error.
+/// This also holds for the directory of a process that was killed before `owner` was complete or after it
+/// was removed. Such a directory has no `home` and stays for good.
+///
+/// The run is proved again before every start of the Engine and before every change that this program itself
+/// makes in it. The state directory is private to one user. The proofs protect foreign files from mistakes, not from
+/// a hostile process of the same user: such a process could swap a directory in the instant between a
+/// proof and the operation that follows it.
+///
+/// It only reads the project. Every executed action gets a fork of its own, which holds exactly the declared
+/// inputs, and runs in a closed environment.
+namespace sangulum_build.workspace
+
+/// One request in progress: the captured inputs and the base from which its workspaces are forked.
+pub linear struct Run {
+    priv client: sangulum_build.engine.Client,
+    priv claim: Claim,
+    priv tools: Tools,
+    priv store: ObjectStore,
+    priv files: Map<str, std.bytes.Bytes>,
+    priv base: sangulum_build.engine.Tree,
+    priv forks: u64,
+}
+
+/// What a command left behind. A failed one has no outputs.
+pub struct Outcome {
+    pub exit_code: i64,
+    pub stdout: std.bytes.Bytes,
+    pub stderr: std.bytes.Bytes,
+    /// The bytes of each declared output, in the order of the declaration.
+    pub outputs: Vec<std.bytes.Bytes>,
+}
+
+/// A run directory of this program that no other process of it uses, as long as `owner` is open and locked.
+priv linear struct Claim {
+    dir: str,
+    id: str,
+    owner: std.os.Fd,
+    /// `dir` itself. It is locked in an own run and, after `take_lease`, in one that was found.
+    lease: std.os.Fd,
+}
+
+/// What the closed environment takes from the caller.
+priv struct Tools {
+    /// The program `env` that starts every command.
+    env: str,
+    path: str,
+    compiler: str,
+}
+
+/// Where a variable of the closed environment has its value from.
+priv enum Source {
+    /// `SANGULUM_BLOOD_V1_PATH` of the caller.
+    ToolPath
+    /// `BLOOD_CC` of the caller.
+    Compiler
+    /// A new empty directory.
+    Home
+    /// The private path that the Engine assigned to the variable for this workspace.
+    Engine
+    Fixed { value: str }
+}
+
+/// The whole environment of every command. It is the one that the Engine's `docs/cli-v1.md` describes
+/// under "Reusable inputs", without verdicts from the cache. Nothing else of the caller reaches a command.
+priv const RECIPE: [(str, Source); 16] = [
+    ("PATH", .ToolPath),
+    ("BLOOD_CC", .Compiler),
+    ("HOME", .Home),
+    ("BLOOD_DB", .Engine),
+    ("BLOOD_CACHE_DIR", .Engine),
+    ("BLOOD_PKG_CACHE", .Engine),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("SANGULUM_OUTPUT_DIR", .Engine),
+    ("BLOOD_CPU", .Fixed("generic")),
+    ("BLOOD_JOBS", .Fixed("2")),
+    ("BLOOD_OFFLINE", .Fixed("1")),
+    ("BLOOD_NO_VERDICT_CACHE", .Fixed("1")),
+    ("SOURCE_DATE_EPOCH", .Fixed("1")),
+    ("BLOOD_TOOLCHAIN_AUTO", .Fixed("0")),
+    ("LC_ALL", .Fixed("C")),
+]
+
+/// The largest input or output that is read into memory.
+priv const MAX_FILE_BYTES: u64 = 268435456
+
+/// How much of a log is read into memory.
+priv const MAX_LOG_BYTES: u64 = 16777216
+
+/// How long one request tries to remove the runs of others, all of them together.
+priv const RECOVERY_TIMEOUT_NS: u64 = 5000000000
+
+/// The pause before another attempt to remove files.
+priv const REMOVAL_PAUSE_NS: i64 = 20000000
+
+/// Only this user may look into the state.
+priv const PRIVATE: u32 = 0o700
+
+/// What a run holds, and what the Engine makes in its `home`.
+priv const RUN_ENTRIES: [(str, std.sys.FileKind); 2] = [("home", .Dir), ("owner", .File)]
+priv const HOME_ENTRIES: [(str, std.sys.FileKind); 1] = [("v1", .Dir)]
+
+/// Checks everything that must hold before the first of `actions` runs, reads each of their inputs
+/// once and imports the commit of `project` as the base of the workspaces. `targets` are all targets of
+/// the manifest: an unsafe output is refused even if no action makes it. Also removes runs whose process
+/// was killed. A run must be closed. If this fails, there is nothing to close.
+pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>) -> Run
+    needs { Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let source = std.sys.Fs.resolve(project) catch {
+        std.sys.IoError { kind, .. } => fail usage("cannot open project `$project`: ${std.text.show(kind)}"),
+    }
+    let root = find_root(source)?
+    for target in targets {
+        for output in target.outputs { check_output(source, target.name, output)? }
+    }
+    let tools = find_tools()?
+    let files = capture(source, actions)?
+    let runs = create_root(root)?
+    let client = sangulum_build.engine.connect()?
+    try { recover(client, runs)? } catch {
+        error => {
+            client.close() ?? ()
+            fail error
+        },
+    }
+    let claim = create_run(runs) catch { error => {
+        client.close() ?? ()
+        fail unusable(error)
+    } }
+    let base = import(client, claim, source, targets) catch { error => {
+        discard(move client, move claim) ?? ()
+        fail error
+    } }
+    let store = ObjectStore { home: root, limit: 1073741824 }
+    Run { client, claim, tools, store, files, base, forks: 0 }
+}
+
+/// A cache hit skips the Engine calls that normally check the run and its signals.
+priv fn check_active(run: Run) needs { std.sys.Fs, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    run.claim.prove()?
+    run.client.check_signals(.Work)?
+}
+
+/// Runs `command` in a new workspace with nothing but the captured `inputs`. Its exit code is data.
+/// A successful command must have written every one of `outputs`. Its result stands even if the Engine then
+/// refuses to drop the workspace. `Run.close` removes it in that case.
+pub fn Run.execute(mut run: Run, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    // Take a command slot only after any wait for a matching build.
+    let slot = reserve(run, "slot-0", .Some("slot-1"))?
+    defer std.sys.Fs.close_quiet(move slot)
+    run.forks += 1
+    let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
+    run.claim.prove()?
+    let words = close_environment(run.tools, branch)?
+    words.append_cloned(command)
+    try {
+        run.claim.prove()?
+        stage(branch.workspace, run.files, inputs)?
+        let finished = run.client.exec(branch, words) { run.claim.is_held() }?
+        let outcome = Outcome {
+            exit_code: finished.exit_code,
+            stdout: read_log(finished.stdout_path)?,
+            stderr: read_log(finished.stderr_path)?,
+            outputs: [],
+        }
+        if outcome.exit_code == 0 {
+            for output in outputs { outcome.outputs.push(read_output(branch.workspace, output)?) }
+        }
+        // This also proves that the logs and outputs were read from the run.
+        run.client.drop(branch) { run.claim.is_held() } catch {
+            sangulum_build.Problem { code: "engine_unavailable", .. } => return outcome,
+            _ => ?
+        }
+        outcome
+    } catch {
+        std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)),
+        _ => ?
+    }
+}
+
+/// Removes the run with all of its workspaces. Signals wait until that is done and are reported then.
+pub fn Run.close(move run: Run)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let Run { client, claim, .. } = move run
+    discard(move client, move claim)?
+}
+
+/// Removes the run and ends the watch for signals. A run that stays is always named on stderr too, because
+/// the request can have something else to report: its result, an earlier failure or the signal.
+priv fn discard(move client: sangulum_build.engine.Client, move claim: Claim)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    remove_run(move claim, client, .Close) catch {
+        sangulum_build.Problem { code, message } => {
+            report(message)
+            client.close()?
+            fail sangulum_build.problem(code, message)
+        },
+        error => {
+            client.close()?
+            fail error
+        },
+    }
+    client.close()?
+}
+
+priv fn report(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(sangulum_build.manifest.escape_controls(message)) }
+
+/// Imports the commit as the base of the run. Its files are only needed to see which outputs would
+/// replace one of them. A file that Git's attribute `export-ignore` keeps out of archives is missing
+/// here and is not found.
+priv fn import(client: sangulum_build.engine.Client, claim: Claim, source: str, targets: Vec<sangulum_build.manifest.Target>) -> sangulum_build.engine.Tree
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let home = claim.home()
+    claim.prove()?
+    std.sys.Fs.create_dir_mode(home, PRIVATE) catch { error => fail unusable(error) }
+    let base = client.prepare(home, source, claim.id) { claim.is_held() }?
+    for target in targets {
+        for output in target.outputs {
+            if (try sangulum_build.manifest.kind_at(base.workspace, output)) is .Err(error) && error.kind == .NotFound { continue }
+            fail unsafe_output(target.name, output, "conflicts with a file, link or directory of the commit")
+        }
+    }
+    base
+}
+
+/// The words that start a command of `branch` in the closed environment.
+priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree) -> Vec<str>
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let words: Vec<str> = [tools.env.clone(), "-i"]
+    for (name, source) in RECIPE { words.push("$name=${find_value(name, source, tools, branch)?}") }
+    words
+}
+
+priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_build.engine.Tree) -> str
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    match source {
+        .ToolPath => tools.path.clone(),
+        .Compiler => tools.compiler.clone(),
+        .Home => {
+            let home = std.path.join(branch.variable("TMPDIR")?, "home")
+            std.sys.Fs.create_dir_mode(home, PRIVATE) catch { error => fail unusable(error) }
+            home
+        },
+        .Engine => branch.variable(name)?,
+        .Fixed(value) => value.clone(),
+    }
+}
+
+/// Replaces the committed files in `workspace` with `inputs`. The directory itself is new as well, so
+/// no committed link can redirect a write.
+priv fn stage(workspace: str, files: Map<str, std.bytes.Bytes>, inputs: Vec<str>)
+    needs { std.sys.Fs } fails { sangulum_build.Problem, std.sys.IoError } {
+    std.sys.Fs.remove_tree(workspace)?
+    std.sys.Fs.create_dir_mode(workspace, PRIVATE)?
+    for input in inputs {
+        let .Some(bytes) = files.get_view(input) else { fail invalid("input ${quote(input)} belongs to no action of this run") }
+        let path = std.path.join(workspace, input)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        let file = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        fill(file, path, bytes.view_of())?
+    }
+}
+
+priv fn read_output(workspace: str, output: str) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { sangulum_build.Problem, std.sys.IoError } {
+    if sangulum_build.manifest.input_fault(workspace, output) is .Some(fault) {
+        fail invalid("the command succeeded, but its output ${quote(output)} $fault")
+    }
+    std.sys.Fs.read_regular_bounded_nofollow(std.path.join(workspace, output), MAX_FILE_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail invalid("the command succeeded, but its output ${quote(output)} is larger than $MAX_FILE_BYTES bytes"),
+        _ => ?
+    }
+}
+
+/// The log at `path`. Of one that is longer than `MAX_LOG_BYTES`, the start and a note.
+priv fn read_log(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let len = std.sys.Fs.stat_fd(file)?.len
+    if len <= MAX_LOG_BYTES { return std.sys.Fs.read_regular_bounded_fd(file, MAX_LOG_BYTES)? }
+    let log = std.bytes.Bytes.from_vec(std.sys.Fs.read_exact_at(file, 0, MAX_LOG_BYTES)?)
+    log.push_str("\n[only the first $MAX_LOG_BYTES of $len bytes]\n")
+    log
+}
+
+/// Writes `bytes` to the open file `path`. The library does not say which file it could not write.
+priv fn fill(file: std.os.Fd, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(file, bytes) catch { std.sys.IoError { kind, .. } => fail std.sys.io(kind, path) }
+}
+
+/// Reads every input of `actions` once, so that all of them see the same bytes.
+priv fn capture(project: str, actions: Vec<sangulum_build.graph.Action>) -> Map<str, std.bytes.Bytes>
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let files: Map<str, std.bytes.Bytes> = Map.new()
+    for action in actions {
+        for input in action.inputs {
+            if !files.contains(input) { files.insert(input.clone(), read_input(project, input)?) }
+        }
+    }
+    files
+}
+
+/// Reads the file `input` of `project`, which has no link in its own path. The first check explains
+/// what is wrong. The path can change after it, so the kernel must confirm after the last byte which
+/// file was read: a link on the way, a replaced or a deleted file gives another path.
+priv fn read_input(project: str, input: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if sangulum_build.manifest.input_fault(project, input) is .Some(fault) { fail invalid("input ${quote(input)} $fault") }
+    let path = std.path.join(project, input)
+    try {
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        let before = std.sys.Fs.stat_fd(file)?
+        let bytes = std.sys.Fs.read_regular_bounded_fd(file, MAX_FILE_BYTES)?
+        if !is_at(file, path)? || std.sys.Fs.stat_fd(file)? != before {
+            fail invalid("input ${quote(input)} changed while it was read")
+        }
+        bytes
+    } catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail invalid("input ${quote(input)} is not a regular file of at most $MAX_FILE_BYTES bytes"),
+        std.sys.IoError { kind, .. } => fail invalid("input ${quote(input)} cannot be read: ${std.text.show(kind)}"),
+        _ => ?
+    }
+}
+
+/// Refuses an output that would replace something other than an earlier build if it were copied into
+/// `project`. This program never does that, but whoever uses the artifacts may.
+priv fn check_output(project: str, target: str, output: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    for part in output.split("/") {
+        if std.text.eq_ignore_ascii_case(part, ".git") { fail unsafe_output(target, output, "lies in Git metadata") }
+        if part.ends_with(".blood") || part is "package.lock" | "blood-lint.json" {
+            fail unsafe_output(target, output, "has a name that Blood reads itself")
+        }
+    }
+    let kind = sangulum_build.manifest.kind_at(project, output) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => fail unsafe_output(target, output, "cannot be checked: ${std.text.show(kind)}"),
+    }
+    match kind {
+        .File => {},
+        .Symlink => fail unsafe_output(target, output, "is or passes through a symbolic link"),
+        .Dir => fail unsafe_output(target, output, "is a directory"),
+        .Other => fail unsafe_output(target, output, "is not a regular file"),
+    }
+}
+
+/// The tools must come from the caller, because an environment without them builds something else.
+priv fn find_tools() -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let path = read_variable("SANGULUM_BLOOD_V1_PATH")?
+    let compiler = read_path("BLOOD_CC")?
+    let entries = path.split(":")
+    for entry in entries {
+        if !std.path.is_abs(entry) { fail usage("every entry of SANGULUM_BLOOD_V1_PATH must be an absolute path, got `$path`") }
+    }
+    for entry in entries {
+        let env = std.path.join(entry, "env")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(env))) is .Ok(found) && found.kind == .File {
+            return Tools { env, path, compiler }
+        }
+    }
+    fail usage("no entry of SANGULUM_BLOOD_V1_PATH has the program `env`, got `$path`")
+}
+
+priv fn read_variable(name: str) -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let value = std.sys.Env.var_strict(name) catch {
+        std.Malformed { .. } => fail usage("$name is not valid UTF-8"),
+    }
+    if value is .Some(text) && !text.is_empty() { return text }
+    fail usage("$name is not set")
+}
+
+priv fn read_path(name: str) -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let path = read_variable(name)?
+    if !std.path.is_abs(path) { fail usage("$name must be an absolute path, got `$path`") }
+    path
+}
+
+priv fn private_directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.create_dir_mode(path, PRIVATE)) is .Err(error) && error.kind != .Exists { fail error }
+    let entry = std.sys.Fs.lstat(path)?
+    if entry.kind != .Dir || entry.mode & 0o077 != 0 || std.sys.Fs.resolve(path)? != path {
+        fail std.sys.io(.Invalid, path)
+    }
+}
+
+/// Where `SANGULUM_BUILD_HOME` really leads, even if its last parts do not exist yet. Refuses every
+/// place in `project`, in the Git checkout around it and in the metadata of that checkout. None of
+/// them may lie under a state directory whose entries can be replaced or removed.
+priv fn find_root(project: str) -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let path = read_path("SANGULUM_BUILD_HOME")?
+    let root = std.sys.Fs.resolve(path) catch { error => fail unusable(error) }
+    let places = find_protected(project) catch {
+        std.sys.IoError { kind, path } => fail usage("cannot find the Git checkout of the project, see `$path`: ${std.text.show(kind)}"),
+        std.Malformed { .. } => fail usage("cannot find the Git checkout of the project: a path in its metadata is not valid UTF-8"),
+    }
+    for place in places {
+        if root == place || std.path.is_under_in(.Posix, root, place) {
+            fail usage("SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout, but `$path` leads into `$place`")
+        }
+        for name in ["runs", "objects", "index", "jobs", "outputs"] {
+            let dir = std.path.join(root, name)
+            if place == dir || std.path.is_under_in(.Posix, place, dir) {
+                fail usage("SANGULUM_BUILD_HOME must keep its $name apart from the project and its Git checkout, but `$dir` is or holds `$place`")
+            }
+        }
+    }
+    check_surroundings(root)?
+    root
+}
+
+/// Blood looks for a checkout and a `workspace.blood` in all directories above the project that it builds.
+/// What it found there would change every action, so nothing may have such a name, whatever it is.
+priv fn check_surroundings(root: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let dir = std.path.join(root, "runs")
+    loop {
+        for name in [".git", "workspace.blood"] {
+            let entry = std.path.join(dir, name)
+            match try std.sys.Fs.lstat(entry) {
+                .Ok(_) => fail usage("SANGULUM_BUILD_HOME must not lie below ${quote(entry)}, which Blood would apply to every action, so choose another directory"),
+                .Err(error) => if !(error.kind is .NotFound | .NotDir) { fail unusable(error) },
+            }
+        }
+        dir = std.path.parent(dir) catch { NotFound => return }
+    }
+}
+
+/// The project, the root of the innermost Git checkout around it and the directories with the
+/// metadata of this checkout. A linked worktree has two of them.
+priv fn find_protected(project: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let places: Vec<str> = [project.clone()]
+    let dir = project.clone()
+    loop {
+        let git = std.sys.Fs.resolve(std.path.join(dir, ".git"))?
+        if (try std.sys.Fs.lstat(git)) is .Ok(entry) && entry.kind == .File {
+            git = follow(dir, git, "gitdir: ")?
+        }
+        if std.sys.Fs.exists(std.path.join(git, "HEAD"))? {
+            let common = std.path.join(git, "commondir")
+            if std.sys.Fs.exists(common)? { places.push(follow(git, common)?) }
+            places.push(git)
+            places.push(dir)
+            return places
+        }
+        dir = std.path.parent(dir) catch { NotFound => return places }
+    }
+}
+
+/// Only the initial marker and trailing CR/LF bytes are syntax. Spaces, tabs
+/// and any further occurrence of the marker belong to the path.
+priv fn follow(dir: str, file: str, prefix: str = "") -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(file)?
+    let path = text.strip_prefix(prefix) catch { NotFound => fail std.sys.io(.Invalid, file) }
+    let end = std.text.rskip_bytes(path, path.len()) { byte => byte is '\r' | '\n' }
+    if end == 0 || path.contains("\x00") { fail std.sys.io(.Invalid, file) }
+    std.sys.Fs.resolve(std.path.join(dir, path[..end].clone()))?
+}
+
+/// Creates what is missing of `root` and its directory for runs, which it returns. Nobody else may have
+/// access to an existing one, because a run in it is trusted and removed.
+priv fn create_root(root: str) -> str needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let runs = std.path.join(root, "runs")
+    let mode = try {
+        create_private(runs)?
+        if std.sys.Fs.resolve(runs)? != runs { fail std.sys.io(.Invalid, runs) }
+        let entry = std.sys.Fs.lstat(runs)?
+        if entry.kind != .Dir { fail std.sys.io(.NotDir, runs) }
+        entry.mode
+    } catch { error => fail unusable(error) }
+    if mode & 0o077 != 0 {
+        fail usage("SANGULUM_BUILD_HOME must keep its runs private, but `$runs` is open to other users, so remove their access or choose another directory")
+    }
+    runs
+}
+
+/// Creates `dir` and every missing directory above it. Another process may do the same.
+priv fn create_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
+    create_private(std.path.parent(dir) ?? "/")?
+    if (try std.sys.Fs.create_dir_mode(dir, PRIVATE)) is .Err(error) && error.kind != .Exists { fail error }
+}
+
+/// Creates a run. The time and the process make its ID unique. The lock is taken before the record is
+/// complete, so nobody else can ever claim a run that is in use. Everything that is started from now on holds
+/// the lease of the run.
+priv fn create_run(runs: str) -> Claim needs { Handover, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let id = "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
+    let dir = std.path.join(runs, id)
+    std.sys.Fs.create_dir_mode(dir, PRIVATE)?
+    errdefer std.sys.Fs.remove(dir) ?? ()
+    let path = std.path.join(dir, "owner")
+    let owner = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    errdefer std.sys.Fs.remove(path) ?? ()
+    errdefer std.sys.Fs.close_quiet(move owner)
+    std.sys.Fs.lock(owner, .Exclusive)?
+    fill(owner, path, describe_owner(id, std.sys.Fs.stat_fd(owner)?))?
+    let lease = open_lease(dir)?
+    errdefer std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.lock(lease, .ExclusiveNonBlocking)?
+    Claim { dir, id, owner, lease }
+}
+
+/// Hands open files on to programs. Blood closes every other file in the programs that it starts.
+pub service Handover {
+    /// Every program that is started from now on inherits `file`, the open file at `path`.
+    fn pass_on(file: std.os.Fd, path: str) fails { std.sys.IoError }
+}
+
+pub layer Handover.Live: Handover needs { std.os.Libc } {
+    fn pass_on(file: std.os.Fd, path: str) fails { std.sys.IoError } {
+        let raw = file.borrow().raw_fd()
+        if raw < 3 { fail std.sys.io(.Invalid, path) }
+        let _ = std.os.Libc.fcntl(raw, std.os.F_SETFD, 0) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+    }
+}
+
+/// Opens the directory `dir` of a run so that every program inherits it that is started before it is closed. A
+/// lock on it is then held by all of them. Nothing ever unlocks it, so that it ends with the last one.
+priv fn open_lease(dir: str) -> std.os.Fd needs { Handover, std.sys.Fs } fails { std.sys.IoError } {
+    let lease = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move lease)
+    Handover.pass_on(lease, dir)?
+    move lease
+}
+
+/// The whole content of `file`, the `owner` of the run `id`.
+priv fn describe_owner(id: str, file: std.sys.Stat) -> str { "sangulum-build run 1\n$id\n${file.dev}:${file.inode}\n" }
+
+/// Takes over the run `id` of a killed process. Writes nothing and creates nothing, so it can look at
+/// everything that lies in `runs`. The proof is only good while the lock is held, so it is repeated.
+priv fn claim_run(runs: str, id: str) -> Option<Claim> needs { Handover, std.sys.Fs } {
+    let dir = std.path.join(runs, id)
+    if !is_run(dir, id) { return .None }
+    let owner = std.sys.Fs.open(std.path.join(dir, "owner"), .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return .None }
+    let lease = open_lease(dir) catch { std.sys.IoError { .. } => {
+        std.sys.Fs.close_quiet(move owner)
+        return .None
+    } }
+    let claim = Claim { dir, id: id.clone(), owner, lease }
+    if claim.is_held() && (try std.sys.Fs.lock(claim.owner, .ExclusiveNonBlocking)).is_ok() && claim.is_held() && is_run(claim.dir, id) {
+        return .Some(claim)
+    }
+    claim.release()
+    .None
+}
+
+/// Takes the lease, which an own run already has. As long as something lives that the process of a found run
+/// started, it waits for its end if `pace` allows it.
+priv fn Claim.take_lease(claim: Claim, client: sangulum_build.engine.Client, pace: sangulum_build.engine.Pace)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.sys.IoError } {
+    let deadline = pace.repeat_until(std.sys.Clock.now())
+    loop {
+        if (try std.sys.Fs.lock(claim.lease, .ExclusiveNonBlocking)) is .Err(error) {
+            if error.kind != .WouldBlock { fail error }
+        } else {
+            return
+        }
+        client.check_signals(pace)?
+        if std.sys.Clock.now() >= deadline { fail sangulum_build.engine.in_use(claim.home()) }
+        std.sys.Clock.sleep(std.time.Duration { ns: REMOVAL_PAUSE_NS })
+    }
+}
+
+/// Gives the run up. What it started keeps the lease.
+priv fn Claim.release(move claim: Claim) needs { std.sys.Fs } {
+    let Claim { owner, lease, .. } = move claim
+    std.sys.Fs.close_quiet(move lease)
+    std.sys.Fs.close_quiet(move owner)
+}
+
+/// Whether the run is still where it was made or found.
+priv fn Claim.is_held(claim: Claim) -> bool needs { std.sys.Fs } { is_owner(claim.owner, claim.dir, claim.id) && claim.is_leased() }
+
+/// Whether the directory of the run is still the one that is open as its lease.
+priv fn Claim.is_leased(claim: Claim) -> bool needs { std.sys.Fs } {
+    try {
+        is_at(claim.lease, claim.dir)? && std.sys.Fs.lstat(claim.dir)?.file_id() == std.sys.Fs.stat_fd(claim.lease)?.file_id()
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Fails if the run was replaced. It stands before every change that this program itself makes in the run.
+priv fn Claim.prove(claim: Claim) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if !claim.is_held() { fail sangulum_build.engine.replaced(claim.home()) }
+}
+
+/// Whether the open file `owner` is the record of the run `id` in `dir`. A second name of the file, a copy
+/// of it and a run that was moved prove nothing. What cannot be read is not proved.
+priv fn is_owner(owner: std.os.Fd, dir: str, id: str) -> bool needs { std.sys.Fs } {
+    try {
+        let path = std.path.join(dir, "owner")
+        let file = std.sys.Fs.stat_fd(owner)?
+        let record = std.bytes.of_str(describe_owner(id, file))
+        is_at(owner, path)? && std.sys.Fs.lstat(path)?.file_id() == file.file_id() && file.nlink == 1
+            && std.sys.Fs.read_regular_bounded_fd(owner, record.len())?.view_of() == record.view_of()
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether the kernel knows the open `file` as `path`. It follows a file whose directory was moved.
+priv fn is_at(file: std.os.Fd, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_link("/proc/self/fd/${file.borrow().raw_fd()}")? == path
+}
+
+/// Whether `dir` looks like the run `id` and holds nothing else. This alone proves nothing.
+priv fn is_run(dir: str, id: str) -> bool needs { std.sys.Fs } {
+    try {
+        let home = std.path.join(dir, "home")
+        is_run_id(id) && holds_only(dir, RUN_ENTRIES)? && (!std.sys.Fs.exists(home)? || holds_only(home, HOME_ENTRIES)?)
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether `dir` is a directory, not a link to one, without any entry that is not `known`.
+priv fn holds_only(dir: str, known: [(str, std.sys.FileKind)]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(dir)?.kind != .Dir { return false }
+    let listing = std.sys.Fs.list_lossless(dir)?
+    for entry in listing.entries {
+        let expected = false
+        for (name, kind) in known { expected = expected || (entry.name == name && entry.kind == kind) }
+        if !expected { return false }
+    }
+    listing.invalid.is_empty()
+}
+
+/// Whether `create_run` makes such names.
+priv fn is_run_id(name: str) -> bool {
+    let parts = name.split("-")
+    parts.len() == 2 && parts.all { part => !part.is_empty() && std.bytes.of_str(part).all { byte => std.text.is_ascii_digit(byte) } }
+}
+
+/// Removes the runs of killed processes, all of them in a limited time. The first round waits for nothing, so
+/// that a run that is still in use holds up no other one. Every run that stays is named on stderr.
+priv fn recover(client: sangulum_build.engine.Client, runs: str)
+    needs { Handover, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let entries = std.sys.Fs.list(runs) catch { error => fail unusable(error) }
+    let deadline = std.sys.Clock.now() + RECOVERY_TIMEOUT_NS
+    // The name of each run and why it stayed.
+    let waiting: Vec<(str, str)> = entries.map { entry => (entry.name.clone(), "") }
+    for patient in [false, true] {
+        let kept: Vec<(str, str)> = []
+        for (name, reason) in waiting {
+            let .Some(claim) = claim_run(runs, name) else { continue }
+            if std.sys.Clock.now() >= deadline {
+                kept.push((name.clone(), if reason.is_empty() { claim.kept("no time was left for it").message } else { reason.clone() }))
+                claim.release()
+                continue
+            }
+            remove_run(move claim, client, .Recover { deadline, patient }) catch {
+                sangulum_build.Problem { message, .. } => kept.push((name.clone(), message)),
+                _ => ?
+            }
+        }
+        waiting = kept
+    }
+    for (_, reason) in waiting { report(reason) }
+}
+
+priv fn Claim.home(claim: Claim) -> str { std.path.join(claim.dir, "home") }
+
+/// Failure to remove a run has the same code whether the Engine or the filesystem stopped cleanup.
+priv fn Claim.kept(claim: Claim, reason: str) -> sangulum_build.Problem needs { std.sys.Fs } {
+    let outlook = if claim.is_held() { "; a later request removes it" } else { "" }
+    sangulum_build.problem("cleanup_failed", "the run `${claim.dir}` was not removed: $reason$outlook")
+}
+
+/// Removes the run and releases it in every case. The Engine goes first, so that it can stop what is still
+/// active. `owner` goes last, so that a removal that was cut off can be continued. Something that somebody
+/// else put beside it stays, and the directory with it. No link is followed. If another directory took the
+/// place of the run, neither of them is touched.
+priv fn remove_run(move claim: Claim, client: sangulum_build.engine.Client, pace: sangulum_build.engine.Pace)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    defer claim.release()
+    let home = claim.home()
+    try {
+        claim.take_lease(client, pace)?
+        if std.sys.Fs.exists(home)? && std.sys.Fs.lstat(home)?.kind == .Dir {
+            client.clear(home, pace) { claim.is_held() }?
+        }
+        remove_home(home, pace.repeat_until(std.sys.Clock.now())) { claim.is_held() }?
+        claim.prove()?
+        std.sys.Fs.remove(std.path.join(claim.dir, "owner"))?
+        if !claim.is_leased() { fail sangulum_build.engine.replaced(home) }
+        std.sys.Fs.remove(claim.dir)?
+    } catch {
+        std.sys.IoError { kind, path } => fail claim.kept(unusable(std.sys.io(kind, path)).message),
+        sangulum_build.Problem { message, .. } => fail claim.kept(message),
+        _ => ?
+    }
+}
+
+/// Removes `home`, until `deadline` again and again while new files appear in it. Before each attempt,
+/// `is_held` must confirm that `home` is still the one of the run.
+priv fn remove_home(home: str, deadline: u64, is_held: () -> bool)
+    needs { std.sys.Clock, std.sys.Fs } fails { sangulum_build.Problem, std.sys.IoError } {
+    loop {
+        if !is_held() { fail sangulum_build.engine.replaced(home) }
+        let is_last = std.sys.Clock.now() >= deadline
+        let removed = try std.sys.Fs.remove_tree(home)
+        if removed is .Err(error) && (error.kind != .NotEmpty || is_last) { fail error }
+        if !std.sys.Fs.exists(home)? { return }
+        if is_last { fail std.sys.io(.NotEmpty, home) }
+        std.sys.Clock.sleep(std.time.Duration { ns: REMOVAL_PAUSE_NS })
+    }
+}
+
+priv fn quote(text: str) -> str { sangulum_build.manifest.quote(text) }
+
+priv fn unsafe_output(target: str, output: str, fault: str) -> sangulum_build.Problem {
+    invalid("output ${quote(output)} of target `$target` $fault")
+}
+
+priv fn invalid(message: str) -> sangulum_build.Problem { sangulum_build.problem("invalid_manifest", message) }
+
+/// The state directory cannot do its job, for example because it is read-only or full.
+priv fn unusable(error: std.sys.IoError) -> sangulum_build.Problem {
+    usage("cannot use the state directory SANGULUM_BUILD_HOME, see `${error.path}`: ${std.text.show(error.kind)}")
+}
+
+priv fn usage(message: str) -> sangulum_build.Problem { sangulum_build.problem("usage", message) }

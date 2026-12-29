@@ -1,0 +1,87 @@
+/// Which targets an edit affects. A changed path is only a name here: it is compared with the
+/// declared inputs and never looked up, so a deleted or renamed file counts like any other.
+namespace sangulum_build.affected
+
+/// What some changed paths mean for a graph. The sets hold positions in `manifest.targets`, which
+/// is sorted by name.
+pub struct Selection {
+    /// The targets that own a changed input.
+    pub edited: std.BitSet,
+    /// The edited targets and all that depend on one of them, directly or through others.
+    pub affected: std.BitSet,
+    /// The changed paths that touch no declared input, in the order in which they were given.
+    pub undeclared: Vec<str>,
+}
+
+/// Selects the targets that `paths` affect. `paths` must come from `normalize`. A shared input can
+/// make every path touch every target, so the answer does not hold which path touched which target.
+pub fn select(graph: sangulum_build.graph.Graph, paths: Vec<str>) -> Selection {
+    let targets = graph.manifest.targets
+    let edited = std.BitSet.new()
+    let undeclared: Vec<str> = []
+    for path in paths {
+        let declared = false
+        for at in 0..targets.len() {
+            if touches(path, targets[at]) {
+                edited.set(at)
+                declared = true
+            }
+        }
+        if !declared { undeclared.push(path.clone()) }
+    }
+    let users = sangulum_build.graph.users(graph)
+    let affected = edited.clone()
+    let queue = edited.to_vec()
+    while (try queue.pop()) is .Ok(at) {
+        for user in users[at] {
+            if affected.get(user) { continue }
+            affected.set(user)
+            queue.push(user)
+        }
+    }
+    Selection { edited, affected, undeclared }
+}
+
+/// Whether the changed `path` touches an input that `target` itself owns: it is the input, a
+/// directory above it or a path below it, because each of them can replace what the input holds.
+pub fn touches(path: str, target: sangulum_build.manifest.Target) -> bool {
+    target.inputs.any { input => sangulum_build.manifest.overlaps(path, input) }
+}
+
+/// Brings changed paths into the form of declared inputs: relative to `project`, with one spelling
+/// for each file, sorted bytewise and without duplicates. Only `project` itself is looked up, and
+/// only to place absolute paths.
+pub fn normalize(project: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let roots = if (paths.any { path => std.path.is_abs(path) }) { find_roots(project)? } else { [] }
+    let names: Vec<str> = []
+    for path in paths { names.push(relative_name(path, roots)?) }
+    names.sort()
+    names.dedup()
+    names
+}
+
+/// The absolute paths of `project`: as it was given, if that is absolute, and with all links
+/// resolved. The given form is dropped if it leads elsewhere once its `..` are folded, as after a
+/// link.
+priv fn find_roots(project: str) -> Vec<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let real = std.path.resolve(project) catch {
+        std.sys.IoError { kind, .. } => fail sangulum_build.problem("usage", "cannot resolve project `$project`: ${std.text.show(kind)}"),
+    }
+    let given = std.path.normalize(project)
+    let same = std.path.is_abs(given) && (try std.path.resolve(given)).ok() == .Some(real.clone())
+    if same { [given, real] } else { [real] }
+}
+
+/// The path of `path` relative to the project, of which `roots` are the absolute paths.
+priv fn relative_name(path: str, roots: Vec<str>) -> str fails { sangulum_build.Problem } {
+    let quoted = sangulum_build.manifest.quote(path)
+    if path.is_empty() { fail sangulum_build.problem("usage", "changed path $quoted is empty") }
+    let names: Vec<str> = if std.path.is_abs(path) { roots.map { root => std.path.relative(root, path) } } else { [std.path.normalize(path)] }
+    for name in names {
+        if name == "." {
+            fail sangulum_build.problem("usage", "changed path $quoted is the project directory itself, name what changed in it")
+        }
+        if name != ".." && !name.starts_with("../") { return name.clone() }
+    }
+    fail sangulum_build.problem("usage", "changed path $quoted is outside the project directory")
+}

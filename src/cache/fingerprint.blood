@@ -1,0 +1,173 @@
+/// Build actions use explicit entry points and local snapshots. Engine v1 can share a
+/// committed package with its default entry, but its exec observations omit these inputs.
+namespace sangulum_build.workspace
+
+/// Digests in comparison order. Change the version when the meaning of a field changes.
+@derive(Eq, Show, std.Json)
+priv struct Fingerprint {
+    version: u64,
+    inputs: str,
+    dependencies: str,
+    tools: str,
+    arguments: str,
+    platform: str,
+    environment: str,
+}
+
+priv fn sha256(bytes: [u8]) -> str { std.text.to_hex(std.crypto.sha256(bytes).to_vec()) }
+
+/// JSON arrays preserve field boundaries, empty arguments and the order of the command.
+priv fn component(values: Vec<str>) -> str { sha256(std.json.encode(values)) }
+
+priv fn fingerprint_key(value: Fingerprint) -> str {
+    sha256(std.json.encode(value))
+}
+
+/// The first reason why `current` cannot use the output recorded for `previous`.
+priv fn difference(current: Fingerprint, previous: Fingerprint) -> Option<str> {
+    if current.version != previous.version { return .Some("version") }
+    if current.inputs != previous.inputs { return .Some("inputs") }
+    if current.dependencies != previous.dependencies { return .Some("dependencies") }
+    if current.tools != previous.tools { return .Some("tools") }
+    if current.arguments != previous.arguments { return .Some("arguments") }
+    if current.platform != previous.platform { return .Some("platform") }
+    if current.environment != previous.environment { return .Some("environment") }
+    .None
+}
+
+/// These identities belong to the tools and platform that will execute the action.
+priv struct Recipe {
+    tools: Vec<str>,
+    platform: Vec<str>,
+    environment: Vec<str>,
+}
+
+/// Use the same recipe as close_environment. Private directories vary on every fork,
+/// so identify each by its role. Literal values and roles have distinct encodings.
+priv fn declared_environment(tools: Tools) -> Vec<str> {
+    let fields: Vec<str> = []
+    for (name, source) in RECIPE {
+        fields.push(name.clone())
+        match source {
+            .ToolPath => fields.append_cloned(["literal", tools.path.clone()]),
+            .Compiler => fields.append_cloned(["literal", tools.compiler.clone()]),
+            .Home => fields.push("empty_home"),
+            .Engine => fields.push("engine_directory"),
+            .Fixed(value) => fields.append_cloned(["literal", value.clone()]),
+        }
+    }
+    fields
+}
+
+/// Only the pinned Linux toolchain has a known closure, including the standard
+/// library and the programs behind compiler wrappers. Other tools can still run.
+priv fn pinned(path: str) -> bool {
+    let root = "/nix/store/"
+    if !path.starts_with(root) || std.path.normalize(path) != path { return false }
+    let item = path[root.len()..].clone().split("/")[0].clone()
+    if item.len() <= 33 || item.byte(32) != '-' { return false }
+    for i in 0..32 {
+        let c = item.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'z' && c != 'e' && c != 'o' && c != 't' && c != 'u') { return false }
+    }
+    true
+}
+
+priv fn executable_identity(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !pinned(path) { return .None }
+    let .Some(real) = (try std.sys.Fs.resolve(path)).ok() else { return .None }
+    if !pinned(real) { return .None }
+    let .Some(stat) = (try std.sys.Fs.lstat(real)).ok() else { return .None }
+    if stat.kind != .File || stat.mode & 0o222 != 0 || stat.mode & 0o111 != 0o111 { return .None }
+    .Some(real)
+}
+
+/// Search the PATH passed to env, never the PATH of the calling process. Only
+/// a missing entry can be skipped without knowing which program would run.
+priv fn locate(dirs: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in dirs {
+        let path = std.path.join(dir, name)
+        match try std.sys.Fs.lstat(path) {
+            .Err(error) if error.kind == .NotFound => continue,
+            .Err(_) => return .None,
+            .Ok(_) => return executable_identity(path),
+        }
+    }
+    .None
+}
+
+priv fn recipe(tools: Tools) -> Option<Recipe> needs { std.sys.Fs } {
+    let dirs = tools.path.split(":")
+    for dir in dirs {
+        if !pinned(dir) { return .None }
+        let .Some(real) = (try std.sys.Fs.resolve(dir)).ok() else { return .None }
+        if !pinned(real) { return .None }
+        let .Some(stat) = (try std.sys.Fs.lstat(real)).ok() else { return .None }
+        if stat.kind != .Dir || stat.mode & 0o222 != 0 { return .None }
+    }
+    let .Some(program) = locate(dirs, "blood") else { return .None }
+    let .Some(sh) = locate(dirs, "sh") else { return .None }
+    let .Some(compiler) = executable_identity(tools.compiler) else { return .None }
+    let .Some(env) = executable_identity(tools.env) else { return .None }
+    // uname_arch otherwise consults the caller's OS variable before probing Linux.
+    let machine = provide { std.sys.Env.Empty } { std.os.uname_arch() }
+    let .Some(arch) = machine else { return .None }
+    let kernel = std.sys.Fs.read_text("/proc/sys/kernel/ostype") ?? ""
+    let release = std.sys.Fs.read_text("/proc/sys/kernel/osrelease") ?? ""
+    if kernel.trim() != "Linux" || release.trim().is_empty() { return .None }
+    .Some(Recipe {
+        tools: [program, compiler, env, sh],
+        platform: [kernel.trim(), release.trim(), match arch { .X86_64 => "x86_64", .Aarch64 => "aarch64" }],
+        environment: declared_environment(tools),
+    })
+}
+
+priv fn valid_digest(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(std.text.is_ascii_digit(c) || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+/// `action` comes from graph.expand, with unique sorted inputs and needs. Each
+/// dependency build has one output. Tests gate execution but never supply an artifact.
+priv fn identify(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>,
+    completed: Map<str, sangulum_build.verify.Artifact>, settings: Recipe) -> Option<Fingerprint> {
+    if action.kind != .Build || action.outputs.len() != 1 || action.command.is_empty() || action.command[0] != "blood" { return .None }
+    if !action.inputs.contains("package.blood") || !action.inputs.contains("package.lock") { return .None }
+    let inputs: Vec<str> = []
+    for path in action.inputs {
+        let .Some(bytes) = files.get_view(path) else { return .None }
+        inputs.push(path.clone())
+        inputs.push(sha256(bytes.view_of()))
+    }
+    let dependencies: Vec<str> = []
+    for id in action.needs {
+        if id.ends_with(":test") { continue }
+        let .Some(output) = completed.get_view(id) else { return .None }
+        if !id.ends_with(":build") || output.path.is_empty() || !valid_digest(output.sha256) { return .None }
+        dependencies.append_cloned([id.clone(), output.path.clone(), output.sha256.clone()])
+    }
+    let arguments = [action.id.clone(), action.outputs[0].clone()].to_vec()
+    arguments.append_cloned(action.command)
+    .Some(Fingerprint {
+        version: 1,
+        inputs: component(inputs),
+        dependencies: component(dependencies),
+        tools: component(settings.tools),
+        arguments: component(arguments),
+        platform: component(settings.platform),
+        environment: component(settings.environment),
+    })
+}
+
+/// Use only the captured files that Run.execute stages. Missing evidence always
+/// means a fresh build. The caller must still check the stored output on any hit.
+priv fn fingerprint(run: Run, action: sangulum_build.graph.Action,
+    completed: Map<str, sangulum_build.verify.Artifact>) -> Option<Fingerprint> needs { std.sys.Fs } {
+    if action.kind != .Build { return .None }
+    let .Some(settings) = recipe(run.tools) else { return .None }
+    identify(action, run.files, completed, settings)
+}

@@ -1,0 +1,78 @@
+namespace sangulum_lang
+
+priv struct Request {
+    expected_base: str,
+    target: str,
+    dependency: str,
+}
+
+priv fn identity(text: str) -> str {
+    std.enc.hex_32(std.hash.blake3(std.bytes.of_str(text)))
+}
+
+// A separate host-provided grant authorizes exactly one edge.
+priv fn read_grant(text: str) -> Edit fails { Fault } {
+    let r = Reader {}
+    let grant = Edit { op: "", target: "", dependency: "" }
+    let seen = Set.new<str>()
+    expect(text, mut r, '{', "{")?
+    loop {
+        r.field = quoted(text, mut r)?
+        if !seen.insert(r.field.clone()) { fail problem(r, text, "duplicate grant field") }
+        expect(text, mut r, ':', ":")?
+        let value = quoted(text, mut r)?
+        match r.field {
+            "op" => grant.op = value
+            "target" => grant.target = value
+            "dependency" => grant.dependency = value
+            _ => fail problem(r, text, "unknown grant field")
+        }
+        if take_byte(text, mut r, '}') { break }
+        expect(text, mut r, ',', ",")?
+    }
+    space(text, mut r)
+    if r.at != text.len() || seen.len() != 3 { fail problem(r, text, "expected one complete grant") }
+    grant
+}
+
+priv fn edit_manifest(text: str, request: Request, grant: Edit) -> str fails { Fault } {
+    let name = request.target
+    if request.expected_base != identity(text) { fail fault(name, "deps", 0, "stale base") }
+    if grant.op != "add_dependency" || name != grant.target || request.dependency != grant.dependency {
+        fail fault(name, "deps", 0, "unauthorized dependency")
+    }
+    let nodes = read_manifest(text)?
+    let graph = as_graph(nodes)
+    let .Some(expected) = apply_edge(graph, grant) else { fail fault(name, "deps", 0, "missing target") }
+    let result = check_impact(expected, [], [])
+    if result.verdict != .Proved { fail fault(name, "deps", 0, result.diagnostic) }
+    for node in nodes {
+        if node.name != name { continue }
+        if node.rule.deps.contains(grant.dependency) { return text.clone() }
+        let comma = if node.rule.deps.is_empty() { "" } else { ", " }
+        let at = node.insert_at
+        let out = "${text[..at]}$comma${std.json.encode(grant.dependency)}${text[at..]}"
+        let actual = read_manifest(out)?
+        if as_graph(actual) != expected { fail invalid_rule(node, "deps", "edit did not round trip") }
+        return out
+    }
+    fail fault(name, "deps", 0, "missing target")
+}
+
+priv fn source_command(args: Vec<str>, text: str) -> str needs { std.sys.Fs } fails { Fault, std.sys.IoError, std.Malformed } {
+    if args.len() == 1 && args[0] == "id" { return "${identity(text)}\n" }
+    if args.len() == 1 && args[0] == "lower" {
+        let out = render_manifest(read_language(text)?)
+        let _ = read_manifest(out)?
+        return out
+    }
+    if args.len() == 1 && args[0] == "fmt" { return format_source(read_language(text)?) }
+    if args.len() == 1 && args[0] == "to-source" { return format_source(read_manifest(text)?) }
+    if args.len() == 1 && args[0] == "graph" { return "${std.json.encode(as_graph(read_manifest(text)?))}\n" }
+    if args.len() == 5 && args[0] == "add_dependency" {
+        let request = Request { expected_base: args[1].clone(), target: args[2].clone(), dependency: args[3].clone() }
+        let grant = read_grant(std.sys.Fs.read_text(args[4])?)?
+        return edit_manifest(text, request, grant)?
+    }
+    fail fault("", "command", 0, "expected id, graph, lower, fmt, to-source or add_dependency BASE TARGET DEPENDENCY GRANT")
+}

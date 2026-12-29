@@ -1,0 +1,77 @@
+/// Builds the expression tree. `*` binds tighter than `+` and both group to the left.
+namespace diamond.parser
+
+@derive(Eq, Show)
+pub enum Tree {
+    Number { value: u64 }
+    Sum { left: Box<Tree>, right: Box<Tree> }
+    Product { left: Box<Tree>, right: Box<Tree> }
+}
+
+pub fn parse(source: str) -> Tree fails { diamond.core.SyntaxError } {
+    let tokens = diamond.core.tokens(source)?
+    let at: u64 = 0
+    let tree = sum(tokens, mut at)?
+    if at < tokens.len() { fail diamond.core.SyntaxError {} }
+    tree
+}
+
+priv fn sum(tokens: Vec<diamond.core.Token>, mut at: u64) -> Tree fails { diamond.core.SyntaxError } {
+    let tree = product(tokens, mut at)?
+    while tokens.get_view(at) is .Some(.Plus) {
+        at += 1
+        tree = .Sum { left: Box.new(tree), right: Box.new(product(tokens, mut at)?) }
+    }
+    tree
+}
+
+priv fn product(tokens: Vec<diamond.core.Token>, mut at: u64) -> Tree fails { diamond.core.SyntaxError } {
+    let tree = operand(tokens, mut at)?
+    while tokens.get_view(at) is .Some(.Star) {
+        at += 1
+        tree = .Product { left: Box.new(tree), right: Box.new(operand(tokens, mut at)?) }
+    }
+    tree
+}
+
+priv fn operand(tokens: Vec<diamond.core.Token>, mut at: u64) -> Tree fails { diamond.core.SyntaxError } {
+    let first = at
+    at += 1
+    match tokens.get_cloned(first) {
+        .Some(.Number(value)) => .Number(value),
+        .Some(.Open) => {
+            let tree = sum(tokens, mut at)?
+            if !(tokens.get_view(at) is .Some(.Close)) { fail diamond.core.SyntaxError {} }
+            at += 1
+            tree
+        },
+        _ => fail diamond.core.SyntaxError {},
+    }
+}
+
+/// Writes the operator before its operands, such as `(+ 1 2)`.
+pub fn prefix(tree: Tree) -> str {
+    match tree {
+        .Number(value) => "$value",
+        .Sum { left, right } => "(+ ${prefix(left.view())} ${prefix(right.view())})",
+        .Product { left, right } => "(* ${prefix(left.view())} ${prefix(right.view())})",
+    }
+}
+
+/// Prints the tree in prefix notation.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, diamond.core.SyntaxError } {
+    let tree = parse(diamond.core.input())?
+    std.sys.Stdio.write_out("${prefix(tree)}\n")?
+}
+
+test "products bind tighter than sums" {
+    assert prefix(parse("1 + 2 * 3")?) == "(+ 1 (* 2 3))"
+    assert prefix(parse("(1 + 2) * 3")?) == "(* (+ 1 2) 3)"
+    assert prefix(parse("1 + 2 + 3")?) == "(+ (+ 1 2) 3)"
+}
+
+test "an incomplete expression is a syntax error" {
+    for source in ["", "1 +", "(1", "1 2", ")"] {
+        assert (try parse(source)).is_err()
+    }
+}

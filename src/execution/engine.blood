@@ -1,0 +1,580 @@
+/// The adapter of the Engine's CLI. It starts the client, decodes its responses strictly and stops
+/// it on a signal. What the operations are used for is decided in `workspace`.
+namespace sangulum_build.engine
+
+/// A response is a single JSON object of a few KiB. An Engine that writes more is stopped.
+priv const MAX_RESPONSE_BYTES: u64 = 1048576
+
+/// `capabilities` reads no state and runs nothing, so a healthy Engine answers at once.
+priv const CAPABILITIES_TIMEOUT_NS: u64 = 10000000000
+
+/// The response to `exec` lists every file that the command changed.
+priv const MAX_STATE_RESPONSE_BYTES: u64 = 67108864
+
+/// Removing the own state must end even if the Engine hangs. Signals do not end it.
+priv const REMOVAL_TIMEOUT_NS: u64 = 60000000000
+
+/// How long an operation is repeated on a state that is in use. After the loss of a client the Engine
+/// needs about 0.1 s to stop its command.
+priv const BUSY_TIMEOUT_NS: u64 = 5000000000
+priv const BUSY_PAUSE_NS: i64 = 20000000
+
+/// How long a signal can go unnoticed while the Engine works.
+priv const POLL_NS: u64 = 50000000
+
+/// The Engine executable and what it says about its default backend.
+@derive(Eq, Show, std.Json)
+pub struct Engine {
+    pub path: str,
+    pub backend: str,
+    pub available: bool,
+}
+
+/// A signal asked this process to stop. No client of the Engine runs any more.
+@derive(Copy, Eq, Show)
+pub struct Interrupted {
+    pub signal: std.sys.Signal,
+}
+
+/// What an operation is part of. This decides what ends it and when it is repeated.
+@derive(Copy)
+pub enum Pace {
+    /// The work on a run. A signal ends it, and it may take as long as it needs.
+    Work
+    /// The removal of the own run. No signal ends it.
+    Close
+    /// The removal of runs that others left. A signal and `deadline` end it, also if the Engine hangs. Only a
+    /// `patient` one waits for something to pass.
+    Recover { deadline: u64, patient: bool }
+}
+
+/// Runs operations on private Engine states. From `connect` to `close` SIGINT, SIGTERM and SIGHUP
+/// do not end this process. They stop the running operation instead. Every operation asks `is_held`
+/// before each start of the Engine whether the state is still the one that is meant. If it is not, the
+/// operation fails and the state is left alone.
+pub linear struct Client {
+    priv path: str,
+    /// The environment of this process as `KEY=VALUE`, without `SANGULUM_HOME`.
+    priv env: Vec<str>,
+    priv signals: std.sys.SignalWatcher,
+}
+
+/// A base or a branch as the Engine described it when it was made. Its workspace is a directory of its
+/// own in the private state, so whoever has a branch may empty and fill it.
+pub struct Tree {
+    pub workspace: str,
+    priv home: str,
+    priv label: Label,
+    priv id: str,
+    /// The private path of each of `VARIABLES`.
+    priv paths: Map<str, str>,
+}
+
+/// What is known about an object before the Engine makes it. A base has no parent.
+priv struct Label {
+    name: str,
+    kind: str,
+    /// The ID of the base from which a branch is copied.
+    parent: str,
+}
+
+/// The environment variables to which the Engine assigns a private path.
+priv const VARIABLES: [str; 6] = ["BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "TMPDIR", "SANGULUM_OUTPUT_DIR"]
+
+/// How a command ended. Its logs exist until its branch is dropped.
+pub struct Finished {
+    pub exit_code: i64,
+    pub stdout_path: str,
+    pub stderr_path: str,
+}
+
+/// A decoded response and how the Engine ended after it.
+priv struct Reply {
+    answer: std.json.Value,
+    status: std.sys.Exit,
+}
+
+/// An error that the Engine reports instead of a result.
+priv struct Refusal {
+    code: str,
+    message: str,
+}
+
+/// Something that can pass without help, so that another attempt is worth it. `problem` is what to report
+/// if it does not pass.
+priv struct Obstacle {
+    problem: sangulum_build.Problem,
+}
+
+/// Asks the Engine named by `SANGULUM_ENGINE` whether its default backend is available.
+pub fn capabilities() -> Engine needs { std.sys.Env, std.sys.Process } fails { sangulum_build.Problem } {
+    let path = executable()?
+    let answer = call(path, "capabilities", [], CAPABILITIES_TIMEOUT_NS)?
+    read_capabilities(path, answer)?
+}
+
+/// Finds the Engine named by `SANGULUM_ENGINE` and starts to watch for signals.
+pub fn connect() -> Client needs { std.sys.Env, std.sys.Signals } fails { sangulum_build.Problem } {
+    let path = executable()?
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name != "SANGULUM_HOME" { env.push("$name=$value") }
+    }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
+        std.sys.IoError { kind, .. } => fail unavailable("cannot watch for signals: ${std.text.show(kind)}"),
+    }
+    Client { path, env, signals }
+}
+
+/// Ends the watch. Fails if a signal arrived that did not stop an operation.
+pub fn Client.close(move client: Client) needs { std.sys.Signals } fails { Interrupted } {
+    let Client { signals, .. } = move client
+    let pending = std.sys.Signals.try_recv(signals) ?? .None
+    signals.close() ?? ()
+    if pending is .Some(signal) { fail Interrupted { signal } }
+}
+
+/// Imports the committed files below `source` into the state `home` as the base `name`.
+pub fn Client.prepare(client: Client, home: str, source: str, name: str, is_held: () -> bool) -> Tree
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let reply = client.request(home, "prepare", ["--source", source.clone(), "--rev", "HEAD", "--name", name.clone()], is_held)?
+    read_tree(reply.answer, home, Label { name: name.clone(), kind: "base", parent: "" })?
+}
+
+/// Copies `base` into the new writable branch `name`. Fails unless the branch is apart from the base.
+pub fn Client.fork(client: Client, base: Tree, name: str, is_held: () -> bool) -> Tree
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let reply = client.request(base.home, "fork", [base.label.name.clone(), "--name", name.clone()], is_held)?
+    let branch = read_tree(reply.answer, base.home, Label { name: name.clone(), kind: "branch", parent: base.id.clone() })?
+    let taken = base.places()
+    for place in branch.places() {
+        for other in taken {
+            if place == other || std.path.is_under_in(.Posix, place, other) || std.path.is_under_in(.Posix, other, place) {
+                fail invalid("`$place` of the branch is not apart from `$other` of its base")
+            }
+        }
+    }
+    branch
+}
+
+/// Runs `command` in the workspace of `branch`. A command that fails is a result like any other.
+pub fn Client.exec(client: Client, branch: Tree, command: Vec<str>, is_held: () -> bool) -> Finished
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let args: Vec<str> = [branch.label.name.clone(), "--"]
+    args.append_cloned(command)
+    let Reply { answer, status } = client.request(branch.home, "exec", args, is_held)?
+    branch.expect(answer, "ready")?
+    let run = member(answer, "run")?
+    let exit_code = read_exit_code(run, status)?
+    Finished {
+        exit_code,
+        stdout_path: private_path(branch.home, run, "stdout_path")?,
+        stderr_path: private_path(branch.home, run, "stderr_path")?,
+    }
+}
+
+/// Removes the inactive `branch` with its workspace and logs. The Engine only promises to name the branch.
+/// What else it says must be about the same one.
+pub fn Client.drop(client: Client, branch: Tree, is_held: () -> bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let Reply { answer, .. } = client.request(branch.home, "drop", [branch.label.name.clone()], is_held)?
+    expect(answer, "name", branch.label.name)?
+    expect(answer, "id", branch.id)?
+    expect(answer, "state", "dropped")?
+    let known: Vec<(str, str)> = [
+        ("kind", branch.label.kind.clone()), ("backend", "directory"), ("parent_id", branch.label.parent.clone()),
+        ("workspace_path", branch.workspace.clone()),
+    ]
+    for (key, value) in known {
+        if lookup(answer, key)?.is_some() { expect(answer, key, value)? }
+    }
+}
+
+/// Removes everything from the state `home`. Whatever can pass is tried again from the start for a limited
+/// time: a removal that was cut off may have done its work, and only a new list tells what is left.
+pub fn Client.clear(client: Client, home: str, pace: Pace, is_held: () -> bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let deadline: Option<u64> = .None
+    loop {
+        client.sweep(home, pace, is_held) catch {
+            Obstacle { problem } => {
+                wait(problem, pace, mut deadline)?
+                continue
+            },
+            _ => ?
+        }
+        return
+    }
+}
+
+/// Tries once to remove everything from the state `home`. The Engine refuses the last collection while one
+/// of its clients holds the state. It cannot know of a client that has only just started.
+priv fn Client.sweep(client: Client, home: str, pace: Pace, is_held: () -> bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    let bases: Vec<str> = []
+    for (name, kind) in client.list(home, pace, is_held)? {
+        if kind == "base" {
+            bases.push(name.clone())
+        } else {
+            let _ = client.attempt(home, "drop", [name.clone()], pace, is_held)?
+        }
+    }
+    for base in bases { let _ = client.attempt(home, "gc", ["--collect", "--expire", base.clone()], pace, is_held)? }
+    let _ = client.attempt(home, "gc", ["--collect"], pace, is_held)?
+    if !client.list(home, pace, is_held)?.is_empty() { fail Obstacle { problem: in_use(home) } }
+}
+
+/// Something still works on the state `home`.
+pub fn in_use(home: str) -> sangulum_build.Problem { unavailable("the state `$home` is still in use") }
+
+/// The state `home` belongs to somebody else now.
+pub fn replaced(home: str) -> sangulum_build.Problem {
+    sangulum_build.problem("usage", "the state directory SANGULUM_BUILD_HOME was changed: `$home` is not the one that this request made or found")
+}
+
+/// The name and kind of every object in the state `home`.
+priv fn Client.list(client: Client, home: str, pace: Pace, is_held: () -> bool) -> Vec<(str, str)>
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    let reply = client.attempt(home, "list", [], pace, is_held)?
+    let .List { items } = member(reply.answer, "objects")? else { fail invalid("`objects` is not a list") }
+    let objects: Vec<(str, str)> = []
+    for i in 0..items.len() { objects.push((string(items[i], "name")?, string(items[i], "kind")?)) }
+    objects
+}
+
+/// The private path that the Engine assigned to the environment variable `name`.
+pub fn Tree.variable(tree: Tree, name: str) -> str fails { sangulum_build.Problem } {
+    tree.paths.get_cloned(name) ?? fail invalid("`$name` has no private path")
+}
+
+/// Every path of `tree` that something is written to.
+priv fn Tree.places(tree: Tree) -> Vec<str> {
+    let places: Vec<str> = [tree.workspace.clone()]
+    tree.paths.for_each() { _, path => places.push(path.clone()) }
+    places
+}
+
+/// Refuses an `answer` that is not about `tree` in the given `state`.
+priv fn Tree.expect(tree: Tree, answer: std.json.Value, state: str) fails { sangulum_build.Problem } {
+    tree.label.expect(answer, state)?
+    expect(answer, "id", tree.id)?
+    expect(answer, "workspace_path", tree.workspace)?
+}
+
+/// Reads the reply to a request that makes the object of `label`. The reply is only trusted after it named
+/// what was asked for and showed that all paths are in the state `home`.
+priv fn read_tree(answer: std.json.Value, home: str, move label: Label) -> Tree
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    label.expect(answer, "ready")?
+    let id = string(answer, "id")?
+    if id.is_empty() || id == label.parent { fail invalid("`id` is `$id`, which names no new object") }
+    let workspace = private_path(home, answer, "workspace_path")?
+    let is_dir = (try std.sys.Fs.lstat(workspace)) is .Ok(entry) && entry.kind == .Dir
+    if !is_dir { fail invalid("`workspace_path` is `$workspace`, which is not a directory") }
+    let env = member(answer, "env")?
+    let paths: Map<str, str> = Map.new()
+    for variable in VARIABLES { paths.insert(variable.clone(), private_path(home, env, variable)?) }
+    Tree { workspace, home: home.clone(), label, id, paths }
+}
+
+priv fn Label.expect(label: Label, answer: std.json.Value, state: str) fails { sangulum_build.Problem } {
+    expect(answer, "name", label.name)?
+    expect(answer, "kind", label.kind)?
+    expect(answer, "state", state)?
+    expect(answer, "backend", "directory")?
+    expect(answer, "parent_id", label.parent)?
+}
+
+priv fn expect(answer: std.json.Value, key: str, expected: str) fails { sangulum_build.Problem } {
+    let value = string(answer, key)?
+    if value != expected { fail invalid("`$key` is `$value`, expected `$expected`") }
+}
+
+/// The path at `key`. Files are written, read and removed there, so it must lie in the state `home`,
+/// normalized and without a link on the way.
+priv fn private_path(home: str, object: std.json.Value, key: str) -> str needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let path = string(object, key)?
+    if !std.path.is_under_in(.Posix, path, home) || (std.sys.Fs.resolve(path) ?? "") != path {
+        fail invalid("`$key` is `$path`, which is not a real path in the state directory")
+    }
+    path
+}
+
+/// The exit code of a command that ended. The Engine ends with the same status, so the two must agree.
+/// A `run` without a known end, like an `interrupted` one, is no result.
+priv fn read_exit_code(run: std.json.Value, status: std.sys.Exit) -> i64 fails { sangulum_build.Problem } {
+    let result = string(run, "result")?
+    let .Some(exit_code) = member(run, "exit_code")?.as_i64() else { fail invalid("`exit_code` of the `$result` command is not an integer") }
+    let expected = if exit_code == 0 { "success" } else { "failed" }
+    if exit_code < 0 || exit_code > 255 || result != expected || status != .Code(exit_code.to_u8()) {
+        fail invalid("the command is `$result` with exit code $exit_code, but the Engine ended with ${ending(status)}")
+    }
+    exit_code
+}
+
+/// Until when an operation of this `pace` is repeated that begins at `now`.
+pub fn Pace.repeat_until(pace: Pace, now: u64) -> u64 {
+    match pace {
+        .Work | .Close => now + BUSY_TIMEOUT_NS,
+        .Recover { deadline, patient } => if patient { deadline } else { now },
+    }
+}
+
+/// When a client of this `pace` is stopped that starts at `now`.
+priv fn Pace.end(pace: Pace, now: u64) -> u64 {
+    match pace {
+        .Work => std.u64.MAX,
+        .Close => now + REMOVAL_TIMEOUT_NS,
+        .Recover { deadline, .. } => deadline,
+    }
+}
+
+/// Waits before the next attempt after an obstacle. Fails with its `problem` at `deadline`, which begins with
+/// the first obstacle.
+priv fn wait(problem: sangulum_build.Problem, pace: Pace, mut deadline: Option<u64>)
+    needs { std.sys.Clock } fails { sangulum_build.Problem } {
+    let now = std.sys.Clock.now()
+    let limit = deadline ?? pace.repeat_until(now)
+    if now >= limit { fail problem.clone() }
+    deadline = .Some(limit)
+    std.sys.Clock.sleep(std.time.Duration { ns: BUSY_PAUSE_NS })
+}
+
+/// Runs one operation of the work on the state `home`, again and again while the state is busy.
+priv fn Client.request(client: Client, home: str, operation: str, args: Vec<str>, is_held: () -> bool) -> Reply
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let deadline: Option<u64> = .None
+    loop {
+        return client.attempt(home, operation, args, .Work, is_held) catch {
+            Obstacle { problem } => {
+                wait(problem, .Work, mut deadline)?
+                continue
+            },
+            _ => ?
+        }
+    }
+}
+
+/// Runs one operation once on the state `home`, if it is held. Returns the reply to a success or, for `exec`
+/// alone, to a command that ran and failed. A removal can also meet files that somebody else still writes
+/// (`io` or `tool`) or an object that is still needed (`referenced`).
+priv fn Client.attempt(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace, is_held: () -> bool) -> Reply
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    if !is_held() { fail replaced(home) }
+    let reply = client.exchange(home, operation, args, pace)?
+    if boolean(reply.answer, "ok")? { return reply }
+    if operation == "exec" && lookup(reply.answer, "error")?.is_none() && lookup(reply.answer, "run")?.is_some() { return reply }
+    let refusal = read_refusal(reply.answer)?
+    let problem = refused(operation, refusal)
+    let is_work = pace is .Work
+    if !is_work && (refusal.code == "busy" || refusal.code == "referenced") { fail Obstacle { problem: in_use(home) } }
+    if refusal.code == "busy" || (!is_work && (refusal.code == "io" || refusal.code == "tool")) { fail Obstacle { problem } }
+    fail problem
+}
+
+/// Runs the Engine once in a process group of its own. A signal to the group of this process must not end a
+/// removal halfway. Whatever ends the client also ends its group and so the programs with which the Engine
+/// copies files. Only the command of `exec` is in another group. The Engine stops it when its client is lost.
+///
+/// A signal to the group of this process can still hit a client that is not in its own group yet. That is an
+/// obstacle for a removal. For the work it is the signal that ends the request.
+priv fn Client.exchange(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace) -> Reply
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    client.check_signals(pace)?
+    let command = build_command(client.path, operation, args)
+    let env = client.env.clone()
+    env.push("SANGULUM_HOME=$home")
+    command.env = .Some(env)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => fail not_run(client.path, kind),
+    }
+    defer child.abort()
+    let output = std.bytes.Bytes.new()
+    let status = client.listen(mut child, mut output, operation, pace)?
+    client.check_signals(pace)?
+    if !(pace is .Work) && status is .Signal { fail Obstacle { problem: unavailable("`${client.path}` was ended by ${ending(status)} during `$operation`") } }
+    Reply { answer: read_answer(operation, output, status)?, status }
+}
+
+/// Collects what the Engine writes to stdout until it ends.
+priv fn Client.listen(client: Client, mut child: std.sys.IoChild, mut output: std.bytes.Bytes, operation: str, pace: Pace) -> std.sys.Exit
+    needs { std.sys.Clock, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let deadline = pace.end(std.sys.Clock.now())
+    let writing = true
+    loop {
+        client.check_signals(pace)?
+        if std.sys.Clock.now() >= deadline { fail unanswered(client.path, operation) }
+        let ended: Option<std.sys.Exit> = try {
+            if writing {
+                writing = child.read_stdout_within(mut output, POLL_NS)? > 0
+                .None
+            } else {
+                child.wait_within(POLL_NS)?
+            }
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => .None,
+            std.sys.IoError { kind, .. } => fail not_run(client.path, kind),
+        }
+        if output.len() > MAX_STATE_RESPONSE_BYTES { fail oversized(MAX_STATE_RESPONSE_BYTES) }
+        if ended is .Some(status) { return status }
+    }
+}
+
+/// Fails if a signal arrived that ends an operation of this `pace`.
+pub fn Client.check_signals(client: Client, pace: Pace) needs { std.sys.Signals } fails { Interrupted } {
+    if pace is .Close { return }
+    if (std.sys.Signals.try_recv(client.signals) ?? .None) is .Some(signal) { fail Interrupted { signal } }
+}
+
+priv fn executable() -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let value = std.sys.Env.var_strict("SANGULUM_ENGINE") catch {
+        std.Malformed { .. } => fail sangulum_build.problem("usage", "SANGULUM_ENGINE is not valid UTF-8"),
+    }
+    let path = value ?? ""
+    if path.is_empty() {
+        fail unavailable("SANGULUM_ENGINE is not set, expected the absolute path of the Engine executable")
+    }
+    if !std.path.is_abs(path) {
+        fail sangulum_build.problem("usage", "SANGULUM_ENGINE must be an absolute path, got `$path`")
+    }
+    path
+}
+
+/// Runs `path --json operation args...` without a shell and returns the decoded response. The
+/// Engine's stderr goes to stderr of this process, so it can neither fill a pipe nor reach stdout.
+/// An Engine still running after `timeout_ns` is killed together with its process group.
+priv fn call(path: str, operation: str, args: Vec<str>, timeout_ns: u64) -> std.json.Value
+    needs { std.sys.Process } fails { sangulum_build.Problem } {
+    let command = build_command(path, operation, args)
+    command.stderr = .Inherit
+    std.sys.timeout(mut command, timeout_ns)
+    let output = std.sys.run_bytes(command, MAX_RESPONSE_BYTES) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail unanswered(path, operation),
+        std.sys.IoError { kind, .. } => fail not_run(path, kind),
+    }
+    if output.truncated { fail oversized(MAX_RESPONSE_BYTES) }
+    decode(operation, output.stdout, output.status)?
+}
+
+priv fn build_command(path: str, operation: str, args: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(path)
+    std.sys.arg(mut command, "--json")
+    std.sys.arg(mut command, operation)
+    for arg in args { std.sys.arg(mut command, arg) }
+    command
+}
+
+/// Decodes a response to `operation`, which must be a success, and returns its object.
+priv fn decode(operation: str, stdout: [u8], status: std.sys.Exit) -> std.json.Value
+    fails { sangulum_build.Problem } {
+    let answer = read_answer(operation, stdout, status)?
+    if !boolean(answer, "ok")? { fail refused(operation, read_refusal(answer)?) }
+    answer
+}
+
+/// Decodes everything that the Engine wrote to stdout for `operation`, then compares it with the
+/// exit status. Unknown fields are ignored.
+priv fn read_answer(operation: str, stdout: [u8], status: std.sys.Exit) -> std.json.Value
+    fails { sangulum_build.Problem } {
+    let text = std.text.from_utf8_slice(stdout) catch {
+        std.Malformed { at } => fail invalid("stdout is not UTF-8 at byte $at (${ending(status)})"),
+    }
+    let answer = std.json.Value.parse(text) catch {
+        std.json.Bad { at, .. } => fail invalid("stdout is not one JSON object, see byte $at (${ending(status)})"),
+    }
+    let .Object { .. } = answer else { fail invalid("stdout is not a JSON object (${ending(status)})") }
+    let .Number { value: version } = member(answer, "schema_version")? else {
+        fail invalid("`schema_version` is not a number")
+    }
+    if version.text != "1" {
+        fail sangulum_build.problem("engine_unsupported", "the Engine answers with schema version ${version.text}, expected 1")
+    }
+    let answered = string(answer, "operation")?
+    if answered != operation { fail invalid("the response is for `$answered` instead of `$operation`") }
+    let ok = boolean(answer, "ok")?
+    if ok != (status == .Code(0)) { fail invalid("`ok` is $ok, but the Engine ended with ${ending(status)}") }
+    answer
+}
+
+priv fn read_refusal(answer: std.json.Value) -> Refusal fails { sangulum_build.Problem } {
+    let error = member(answer, "error")?
+    Refusal { code: string(error, "code")?, message: string(error, "message")? }
+}
+
+/// Requires every documented member of a `capabilities` response, even if the backend is not available.
+priv fn read_capabilities(path: str, answer: std.json.Value) -> Engine fails { sangulum_build.Problem } {
+    let backend = string(answer, "backend")?
+    if backend.is_empty() { fail invalid("`backend` is empty") }
+    let available = boolean(answer, "available")?
+    let reason = string(answer, "reason")?
+    let flags = member(answer, "capabilities")?
+    let .Object { .. } = flags else { fail invalid("`capabilities` is not an object") }
+    for flag in ["filesystem_snapshot", "memory_snapshot", "process_resume", "hardware_isolation"] {
+        if lookup(flags, flag)?.is_some() { let _ = boolean(flags, flag)? }
+    }
+    if !available { fail unavailable("the Engine backend `$backend` is not available: $reason") }
+    Engine { path: path.clone(), backend, available }
+}
+
+priv fn string(object: std.json.Value, key: str) -> str fails { sangulum_build.Problem } {
+    let .Some(value) = member(object, key)?.as_str() else { fail invalid("`$key` is not a string") }
+    value
+}
+
+priv fn boolean(object: std.json.Value, key: str) -> bool fails { sangulum_build.Problem } {
+    let .Some(value) = member(object, key)?.as_bool() else { fail invalid("`$key` is not a boolean") }
+    value
+}
+
+priv fn member(object: std.json.Value, key: str) -> std.json.Value fails { sangulum_build.Problem } {
+    let .Some(value) = lookup(object, key)? else { fail invalid("`$key` is missing") }
+    value
+}
+
+/// The value of `key`, if `object` has one. A repeated key has no agreed meaning in JSON, so it is refused.
+priv fn lookup(object: std.json.Value, key: str) -> Option<std.json.Value> fails { sangulum_build.Problem } {
+    let found: Option<std.json.Value> = .None
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { continue }
+            if found.is_some() { fail invalid("`$key` appears twice") }
+            found = .Some(values[i].clone())
+        }
+    }
+    found
+}
+
+priv fn ending(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => "exit status $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "an unknown status",
+    }
+}
+
+priv fn refused(operation: str, refusal: Refusal) -> sangulum_build.Problem {
+    unavailable("the Engine refused `$operation`: ${refusal.code}: ${refusal.message}")
+}
+
+priv fn unanswered(path: str, operation: str) -> sangulum_build.Problem {
+    unavailable("`$path` did not answer `$operation` in time")
+}
+
+/// Code 8 is ENOEXEC, for example a script without an interpreter line. Blood has no text for it.
+priv fn not_run(path: str, kind: std.sys.IoKind) -> sangulum_build.Problem {
+    if kind == .Other(8) { return unavailable("cannot run `$path`: not an executable program") }
+    unavailable("cannot run `$path`: ${std.text.show(kind)}")
+}
+
+priv fn oversized(limit: u64) -> sangulum_build.Problem {
+    invalid("the response is longer than $limit bytes")
+}
+
+priv fn unavailable(message: str) -> sangulum_build.Problem {
+    sangulum_build.problem("engine_unavailable", message)
+}
+
+priv fn invalid(message: str) -> sangulum_build.Problem {
+    sangulum_build.problem("engine_invalid_response", "invalid Engine response: $message")
+}

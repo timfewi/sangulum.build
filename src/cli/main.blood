@@ -1,0 +1,320 @@
+namespace sangulum_build
+
+/// Why an operation failed: a stable code from the CLI contract and a message for people.
+@derive(Eq, Show, std.Json)
+pub struct Problem {
+    pub code: str,
+    pub message: str,
+}
+
+pub fn problem(code: str, message: str) -> Problem {
+    Problem { code: code.clone(), message: message.clone() }
+}
+
+/// The parsed command line. `operation` is the first operand token, even an unknown one.
+priv struct Request {
+    json: bool = false,
+    project: str = ".",
+    /// The values of `--changed` as they were given.
+    changed: Vec<str> = [],
+    keep_outputs: Option<str> = .None,
+    operation: str = "",
+    operands: Vec<str> = [],
+}
+
+/// What an operation prints on stdout. With `error` it did its work, but the result is a failure.
+priv struct Answer {
+    output: str,
+    error: Option<Problem> = .None,
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    provide { std.os.Libc, sangulum_build.workspace.Handover.Live } { execute(std.os.args_bytes()) }
+}
+
+/// Answers one command line with one response and returns the exit status.
+priv fn execute(args: Vec<std.bytes.Bytes>) -> u8
+    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let request = Request {}
+    let Answer { output, error } = try { run(args, mut request)? } catch {
+        Problem { code, message } => return reject(request, problem(code, message)),
+        sangulum_build.engine.Interrupted { signal } => {
+            let _ = reject(request, problem("interrupted", "stopped by signal ${signal.number()}"))
+            return 128 + signal.number().to_u8()
+        },
+    }
+    if !print(move output) { return 1 }
+    let .Some(failure) = error else { return 0 }
+    if request.json { 1 } else { reject(request, failure) }
+}
+
+/// Validates the whole call, then dispatches and returns what to print. An operation is one arm
+/// that checks its operands and ends in `reply`.
+priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
+    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { Problem, sangulum_build.engine.Interrupted } {
+    let problems = parse(args.map { arg => std.text.from_utf8_lossy(arg) }, mut request)
+    check_encoding(args)?
+    if problems.get_cloned(0) is .Some(first) { fail first }
+    if request.keep_outputs.is_some() && request.operation != "verify" {
+        fail problem("usage", "operation `${request.operation}` does not accept `--keep-outputs`")
+    }
+    check_project(request.project)?
+    check_home()?
+    let output = match request.operation {
+        "engine" => {
+            expect_operands(request, [])?
+            let info = sangulum_build.engine.capabilities()?
+            reply(request, ["${info.path}: backend ${info.backend} is available"]) { w => w.field("engine", info) }
+        },
+        "plan" => {
+            let (_, actions) = read_plan(request)?
+            let ids = actions.map { action => action.id.clone() }
+            reply(request, ids) { w =>
+                w.field("target", request.operands[0])
+                w.field("actions", actions)
+            }
+        },
+        "affected" => {
+            expect_edit(request, [])?
+            let (graph, _, selection) = read_edit(request)?
+            let targets = selection.affected.to_vec().map { at => graph.manifest.targets[at].name.clone() }
+            let lines = targets.clone()
+            lines.append_move(undeclared_lines(selection))
+            reply(request, lines) { w =>
+                w.field("targets", targets)
+                w.field("undeclared", selection.undeclared)
+                w.field_str("reason", if targets.is_empty() { "no_declared_input" } else { "input_changed" })
+            }
+        },
+        "explain" => {
+            expect_edit(request, ["TARGET"])?
+            let (graph, paths, selection) = read_edit(request)?
+            let target = request.operands[0]
+            let explanation = sangulum_build.explain.explain(graph, paths, selection, target)?
+            let lines = sangulum_build.explain.describe(target, explanation)
+            lines.append_move(undeclared_lines(selection))
+            reply(request, lines) { w =>
+                w.field("target", target)
+                w.field_bool("affected", !explanation.path.is_empty())
+                w.field("path", explanation.path)
+                w.field("reason", explanation.reason)
+                w.field("changed", explanation.changed)
+                w.field("undeclared", selection.undeclared)
+            }
+        },
+        "verify" => return verify(request)?,
+        operation => fail problem("usage", "unknown operation `$operation`"),
+    }
+    Answer { output }
+}
+
+/// Runs the plan. If a command failed, the error still comes with what became of every action.
+priv fn verify(request: Request) -> Answer
+    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { Problem, sangulum_build.engine.Interrupted } {
+    let (graph, actions) = read_plan(request)?
+    let target = request.operands[0]
+    let report = sangulum_build.verify.run(request.project, graph.manifest.targets, actions, request.keep_outputs)?
+    let lines = report.describe()
+    let failures = report.failures()
+    if failures.is_empty() {
+        let output = reply(request, lines) { w =>
+            w.field("target", target)
+            w.field("actions", report.steps)
+            w.field("artifacts", report.artifacts)
+        }
+        return Answer { output }
+    }
+    let error = problem("check_failed", "failed: ${std.text.join(failures, ", ")}")
+    let output = if request.json {
+        response(request.operation, false) { w =>
+            w.field("error", error)
+            w.field("target", target)
+            w.field("actions", report.steps)
+        }
+    } else {
+        printable(lines)
+    }
+    Answer { output, error: .Some(error) }
+}
+
+/// Refuses arguments that are not UTF-8. JSON cannot repeat them, and their readable form names
+/// another directory or target.
+priv fn check_encoding(args: Vec<std.bytes.Bytes>) fails { Problem } {
+    for i in 0..args.len() {
+        std.bytes.validate_utf8(args[i]) catch {
+            std.Malformed { .. } => fail problem("usage", "argument ${i + 1} is not valid UTF-8: `${std.text.from_utf8_lossy(args[i])}`"),
+        }
+    }
+}
+
+/// Fills `request` from `args` and returns what is wrong with them. It always reads every
+/// argument, so that an error can still name the operation and respect `--json`.
+priv fn parse(args: Vec<str>, mut request: Request) -> Vec<Problem> {
+    let problems: Vec<Problem> = []
+    let options: Vec<str> = []
+    let words: Vec<str> = []
+    let next: u64 = 0
+    while next < args.len() {
+        let arg = args[next].clone()
+        next += 1
+        if !arg.starts_with("-") {
+            words.push(arg)
+            continue
+        }
+        if arg != "--changed" && options.contains(arg) { problems.push(problem("usage", "repeated option `$arg`")) }
+        if arg == "--json" {
+            request.json = true
+        } else if arg == "--project" {
+            if next < args.len() && !args[next].starts_with("-") {
+                request.project = args[next].clone()
+                next += 1
+            } else {
+                problems.push(problem("usage", "option `--project` needs a directory"))
+            }
+        } else if arg == "--keep-outputs" {
+            if next < args.len() && !args[next].starts_with("-") {
+                let name = args[next].clone()
+                next += 1
+                if !sangulum_build.manifest.is_name(name) {
+                    problems.push(problem("usage", "option `--keep-outputs` expects a valid name"))
+                }
+                request.keep_outputs = .Some(name)
+            } else {
+                problems.push(problem("usage", "option `--keep-outputs` needs a name"))
+            }
+        } else if arg == "--changed" {
+            if next < args.len() && !args[next].starts_with("-") {
+                request.changed.push(args[next].clone())
+                next += 1
+            } else {
+                problems.push(problem("usage", "option `--changed` needs a path"))
+            }
+        } else {
+            problems.push(problem("usage", "unknown option `$arg`"))
+        }
+        options.push(arg)
+    }
+    if words.is_empty() {
+        problems.push(problem("usage", "missing operation, expected sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]"))
+    } else {
+        request.operation = words[0].clone()
+        request.operands = words.slice(1, words.len())
+    }
+    problems
+}
+
+priv fn check_project(project: str) needs { std.sys.Fs } fails { Problem } {
+    let kind = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(project))?.kind } catch {
+        std.sys.IoError { kind, .. } => fail problem("usage", "cannot open project `$project`: ${std.text.show(kind)}"),
+    }
+    if kind != .Dir { fail problem("usage", "project `$project` is not a directory") }
+}
+
+priv fn check_home() needs { std.sys.Env } fails { Problem } {
+    let home = std.sys.Env.var_strict("SANGULUM_BUILD_HOME") catch {
+        std.Malformed { .. } => fail problem("usage", "SANGULUM_BUILD_HOME is not valid UTF-8"),
+    }
+    if home is .Some(path) && !std.path.is_abs(path) {
+        fail problem("usage", "SANGULUM_BUILD_HOME must be an absolute path, got `$path`")
+    }
+}
+
+/// Requires exactly one operand for each entry of `names` and no changed path.
+priv fn expect_operands(request: Request, names: [str]) fails { Problem } {
+    check_operands(request, names)?
+    if !request.changed.is_empty() {
+        fail problem("usage", "operation `${request.operation}` does not accept `--changed`")
+    }
+}
+
+/// Requires exactly one operand for each entry of `names` and at least one changed path.
+priv fn expect_edit(request: Request, names: [str]) fails { Problem } {
+    check_operands(request, names)?
+    if request.changed.is_empty() {
+        fail problem("usage", "operation `${request.operation}` needs `--changed PATH`")
+    }
+}
+
+priv fn check_operands(request: Request, names: [str]) fails { Problem } {
+    let count = request.operands.len()
+    if count < names.len() {
+        fail problem("usage", "operation `${request.operation}` needs ${names[count]}")
+    }
+    if count > names.len() {
+        fail problem("usage", "unexpected operand `${request.operands[names.len()]}`")
+    }
+}
+
+/// The graph of the project, whose inputs all exist, and the actions of the requested target.
+priv fn read_plan(request: Request) -> (sangulum_build.graph.Graph, Vec<sangulum_build.graph.Action>)
+    needs { std.sys.Fs } fails { Problem } {
+    expect_operands(request, ["TARGET"])?
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
+    sangulum_build.manifest.check_inputs(request.project, graph.manifest)?
+    let actions = sangulum_build.graph.expand(graph, request.operands[0])?
+    (graph, actions)
+}
+
+/// The graph of the project, the changed paths in the form of declared inputs and what they select.
+priv fn read_edit(request: Request) -> (sangulum_build.graph.Graph, Vec<str>, sangulum_build.affected.Selection)
+    needs { std.sys.Fs } fails { Problem } {
+    let paths = sangulum_build.affected.normalize(request.project, request.changed)?
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
+    let selection = sangulum_build.affected.select(graph, paths)
+    (graph, paths, selection)
+}
+
+/// How text output names the paths about which the manifest says nothing.
+priv fn undeclared_lines(selection: sangulum_build.affected.Selection) -> Vec<str> {
+    selection.undeclared.map { path => "undeclared: $path" }
+}
+
+/// Builds one JSON response. `fields` writes what follows `ok`.
+pub fn response(operation: str, ok: bool, fields: (mut std.json.Writer) -> ()) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("schema_version", 1)
+    w.field_str("operation", operation)
+    w.field_bool("ok", ok)
+    fields(mut w)
+    w.end_object()
+    w.finish()
+}
+
+/// The successful result of an operation in the requested form: `lines` as text or, with `--json`,
+/// the object with its result `fields`. The object of a large plan has hundreds of megabytes, so
+/// text output does without it.
+priv fn reply(request: Request, lines: Vec<str>, fields: (mut std.json.Writer) -> ()) -> str {
+    if request.json { response(request.operation, true, fields) } else { printable(lines) }
+}
+
+/// The only form in which text is written without `--json`. Arguments, the environment and the
+/// Engine can put control characters into a line. Escaped, they neither reach the terminal nor
+/// start another line.
+priv fn printable(lines: Vec<str>) -> str {
+    std.text.join(lines.map { line => sangulum_build.manifest.escape_controls(line) }, "\n")
+}
+
+priv fn reject(request: Request, error: Problem) -> u8 needs { std.sys.Stdio } {
+    if !request.json {
+        std.sys.Stdio.eprintln(printable(["error: ${error.code}: ${error.message}"]))
+    } else if !print(response(request.operation, false) { w => w.field("error", error) }) {
+        return 1
+    }
+    if error.code == "usage" { 2 } else { 1 }
+}
+
+/// Writes `output` and a newline to stdout in one call. Returns whether that succeeded.
+priv fn print(move output: str) -> bool needs { std.sys.Stdio } {
+    output.push("\n")
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("error: cannot write to stdout: ${std.text.show(kind)}")
+            return false
+        },
+    }
+    true
+}

@@ -1,0 +1,41 @@
+namespace sangulum_lang
+
+test "typed edit preserves unrelated bytes and rejects stale replay before no-op" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("examples/build/sangulum-build.json")?.replace("\n", "\r\n")
+        let grant = read_grant(std.sys.Fs.read_text("examples/build/grant.json")?)?
+        let request = Request { expected_base: identity(text), target: "parser", dependency: "formatter" }
+        let out = edit_manifest(text, request, grant)?
+        assert out != text
+        assert out.replace(", \"formatter\"]", "]") == text
+        let .Err(issue) = try edit_manifest(out, request, grant) else { assert false; return }
+        assert issue.target == "parser" && issue.field == "deps" && issue.reason == "stale base"
+        request.expected_base = identity(out)
+        assert edit_manifest(out, request, grant)? == out
+        request.dependency = "compiler"
+        assert (try edit_manifest(out, request, grant)).is_err()
+        grant.dependency = "compiler"
+        assert (try edit_manifest(out, request, grant)).is_err()
+    }
+}
+
+test "ambiguous manifests and duplicate grant fields cannot authorize an edit" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("examples/build/sangulum-build.json")?
+        let grant = read_grant(std.sys.Fs.read_text("examples/build/grant.json")?)?
+        for bad in [
+            text.replace("\"deps\":", "\"deps\":[], \"d\\u0065ps\":"),
+            text.replace("\"formatter\":", "\"parser\":"),
+            text.replace("diamond.core.main", "invalid"),
+            text.replace(r#""package.lock", "src/core.blood"]"#, r#""package.lock", "src/core.blood", "src"]"#),
+            text.replace("build/parser", "build/compiler"),
+            text.replace("build/parser", "src/core.blood"),
+            text.replace("\"schema_version\": 1", "\"schema_version\": 2"),
+            "$text{}",
+        ] {
+            let request = Request { target: "parser", dependency: "formatter", expected_base: identity(bad) }
+            assert (try edit_manifest(bad, request, grant)).is_err()
+        }
+        assert (try read_grant(r#"{"op":"add_dependency","target":"a","target":"b","dependency":"c"}"#)).is_err()
+    }
+}

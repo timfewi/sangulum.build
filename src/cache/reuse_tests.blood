@@ -1,0 +1,135 @@
+namespace sangulum_build.workspace
+
+priv fn hit(result: Lookup, expected: str) -> bool {
+    let .Hit { digest, bytes } = result else { return false }
+    digest == sha256(expected) && (bytes.to_str() ?? "") == expected
+}
+
+test "reuse binds each record to its build ID, inputs and output" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 128 }
+        let .Some(value) = fingerprint_of(example()) else { assert false; return }
+        let other = example()
+        other.action.id = "other:build"
+        let .Some(another) = fingerprint_of(other) else { assert false; return }
+        assert find_build(store, "app:build", value)? is .Miss("not_indexed")
+        assert remember(store, "app:build", value, "program")?
+        assert remember(store, "other:build", another, "different")?
+        assert hit(find_build(store, "app:build", value)?, "program")
+        let path = index_path(store, "app:build")?
+        let second = index_path(store, "other:build")?
+        let first = std.sys.Fs.read_text(path)?
+        std.sys.Fs.rename(second, path)?
+        std.sys.write_text(second, first)?
+        assert find_build(store, "app:build", value)? is .Miss("invalid_index")
+        assert find_build(store, "other:build", another)? is .Miss("invalid_index")
+        for bad in ["{", "{}", first.replace(sha256("program"), sha256("different")), first.replace(sha256("program"), "../outside")] {
+            std.sys.write_text(path, bad)?
+            assert find_build(store, "app:build", value)? is .Miss("invalid_index")
+        }
+        assert remember(store, "app:build", value, "program")?
+        assert hit(find_build(store, "app:build", value)?, "program")
+        let changed = value.clone()
+        changed.inputs = sha256("changed")
+        assert find_build(store, "app:build", changed)? is .Miss("inputs_changed")
+        assert find_build(store, "app:build", another)? is .Miss("arguments_changed")
+    }
+}
+
+test "reuse never replaces a record after an interrupted or failed write" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let .Some(value) = fingerprint_of(example()) else { assert false; return }
+        let id = "app:build"
+        assert remember(store, id, value, "original")?
+        let changed = value.clone()
+        changed.inputs = sha256("changed")
+        provide { InterruptedUpload(temp.join("objects/${sha256("partial")}")?) } {
+            assert (try remember(store, id, changed, "partial")).is_err()
+        }
+        provide { Full("{") } {
+            assert (try remember(store, id, changed, "complete")).is_err()
+        }
+        assert find_build(store, id, changed)? is .Miss("inputs_changed")
+        assert hit(find_build(store, id, value)?, "original")
+    }
+}
+
+test "reuse verifies object bytes again and handles eviction and repair" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 7 }
+        let .Some(value) = fingerprint_of(example()) else { assert false; return }
+        let id = "app:build"
+        let path = temp.join("objects/${sha256("program")}")?
+        assert remember(store, id, value, "program")?
+        assert hit(find_build(store, id, value)?, "program")
+        std.sys.write_text(path, "damaged")?
+        assert find_build(store, id, value)? is .Miss("object_unavailable")
+        assert !std.sys.Fs.exists(path)?
+        assert remember(store, id, value, "program")?
+        assert std.sys.Fs.read_text(path)? == "program"
+        assert publish_object(store, "another")?.is_some()
+        assert find_build(store, id, value)? is .Miss("object_unavailable")
+        assert !remember(store, "large", value, "too large")?
+        assert find_build(store, "large", value)? is .Miss("not_indexed")
+    }
+}
+
+test "reuse refuses index links and pipes and preserves the file outside the store" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let .Some(value) = fingerprint_of(example()) else { assert false; return }
+        let id = "app:build"
+        assert remember(store, id, value, "program")?
+        let path = index_path(store, id)?
+        let sentinel = temp.join("outside")?
+        std.sys.Fs.rename(path, sentinel)?
+        let before = std.sys.Fs.read_text(sentinel)?
+        std.sys.Fs.symlink(sentinel, path)?
+        assert find_build(store, id, value)? is .Miss("invalid_index")
+        assert remember(store, id, value, "new")?
+        assert std.sys.Fs.read_text(sentinel)? == before
+        assert hit(find_build(store, id, value)?, "new")
+        std.sys.Fs.remove(path)?
+        call("mkfifo", [path.clone()])?
+        assert find_build(store, id, value)? is .Miss("invalid_index")
+        assert remember(store, id, value, "program")?
+        assert hit(find_build(store, id, value)?, "program")
+        let dir = temp.join("index")?
+        std.sys.Fs.rename(dir, temp.join("records")?)?
+        std.sys.Fs.symlink(temp.join("records")?, dir)?
+        assert (try find_build(store, id, value)).is_err()
+        assert (try remember(store, id, value, "new")).is_err()
+        assert std.sys.Fs.read_text(path)? == before
+    }
+}
+
+test "reuse declines unknown package inputs and native or generated dependencies" {
+    let item = example()
+    let manifest = "Package { name: \"app\" toolchain: \"0.0.26\" src: \"src\" caps: [.Env, .Stdio] }"
+    let lock = "Lock { deps: [] }"
+    item.files.insert("package.blood", std.bytes.Bytes.from_vec(std.bytes.of_str(manifest)))
+    item.files.insert("package.lock", std.bytes.Bytes.from_vec(std.bytes.of_str(lock)))
+    assert closed_inputs(item.action, item.files)
+    for (path, text) in [
+        ("package.lock", "Lock { deps: [unknown] }"),
+        ("package.blood", manifest.replace("0.0.26", "0.0.25")),
+        ("package.blood", manifest.replace("src:", "deps: [other] src:")),
+        ("src/lib.blood", "extern fn outside()"), ("src/app.blood", "@embed(\"../other\")"),
+    ] {
+        let files = item.files.clone()
+        files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
+        assert !closed_inputs(item.action, files)
+    }
+    item.action.inputs.push("workspace.blood")
+    item.files.insert("workspace.blood", std.bytes.Bytes.new())
+    assert !closed_inputs(item.action, item.files)
+}

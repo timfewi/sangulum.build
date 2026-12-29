@@ -1,0 +1,8 @@
+build/
+!/language/examples/build/
+/result
+/result-*
+/.direnv/
+.env
+.env.*
+!.env.example

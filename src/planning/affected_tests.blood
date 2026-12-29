@@ -1,0 +1,162 @@
+namespace sangulum_build.affected
+
+/// `core` feeds `parser` and `formatter`, and `parser` feeds `compiler`. Each target owns the
+/// package files and `src/NAME.blood`.
+fn diamond() -> sangulum_build.graph.Graph fails { sangulum_build.Problem } {
+    sangulum_build.graph.graph_of([("compiler", ["parser"]), ("core", []), ("formatter", ["core"]), ("parser", ["core"])])?
+}
+
+/// Requires that `paths` select exactly these targets of `diamond`, given by name.
+priv fn assert_selected(paths: Vec<str>, edited: Vec<str>, affected: Vec<str>, undeclared: Vec<str>)
+    needs { std.test.Asserts } fails { sangulum_build.Problem } {
+    let graph = diamond()?
+    let selection = select(graph, paths)
+    assert selection.edited.to_vec().map { at => graph.manifest.targets[at].name.clone() } == edited
+    assert selection.affected.to_vec().map { at => graph.manifest.targets[at].name.clone() } == affected
+    assert selection.undeclared == undeclared
+}
+
+/// Why `path` is refused as a change of `project`.
+priv fn refusal(project: str, path: str) -> Option<sangulum_build.Problem> needs { std.sys.Fs } {
+    (try normalize(project, [path.clone()])).err()
+}
+
+test "an edit affects its target and everything that depends on it" {
+    assert_selected(["src/core.blood"], ["core"], ["compiler", "core", "formatter", "parser"], [])?
+    assert_selected(["src/parser.blood"], ["parser"], ["compiler", "parser"], [])?
+    assert_selected(["src/formatter.blood"], ["formatter"], ["formatter"], [])?
+    assert_selected(["src/compiler.blood"], ["compiler"], ["compiler"], [])?
+}
+
+test "several edits affect the union of their targets" {
+    assert_selected(["src/compiler.blood", "src/core.blood"], ["compiler", "core"], ["compiler", "core", "formatter", "parser"], [])?
+    assert_selected(["src/formatter.blood", "src/parser.blood"], ["formatter", "parser"], ["compiler", "formatter", "parser"], [])?
+}
+
+test "an input of several targets edits each of them" {
+    let all: Vec<str> = ["compiler", "core", "formatter", "parser"]
+    assert_selected(["package.blood"], all, all, [])?
+}
+
+test "a path that touches no input is undeclared" {
+    assert_selected(["README.md"], [], [], ["README.md"])?
+    assert_selected(["build/core", "sangulum-build.json"], [], [], ["build/core", "sangulum-build.json"])?
+    assert_selected(["notes.md", "src/parser.blood", "src/scanner.blood"], ["parser"], ["compiler", "parser"], ["notes.md", "src/scanner.blood"])?
+}
+
+test "directories above an input and paths below it touch it" {
+    let all: Vec<str> = ["compiler", "core", "formatter", "parser"]
+    assert_selected(["src"], all, all, [])?
+    assert_selected(["src/parser.blood/new"], ["parser"], ["compiler", "parser"], [])?
+}
+
+test "a name that only starts like an input does not touch it" {
+    let paths: Vec<str> = ["SRC", "sr", "src/parser", "src/parser.blood.orig", "src/parser.bloo"]
+    assert_selected(paths, [], [], paths)?
+}
+
+/// 40 layers of two targets. Each layer depends on both targets of the next one, so there are 2^40
+/// paths through the graph.
+fn layers() -> Vec<(str, Vec<str>)> {
+    let targets: Vec<(str, Vec<str>)> = []
+    for i in 10..50 {
+        let deps: Vec<str> = if i < 49 { ["l${i + 1}-a", "l${i + 1}-b"] } else { [] }
+        targets.push(("l$i-a", deps.clone()))
+        targets.push(("l$i-b", deps))
+    }
+    targets
+}
+
+test "shared users are followed once" {
+    let selection = select(sangulum_build.graph.graph_of(layers())?, ["src/l49-a.blood"])
+    assert selection.edited.to_vec() == [78]
+    assert selection.affected.count_ones() == 79
+    assert !selection.affected.get(79)
+}
+
+test "a changed path has one spelling" {
+    let spellings = [
+        ("src/a", "src/a"),
+        ("./src/a", "src/a"),
+        ("src//a", "src/a"),
+        ("src/a/", "src/a"),
+        ("src/./a/.", "src/a"),
+        ("lib/../src/a", "src/a"),
+        ("src/x/../../src/a", "src/a"),
+        ("./-a", "-a"),
+        ("..a", "..a"),
+        (".../a", ".../a"),
+        ("a b\\c", "a b\\c"),
+    ]
+    provide { std.sys.MemFs } {
+        for (path, name) in spellings { assert normalize("/absent", [path.clone()])? == [name.clone()] }
+    }
+}
+
+test "changed paths are sorted bytewise without duplicates" {
+    provide { std.sys.MemFs } {
+        assert normalize(".", ["b", "a/b", "é", "a-b", "./b", "B", "a/b/"])? == ["B", "a-b", "a/b", "b", "é"]
+    }
+}
+
+test "a path that leaves the project or names all of it is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/src")?
+        for path in ["..", "../x", "src/../../x", "../work/src", "a/../../work", "/", "/x", "/worker/x", "/work/../x", "/work/src/../../x"] {
+            let message = "changed path `$path` is outside the project directory"
+            assert refusal("/work", path) == .Some(sangulum_build.problem("usage", message))
+        }
+        for path in [".", "./", "src/..", "/work", "/work/", "/work/src/.."] {
+            let message = "changed path `$path` is the project directory itself, name what changed in it"
+            assert refusal("/work", path) == .Some(sangulum_build.problem("usage", message))
+        }
+        assert refusal("/work", "") == .Some(sangulum_build.problem("usage", "changed path `` is empty"))
+        assert refusal("/work", "../\u{1b}") == .Some(sangulum_build.problem("usage", "changed path \"../\\u001b\" is outside the project directory"))
+    }
+}
+
+test "an absolute path in the project becomes relative to it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/src")?
+        for project in ["/work", "/work/", "/work/src/.."] {
+            assert normalize(project, ["/work/src/a", "/work//absent/../b/", "c"])? == ["b", "c", "src/a"]
+        }
+        assert normalize("/", ["/work/src/a"])? == ["work/src/a"]
+    }
+    provide { std.sys.SystemFs } {
+        let current = std.path.resolve(".")?
+        assert normalize(".", ["$current/src/a"])? == ["src/a"]
+        assert normalize("fixtures/diamond", ["$current/fixtures/diamond/src/a"])? == ["src/a"]
+        assert refusal("fixtures/diamond", "$current/src/a") is .Some(_)
+    }
+}
+
+test "a linked project is known by its own path and by that of its destination" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/src")?
+        std.sys.Fs.make_dir_all("/links")?
+        std.sys.Fs.symlink("/work", "/links/project")?
+        std.sys.Fs.symlink("/work/src", "/links/src")?
+        assert normalize("/links/project", ["/links/project/a", "/work/b"])? == ["a", "b"]
+        assert refusal("/links/project", "/links/a") is .Some(_)
+        assert normalize("/links/src/..", ["/work/a"])? == ["a"]
+        assert refusal("/links/src/..", "/links/a") is .Some(_)
+    }
+}
+
+test "a link on a changed path is not followed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/src")?
+        std.sys.Fs.symlink("/", "/work/out")?
+        assert normalize("/work", ["out/a", "/work/out/b", "out/../c"])? == ["c", "out/a", "out/b"]
+    }
+}
+
+test "a project that cannot be resolved is a usage error" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.symlink("/loop", "/loop")?
+        let .Some(problem) = refusal("/loop", "/loop/a") else { return assert false }
+        assert problem.code == "usage"
+        assert problem.message.starts_with("cannot resolve project `/loop`: ")
+    }
+}

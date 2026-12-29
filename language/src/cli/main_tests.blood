@@ -1,0 +1,33 @@
+namespace sangulum_lang
+
+test "Diamond demo reports both results without consulting expected values" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("examples/diamond.json")?
+        provide { std.sys.Stdio.Capture } {
+            assert demo(text.replace("proved", "forged").replace("refuted", "forged"))? == 0
+            let output = std.sys.Stdio.Capture.stdout_text()?
+            assert output.starts_with("base ")
+            assert output.contains("\"proved\"")
+            assert output.contains("\ncandidate ")
+            assert output.contains("\"refuted\"")
+            assert !output.contains("forged")
+        }
+    }
+}
+
+test "the demo rejects unsupported edits and missing targets" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("examples/diamond.json")?
+        let example = std.json.decode<Example>(text)?
+        provide { std.sys.Stdio.Capture } {
+            example.edit.op = "remove_dependency"
+            assert demo(std.json.encode(example))? == 2
+            example.edit.op = "add_dependency"
+            example.edit.target = "missing"
+            assert demo(std.json.encode(example))? == 2
+            example.edit.target = "parser"
+            example.edit.dependency = "parser"
+            assert demo(std.json.encode(example))? == 2
+        }
+    }
+}

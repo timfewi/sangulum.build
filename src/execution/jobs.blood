@@ -1,0 +1,65 @@
+/// Coordinate independent verify processes using the same private state root.
+/// The directories are stable lock identities, never evidence of a live job.
+/// Closing the descriptor (including on process exit) releases the reservation.
+namespace sangulum_build.workspace
+
+priv const JOB_POLL_NS: i64 = 20000000
+
+/// Never replace or unlink a lock. A waiter must see the same inode as its owner.
+priv fn open_job(store: ObjectStore, name: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(store.home, "jobs")
+    private_directory(dir)?
+    let path = std.path.join(dir, name)
+    private_directory(path)?
+    std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+}
+
+/// A directory may have been replaced while this request was waiting.
+priv fn acquired(store: ObjectStore, name: str, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    try {
+        if !exclusive(file)? { return false }
+        let path = std.path.join(store.home, "jobs/$name")
+        let entry = std.sys.Fs.stat_fd(file)?
+        if entry.kind != .Dir || entry.mode & 0o077 != 0 || !is_at(file, path)? || entry.file_id() != std.sys.Fs.lstat(path)?.file_id() {
+            fail std.sys.io(.Invalid, path)
+        }
+        true
+    } catch { error => fail unusable(error) }
+}
+
+/// A build waits on just its key. A command can take either slot. No waiter
+/// holds an object lock, and no slot holder ever waits for a build lock.
+priv fn reserve(run: Run, name: str, alternative: Option<str> = .None) -> std.os.Fd
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    check_active(run)?
+    let first = open_job(run.store, name) catch { error => fail unusable(error) }
+    errdefer std.sys.Fs.close_quiet(move first)
+    if acquired(run.store, name, first)? { return move first }
+    if alternative is .Some(other) {
+        let second = open_job(run.store, other) catch { error => fail unusable(error) }
+        errdefer std.sys.Fs.close_quiet(move second)
+        while !acquired(run.store, other, second)? {
+            std.sys.Clock.sleep(std.time.Duration { ns: JOB_POLL_NS })
+            check_active(run)?
+            if acquired(run.store, name, first)? {
+                std.sys.Fs.close_quiet(move second)
+                return move first
+            }
+        }
+        std.sys.Fs.close_quiet(move first)
+        return move second
+    }
+    loop {
+        std.sys.Clock.sleep(std.time.Duration { ns: JOB_POLL_NS })
+        check_active(run)?
+        if acquired(run.store, name, first)? { return move first }
+    }
+}
+
+/// A fixed number of lock directories avoids accumulating one inode per edit.
+/// Two keys sharing a prefix may queue, but only a verified full match can join.
+priv fn build_lock(value: Fingerprint) -> str {
+    let key = fingerprint_key(value)
+    "build-${key[..2]}"
+}

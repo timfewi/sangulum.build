@@ -1,0 +1,86 @@
+/// Optional, request-owned copies of declared outputs. A directory rename
+/// publishes the complete set only after tests and workspace cleanup succeed.
+namespace sangulum_build.workspace
+
+pub linear struct Outputs {
+    priv pending: str,
+    priv destination: str,
+    priv dir: std.os.Fd,
+}
+
+priv fn output_error(error: std.sys.IoError) -> sangulum_build.Problem {
+    sangulum_build.problem("output_failed", "cannot keep build outputs at `${error.path}`: ${std.text.show(error.kind)}")
+}
+
+/// Count dangling links and empty directories as occupied too.
+priv fn require_unused(path: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if (try std.sys.Fs.lstat(path)) is .Err(error) {
+        if error.kind == .NotFound { return }
+        fail output_error(error)
+    }
+    fail usage("output destination `$path` already exists")
+}
+
+pub fn Run.prepare_outputs(run: Run, name: Option<str>) -> Option<Outputs>
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let .Some(label) = name else { return .None }
+    prepare(run.store.home, run.claim.id, label)?
+}
+
+priv fn prepare(home: str, id: str, label: str) -> Option<Outputs>
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if !sangulum_build.manifest.is_name(label) { fail usage("invalid output name") }
+    let parent = std.path.join(home, "outputs")
+    private_directory(parent) catch { error => fail output_error(error) }
+    let destination = "$parent/$label"
+    require_unused(destination)?
+    let pending = "$parent/.pending-$id"
+    try {
+        std.sys.Fs.create_dir_mode(pending, PRIVATE)?
+        errdefer std.sys.Fs.remove(pending) ?? ()
+        let dir = std.sys.Fs.open(pending, .ReadNonBlockNoFollow)?
+        .Some(Outputs { pending, destination, dir: move dir })
+    } catch { error => fail output_error(error) }
+}
+
+priv fn Outputs.check(batch: Outputs) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entry = std.sys.Fs.lstat(batch.pending)?
+    if entry.kind != .Dir || entry.mode & 0o077 != 0 || !is_at(batch.dir, batch.pending)?
+        || entry.file_id() != std.sys.Fs.stat_fd(batch.dir)?.file_id() {
+        fail std.sys.io(.Invalid, batch.pending)
+    }
+}
+
+/// Copy the exact bytes that supplied the digest, even if a concurrent
+/// publication evicts the object before this request finishes.
+pub fn keep(outputs: Option<Outputs>, path: str, bytes: [u8]) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let .Some(batch) = outputs else { return }
+    try {
+        batch.check()?
+        if sangulum_build.manifest.path_fault(path).is_some() { fail std.sys.io(.Invalid, path) }
+        let target = std.path.join(batch.pending, path)
+        let parent = std.path.parent(target) ?? ""
+        if std.sys.Fs.resolve(parent)? != parent { fail std.sys.io(.Invalid, parent) }
+        std.sys.Fs.make_dir_all(parent)?
+        write_executable(target, bytes)?
+    } catch { error => fail output_error(error) }
+}
+
+pub fn publish_outputs(outputs: Option<Outputs>) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let .Some(batch) = outputs else { return }
+    // Serialize the final existence check with the rename across requests.
+    let parent = std.path.parent(batch.pending) ?? ""
+    let lock = std.sys.Fs.open(parent, .ReadNonBlockNoFollow) catch { error => fail output_error(error) }
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive) catch { error => fail output_error(error) }
+    batch.check() catch { error => fail output_error(error) }
+    require_unused(batch.destination)?
+    std.sys.Fs.rename(batch.pending, batch.destination) catch { error => fail output_error(error) }
+}
+
+pub fn release_outputs(move outputs: Option<Outputs>) needs { std.sys.Fs } {
+    let .Some(batch) = move outputs else { return }
+    if (try batch.check()).is_ok() { std.sys.Fs.remove_tree(batch.pending) ?? () }
+    let Outputs { dir, .. } = move batch
+    std.sys.Fs.close_quiet(move dir)
+}

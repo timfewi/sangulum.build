@@ -1,0 +1,388 @@
+/// The project manifest `sangulum-build.json`: its types, its strict reader and the check of the
+/// files that it declares. README.md describes the format.
+namespace sangulum_build.manifest
+
+/// What a target does with its files. Version 1 has one rule.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    /// Builds a runnable Blood program and runs the tests of its own files.
+    BloodProgram
+}
+
+/// One declared target. Every list is sorted bytewise and has no duplicate.
+@derive(Eq, Show)
+pub struct Target {
+    pub name: str,
+    pub rule: Rule,
+    pub entry: str,
+    /// The files that this target itself owns, without those of its dependencies.
+    pub inputs: Vec<str>,
+    pub tests: Vec<str>,
+    pub outputs: Vec<str>,
+    /// Names of targets. They are well-formed, but `parse` does not require that they exist.
+    pub deps: Vec<str>,
+}
+
+/// All targets, sorted bytewise by name.
+@derive(Eq, Show)
+pub struct Manifest {
+    pub targets: Vec<Target>,
+}
+
+const FILE: str = "sangulum-build.json"
+const MAX_BYTES: u64 = 1_048_576
+/// How much of an offending value a message repeats.
+const MAX_QUOTED: u64 = 200
+
+/// Reads and parses the manifest of `project`. It must be the file itself: a symbolic link in its
+/// place is refused without a look at its destination. `project` itself may be a link.
+pub fn load(project: str) -> Manifest needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let path = std.path.join(project, FILE)
+    let source = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail invalid(read_fault(path, kind)),
+    }
+    parse(source)?
+}
+
+/// Why the manifest at `path` could not be read. File systems report a refused link in different
+/// ways, so the entry itself decides whether it is one.
+priv fn read_fault(path: str, kind: std.sys.IoKind) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(entry) && entry.kind == .Symlink {
+        return "the manifest is a symbolic link, put the real file in its place"
+    }
+    if kind == .Invalid { return "must be a regular file of at most ${MAX_BYTES} bytes" }
+    "cannot read the file: ${std.text.show(kind)}"
+}
+
+/// Parses a manifest and checks everything that needs neither the file system nor the graph.
+/// Unknown dependencies, cycles and colliding outputs are left to the graph. An unsupported
+/// version is reported before anything else, because another version may have other keys.
+pub fn parse(source: [u8]) -> Manifest fails { sangulum_build.Problem } {
+    let doc = read_json(source)?
+    let root = doc.root()
+    if root.get("schema_version") is .Some(version) && version.as_u64() != .Some(1) {
+        fail invalid("key `schema_version`: expected 1, found ${quote_json(version)}")
+    }
+    check_keys(root, "", ["schema_version", "targets"])?
+    member(root, "", "schema_version")?
+    let targets = read_targets(member(root, "", "targets")?)?
+    check_outputs(targets)?
+    Manifest { targets }
+}
+
+/// Requires that every declared input is a readable regular file and that no part of its path below
+/// `project` is a symbolic link. A link would hide the file that is really read. `project` itself may
+/// be a link.
+pub fn check_inputs(project: str, m: Manifest) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    for target in m.targets {
+        for input in target.inputs {
+            if (input_fault(project, input)) is .Some(fault) {
+                fail invalid("${place(target.name)}key `inputs`: ${quote(input)} $fault")
+            }
+        }
+    }
+}
+
+/// What is wrong with the file `input` of `project`. Only a regular file is opened, because opening
+/// a device or a FIFO can block or have side effects.
+pub fn input_fault(project: str, input: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let kind = kind_at(project, input)?
+        if kind == .File { kind = opened_kind(std.path.join(project, input))? }
+        match kind {
+            .File => .None,
+            .Dir => .Some("is a directory, list its files instead"),
+            .Symlink => .Some("is or passes through a symbolic link, declare the real file"),
+            .Other => .Some("is not a regular file"),
+        }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Some("does not exist"),
+        std.sys.IoError { kind, .. } => .Some("cannot be opened: ${std.text.show(kind)}"),
+    }
+}
+
+/// The kind of the entry `path` below `root`. The walk down the path ends at the first link, before
+/// anything of the destination is looked at.
+pub fn kind_at(root: str, path: str) -> std.sys.FileKind needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = root.clone()
+    let kind = std.sys.FileKind.Dir
+    for part in path.split("/") {
+        place = std.path.join(place, part)
+        kind = std.sys.Fs.lstat(place)?.kind
+        if kind == .Symlink { break }
+    }
+    kind
+}
+
+/// Opens `path` for reading, without waiting or following a link, and returns what was opened.
+priv fn opened_kind(path: str) -> std.sys.FileKind needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.stat_fd(file)?.kind
+}
+
+priv fn invalid(message: str) -> sangulum_build.Problem {
+    sangulum_build.problem("invalid_manifest", "$FILE: $message")
+}
+
+/// How messages name the target that they are about.
+priv fn place(target: str) -> str { "target `$target`, " }
+
+/// Quotes text from the manifest. It shortens long text and escapes control characters, which
+/// would otherwise reach the terminal.
+pub fn quote(text: str) -> str {
+    let end = text.floor_char_boundary(MAX_QUOTED)
+    let short = if end < text.len() { "${text[..end]}..." } else { text.clone() }
+    if has_control(short) { "\"${escape(short)}\"" } else { "`$short`" }
+}
+
+/// Escapes each control character, such as `\u001b`, and keeps everything else. Quoted text has no
+/// control character left, so it stays as it is.
+pub fn escape_controls(text: str) -> str {
+    let escaped = ""
+    for c in text.chars() {
+        let char = ""
+        std.text.push_char(mut char, c)
+        escaped.push(if is_control(c) { escape(char) } else { char })
+    }
+    escaped
+}
+
+/// Writes `text` in ASCII as it stands between the quotes of a JSON string.
+priv fn escape(text: str) -> str {
+    let quoted = std.bytes.Bytes.new()
+    std.json.push_str_with(mut quoted, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    std.text.from_utf8_lossy(quoted.view_of()[1..quoted.len() - 1])
+}
+
+/// Quotes a value as it is written in the manifest.
+priv fn quote_json(value: std.json.DocNode) -> str { quote(std.text.from_utf8_lossy(value.raw_bytes())) }
+
+priv fn has_control(text: str) -> bool {
+    for c in text.chars() {
+        if is_control(c) { return true }
+    }
+    false
+}
+
+/// Whether `c` is in C0 or C1 or is DEL.
+priv fn is_control(c: std.text.Char) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }
+
+priv fn read_json(source: [u8]) -> std.json.Doc from { source } fails { sangulum_build.Problem } {
+    std.bytes.validate_utf8(source) catch {
+        std.Malformed { at } => fail invalid("${position(source, at)}: the text is not valid UTF-8"),
+    }
+    if source.starts_with(b"\xef\xbb\xbf") {
+        fail invalid("${position(source, 0)}: the file starts with a byte order mark, save it as plain UTF-8")
+    }
+    std.json.Doc.parse_bytes_with(source, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { at, expected, found, .. } => {
+            let wanted = if expected == "str" { "a string" } else { expected.clone() }
+            fail invalid("${position(source, at)}: expected $wanted, found ${describe(found)}")
+        },
+    }
+}
+
+/// The line and column of a byte. Both count from 1 and a column is one character.
+priv fn position(source: [u8], at: u64) -> str {
+    let line: u64 = 1
+    let column: u64 = 1
+    for byte in source[..at] {
+        if byte == '\n' {
+            line += 1
+            column = 1
+        } else if byte & 0xc0 != 0x80 {
+            column += 1
+        }
+    }
+    "line $line, column $column"
+}
+
+priv fn describe(token: std.json.Token) -> str {
+    match token {
+        .Open => "`{`",
+        .Close => "`}`",
+        .OpenList => "`[`",
+        .CloseList => "`]`",
+        .Comma => "`,`",
+        .Colon => "`:`",
+        .Str => "a string",
+        .Number => "a number",
+        .True => "`true`",
+        .False => "`false`",
+        .Null => "`null`",
+        .End => "the end of the file",
+        .Missing | .Other => "text that is not valid JSON",
+    }
+}
+
+/// Requires that `node` is an object without duplicate keys and without keys outside `known`.
+priv fn check_keys(node: std.json.DocNode, place: str, known: Vec<str>) fails { sangulum_build.Problem } {
+    if !node.is_object() { fail invalid("${place}expected an object, found ${quote_json(node)}") }
+    let seen: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if !known.contains(key) {
+            fail invalid("${place}unknown key ${quote(key)}, allowed are ${std.text.join(known, ", ")}")
+        }
+        if seen.contains(key) { fail invalid("${place}duplicate key `$key`") }
+        seen.push(key)
+    }
+}
+
+priv fn member(node: std.json.DocNode, place: str, key: str) -> std.json.DocNode from { node } fails { sangulum_build.Problem } {
+    let .Some(value) = node.get(key) else { fail invalid("${place}missing key `$key`") }
+    value
+}
+
+priv fn read_targets(node: std.json.DocNode) -> Vec<Target> fails { sangulum_build.Problem } {
+    if !node.is_object() { fail invalid("key `targets`: expected an object, found ${quote_json(node)}") }
+    let targets: Vec<Target> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        if !is_name(name) { fail invalid("key `targets`: $NAME_RULE, found ${quote(name)}") }
+        targets.push(read_target(name, field.value)?)
+    }
+    if targets.is_empty() { fail invalid("key `targets`: expected at least one target") }
+    targets.sort_by { a, b => a.name.cmp(b.name) }
+    for i in 1..targets.len() {
+        if targets[i].name == targets[i - 1].name { fail invalid("duplicate target `${targets[i].name}`") }
+    }
+    targets
+}
+
+/// Reads one declaration. It must list both package files: Blood runs without a lock, but reads one
+/// as soon as it exists, so an unlisted lock would be a hidden input.
+priv fn read_target(name: str, node: std.json.DocNode) -> Target fails { sangulum_build.Problem } {
+    let place = place(name)
+    check_keys(node, place, ["rule", "entry", "inputs", "tests", "outputs", "deps"])?
+    let rule = read_text(node, place, "rule")?
+    if rule != "blood-program" {
+        fail invalid("${place}key `rule`: unknown rule ${quote(rule)}, the only rule is `blood-program`")
+    }
+    let entry = read_text(node, place, "entry")?
+    if !is_entry(entry) {
+        fail invalid("${place}key `entry`: expected a dotted Blood path such as `app.main`, found ${quote(entry)}")
+    }
+    let inputs = read_paths(node, place, "inputs")?
+    for file in ["package.blood", "package.lock"] {
+        if !inputs.contains(file) { fail invalid("${place}key `inputs`: `$file` is missing, Blood reads it for every target") }
+    }
+    let tests = read_paths(node, place, "tests")?
+    for file in tests {
+        if !file.ends_with(".blood") { fail invalid("${place}key `tests`: ${quote(file)} is not a `.blood` file") }
+        if (std.path.file_name(file) ?? "") is "package.blood" | "workspace.blood" {
+            fail invalid("${place}key `tests`: ${quote(file)} describes a package and holds no tests")
+        }
+        if !inputs.contains(file) { fail invalid("${place}key `tests`: ${quote(file)} is missing in `inputs`") }
+    }
+    let outputs = read_paths(node, place, "outputs")?
+    if outputs.len() != 1 {
+        fail invalid("${place}key `outputs`: the rule `blood-program` has exactly one output, found ${outputs.len()}")
+    }
+    let deps = read_list(node, place, "deps")?
+    for dep in deps {
+        if !is_name(dep) { fail invalid("${place}key `deps`: $NAME_RULE, found ${quote(dep)}") }
+    }
+    Target { name: name.clone(), rule: .BloodProgram, entry, inputs, tests, outputs, deps }
+}
+
+priv fn read_text(node: std.json.DocNode, place: str, key: str) -> str fails { sangulum_build.Problem } {
+    let value = member(node, place, key)?
+    let .Some(text) = value.as_str() else {
+        fail invalid("${place}key `$key`: expected a string, found ${quote_json(value)}")
+    }
+    text
+}
+
+/// Reads a list of strings, sorts it and refuses duplicates.
+priv fn read_list(node: std.json.DocNode, place: str, key: str) -> Vec<str> fails { sangulum_build.Problem } {
+    let list = member(node, place, key)?
+    if !list.is_array() { fail invalid("${place}key `$key`: expected a list of strings, found ${quote_json(list)}") }
+    let texts: Vec<str> = []
+    let elems = list.elems()
+    while elems.next(list) is .Some(value) {
+        let .Some(text) = value.as_str() else {
+            fail invalid("${place}key `$key`: expected only strings, found ${quote_json(value)}")
+        }
+        texts.push(text)
+    }
+    texts.sort()
+    for i in 1..texts.len() {
+        if texts[i] == texts[i - 1] { fail invalid("${place}key `$key`: duplicate entry ${quote(texts[i])}") }
+    }
+    texts
+}
+
+priv fn read_paths(node: std.json.DocNode, place: str, key: str) -> Vec<str> fails { sangulum_build.Problem } {
+    let paths = read_list(node, place, key)?
+    if paths.is_empty() { fail invalid("${place}key `$key`: expected at least one path") }
+    for path in paths {
+        if path_fault(path) is .Some(fault) { fail invalid("${place}key `$key`: path ${quote(path)} $fault") }
+    }
+    paths
+}
+
+/// Why `path` is not a plain relative path. Each file has one spelling, so equal text means equal files.
+pub fn path_fault(path: str) -> Option<str> {
+    if path.is_empty() { return .Some("is empty") }
+    if has_control(path) { return .Some("contains a control character") }
+    if path.contains("\\") { return .Some("contains a backslash, separate directories with `/`") }
+    if path.starts_with("/") { return .Some("is absolute, write it relative to the project") }
+    if path.starts_with("-") { return .Some("starts with `-`") }
+    for part in path.split("/") {
+        if part.is_empty() { return .Some("has an empty part, remove the extra `/`") }
+        if part == ".." { return .Some("contains `..` and could leave the project") }
+        if part == "." { return .Some("contains `.`, write it without that part") }
+    }
+    .None
+}
+
+const NAME_RULE: str = "expected a target name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit"
+
+pub fn is_name(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 || !std.text.is_ascii_alnum(text.byte(0)) { return false }
+    for byte in std.bytes.of_str(text) {
+        if !std.text.is_ascii_alnum(byte) && !(byte is '.' | '_' | '-') { return false }
+    }
+    true
+}
+
+/// Whether `text` is a namespace and a function in it, such as `app.main`.
+priv fn is_entry(text: str) -> bool {
+    let parts = text.split(".")
+    for part in parts {
+        if part.is_empty() || std.text.is_ascii_digit(part.byte(0)) { return false }
+        for byte in std.bytes.of_str(part) {
+            if !std.text.is_ascii_alnum(byte) && byte != '_' { return false }
+        }
+    }
+    parts.len() > 1
+}
+
+/// Refuses an output that a build would write over the manifest or a declared input, below one of
+/// them or in place of a directory that holds one.
+priv fn check_outputs(targets: Vec<Target>) fails { sangulum_build.Problem } {
+    for target in targets {
+        for output in target.outputs {
+            if overlaps(output, FILE) {
+                fail invalid("${place(target.name)}key `outputs`: ${quote(output)} overlaps the manifest itself")
+            }
+            for owner in targets {
+                for input in owner.inputs {
+                    if overlaps(output, input) {
+                        let declared = "the input ${quote(input)} of target `${owner.name}`"
+                        fail invalid("${place(target.name)}key `outputs`: ${quote(output)} overlaps $declared")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether the paths are equal or one lies below the other.
+pub fn overlaps(a: str, b: str) -> bool {
+    a == b || std.path.is_under_in(.Posix, a, b) || std.path.is_under_in(.Posix, b, a)
+}

@@ -1,0 +1,81 @@
+/// Why an edit affects one target or leaves it alone.
+namespace sangulum_build.explain
+
+/// The answer for one target.
+@derive(Eq, Show)
+pub struct Explanation {
+    /// The names of the targets through which the edit arrives: first one that owns a changed input,
+    /// last the target itself, and each depends on the one before. Empty if it is not affected.
+    pub path: Vec<str>,
+    /// A stable code from the CLI contract.
+    pub reason: str,
+    /// The changed paths that touch an input of the first target in `path`.
+    pub changed: Vec<str>,
+}
+
+/// Explains what the changed `paths`, for which `selection` was made in `graph`, mean for the target
+/// `name`. Among several ways the shortest one counts, and among equally short ones the one whose
+/// first different name is the smallest. The changed paths have no say in that.
+pub fn explain(graph: sangulum_build.graph.Graph, paths: Vec<str>, selection: sangulum_build.affected.Selection, name: str) -> Explanation
+    fails { sangulum_build.Problem } {
+    let targets = graph.manifest.targets
+    let target = sangulum_build.graph.find_target(graph, name)?
+    let path = if selection.affected.get(target) { find_path(graph, selection.edited, target) } else { [] }
+    let reason = match path.len() {
+        0 => "independent_target",
+        1 => "input_changed",
+        _ => "dependency_changed",
+    }
+    Explanation {
+        path: path.map { at => targets[at].name.clone() },
+        reason,
+        changed: if path.is_empty() { [] } else { paths.filter { changed => sangulum_build.affected.touches(changed, targets[path[0]]) } },
+    }
+}
+
+/// Tells people about the target `name` in at most two lines.
+pub fn describe(name: str, explanation: Explanation) -> Vec<str> {
+    let path = explanation.path
+    let changed = std.text.join(explanation.changed.map { path => list_entry(path) }, ", ")
+    match path.len() {
+        0 => ["$name is not affected: no declared input of it or of its dependencies changed"],
+        1 => ["$name is affected by changes to its own inputs: $changed"],
+        _ => [
+            "$name is affected by changes to inputs of ${path[0]}: $changed",
+            "path from the edit: ${std.text.join(path, ", ")}",
+        ],
+    }
+}
+
+/// Writes `path` as an entry of a list with commas. One that contains a comma or a quote becomes a
+/// JSON string, so that it cannot read like two entries or like a quoted one.
+priv fn list_entry(path: str) -> str {
+    if path.contains(",") || path.contains("\"") { std.json.encode(path) } else { path.clone() }
+}
+
+/// The best path from one of the `edited` targets to `target`, which one of them must reach.
+///
+/// Targets are visited by their distance from an edit. Those of equal distance come in the order of
+/// their best paths: at first by name, and later because the users of a better one are queued first,
+/// again by name. So the first visitor of a target lies on the best path to it.
+priv fn find_path(graph: sangulum_build.graph.Graph, edited: std.BitSet, target: u64) -> Vec<u64> {
+    let users = sangulum_build.graph.users(graph)
+    let queue = edited.to_vec()
+    let seen = edited.clone()
+    let origins: Vec<u64> = Vec.filled(users.len(), 0)
+    let next: u64 = 0
+    while !seen.get(target) {
+        let at = queue[next]
+        next += 1
+        for user in users[at] {
+            if seen.get(user) { continue }
+            seen.set(user)
+            origins[user] = at
+            queue.push(user)
+        }
+    }
+    let path = [target]
+    while !edited.get(path[path.len() - 1]) { path.push(origins[path[path.len() - 1]]) }
+    path.reverse()
+    path
+}

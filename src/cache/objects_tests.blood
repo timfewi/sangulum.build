@@ -1,0 +1,213 @@
+namespace sangulum_build.workspace
+
+test "object store publishes by content and delivers independent executable copies" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 64 }
+        let data = b"\x00\xffprogram\n"
+        let digest = sha256(data)
+        let path = temp.join("objects/$digest")?
+        assert publish_object(store, data)? == .Some(digest.clone())
+        let original = std.sys.Fs.lstat(path)?
+        assert publish_object(store, data)? == .Some(digest.clone())
+        assert std.sys.Fs.lstat(path)?.file_id() == original.file_id()
+        let first = temp.join("first")?
+        let second = temp.join("second")?
+        assert deliver_object(store, digest, first)?
+        assert deliver_object(store, digest, second)?
+        let copied = std.sys.Fs.lstat(first)?
+        assert copied.mode & 0o777 == 0o700
+        assert copied.file_id() != original.file_id() && copied.file_id() != std.sys.Fs.lstat(second)?.file_id()
+        let file = std.sys.Fs.open(first, .Truncate)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, "changed")?
+        assert std.sys.Fs.read_text(first)? == "changed"
+        assert std.sys.Fs.read(second)? == data.to_vec()
+        assert std.sys.Fs.read(path)? == data.to_vec()
+        assert (try deliver_object(store, digest, first)).is_err()
+        assert std.sys.Fs.read_text(first)? == "changed"
+    }
+}
+
+/// Fail only after writing a real prefix. Check the content address during the write.
+layer InterruptedUpload(move final_path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes[..2])?
+        if std.sys.Fs.exists(final_path)? { fail std.sys.io(.Exists, final_path) }
+        fail std.sys.io(.WouldBlock, final_path)
+    }
+    ..
+}
+
+test "object store hides partial writes and recovers a dead writer's staging file" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 8 }
+        let digest = sha256("complete")
+        let path = temp.join("objects/$digest")?
+        let pending = temp.join("objects/.pending")?
+        provide { InterruptedUpload(path.clone()) } {
+            let .Err(error) = try publish_object(store, "complete") else { assert false; return }
+            assert error.kind == .WouldBlock
+        }
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(pending)?
+        write(temp.path(), "objects/.pending", "co")?
+        assert !deliver_object(store, digest, temp.join("out")?)?
+        assert !std.sys.Fs.exists(pending)?
+        assert publish_object(store, "complete")? == .Some(digest.clone())
+        assert std.sys.Fs.read_text(path)? == "complete"
+    }
+}
+
+test "object store discards damaged or truncated bytes and permits repair" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let digest = sha256("expected")
+        let path = temp.join("objects/$digest")?
+        let target = temp.join("out")?
+        let other = sha256("another")
+        assert publish_object(store, "another")? == .Some(other.clone())
+        for wrong in ["tampered", "ex", ""] {
+            assert publish_object(store, "expected")? == .Some(digest.clone())
+            write(temp.path(), "objects/$digest", wrong)?
+            assert !deliver_object(store, digest, target)?
+            assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(target)?
+        }
+        assert publish_object(store, "expected")? == .Some(digest.clone())
+        assert deliver_object(store, digest, target)?
+        assert std.sys.Fs.read_text(target)? == "expected"
+        assert std.sys.Fs.read_text(temp.join("objects/$other")?)? == "another"
+    }
+}
+
+test "object store cleans up a failed copy and releases the reader" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 6 }
+        let .Some(digest) = publish_object(store, "binary")? else { assert false; return }
+        let target = temp.join("out")?
+        provide { Full("binary") } {
+            assert (try deliver_object(store, digest, target)).is_err()
+        }
+        assert !std.sys.Fs.exists(target)?
+        assert deliver_object(store, digest, target)?
+        assert publish_object(store, "second")?.is_some()
+        assert !std.sys.Fs.exists(temp.join("objects/$digest")?)?
+        assert std.sys.Fs.read_text(target)? == "binary"
+    }
+}
+
+test "object store keeps unrelated files and never recursively removes a directory" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 3 }
+        let digest = sha256("abc")
+        assert publish_object(store, "xyz")?.is_some()
+        write(temp.path(), "objects/notes", "keep")?
+        assert publish_object(store, "def")?.is_some()
+        write(temp.path(), "objects/$digest/foreign", "outside")?
+        assert (try publish_object(store, "abc")).is_err()
+        assert std.sys.Fs.read_text(temp.join("objects/$digest/foreign")?)? == "outside"
+        assert std.sys.Fs.read_text(temp.join("objects/notes")?)? == "keep"
+    }
+}
+
+test "object store unlinks a sentinel link and a FIFO without reading through either" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let sentinel = temp.join("sentinel")?
+        write(temp.path(), "sentinel", "outside")?
+        let digest = sha256("outside")
+        let path = temp.join("objects/$digest")?
+        let target = temp.join("out")?
+        assert !deliver_object(store, "../sentinel", target)?
+        std.sys.Fs.symlink(sentinel, path)?
+        assert !deliver_object(store, digest, target)?
+        assert (try std.sys.Fs.lstat(path)).is_err()
+        call("ln", [sentinel.clone(), path.clone()])?
+        assert !deliver_object(store, digest, target)?
+        assert std.sys.Fs.lstat(sentinel)?.nlink == 1
+        call("mkfifo", [path.clone()])?
+        assert !deliver_object(store, digest, target)?
+        assert !std.sys.Fs.exists(path)?
+        std.sys.Fs.create_dir_mode(path, PRIVATE)?
+        assert !deliver_object(store, digest, target)?
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(target)?
+        assert std.sys.Fs.read_text(sentinel)? == "outside"
+    }
+}
+
+test "object store refuses linked directories and never writes through a destination link" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let objects = temp.join("objects")?
+        let foreign = temp.join("foreign")?
+        write(temp.path(), "foreign/.pending", "outside")?
+        std.sys.Fs.symlink(foreign, objects)?
+        assert (try publish_object(store, "binary")).is_err()
+        assert std.sys.Fs.list(foreign)?.len() == 1
+        std.sys.Fs.remove(objects)?
+        let .Some(digest) = publish_object(store, "binary")? else { assert false; return }
+        let target = temp.join("out")?
+        std.sys.Fs.symlink("$foreign/.pending", target)?
+        assert (try deliver_object(store, digest, target)).is_err()
+        assert std.sys.Fs.read_text("$foreign/.pending")? == "outside"
+        assert (try deliver_object(store, digest, "$objects/copy")).is_err()
+    }
+}
+
+test "object store evicts by last use in bytes and rejects oversized entries" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 7 }
+        let .Some(first) = publish_object(store, "abc")? else { assert false; return }
+        let .Some(second) = publish_object(store, "defg")? else { assert false; return }
+        let a = temp.join("objects/$first")?
+        let b = temp.join("objects/$second")?
+        std.sys.Fs.set_times(a, .Omit, .At(std.time.Timestamp { ns: 1000000000 }))?
+        std.sys.Fs.set_times(b, .Omit, .At(std.time.Timestamp { ns: 2000000000 }))?
+        assert deliver_object(store, first, temp.join("copy")?)?
+        assert publish_object(store, "12345678")?.is_none()
+        assert std.sys.Fs.exists(a)? && std.sys.Fs.exists(b)?
+        let .Some(third) = publish_object(store, "1234")? else { assert false; return }
+        assert std.sys.Fs.exists(a)? && !std.sys.Fs.exists(b)?
+        assert std.sys.Fs.read_text(temp.join("objects/$third")?)? == "1234"
+        assert std.sys.Fs.read_text(temp.join("copy")?)? == "abc"
+    }
+}
+
+test "object store skips active readers and reclaims their objects only after release" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 6 }
+        let .Some(first) = publish_object(store, "one")? else { assert false; return }
+        let .Some(second) = publish_object(store, "two")? else { assert false; return }
+        let a = temp.join("objects/$first")?
+        let b = temp.join("objects/$second")?
+        if read_object(store, first)? is .Some(reader) {
+            let ObjectRead { file, bytes } = move reader
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.set_times_fd(file, .Omit, .At(std.time.Timestamp { ns: 1000000000 }))?
+            let .Some(third) = publish_object(store, "new")? else { assert false; return }
+            assert std.sys.Fs.exists(a)? && !std.sys.Fs.exists(b)?
+            assert publish_object(store, "longer")?.is_none()
+            assert std.sys.Fs.exists(a)? && bytes.to_str()? == "one"
+            assert std.sys.Fs.read_text(temp.join("objects/$third")?)? == "new"
+        } else { assert false }
+        assert publish_object(store, "longer")?.is_some()
+        assert !std.sys.Fs.exists(a)?
+        assert std.sys.Fs.list(temp.join("objects")?)?.len() == 1
+    }
+}

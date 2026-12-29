@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "base": {
+    "targets": [
+      {
+        "name": "core",
+        "inputs": ["src/core.blood"],
+        "deps": []
+      },
+      {
+        "name": "formatter",
+        "inputs": ["src/formatter.blood"],
+        "deps": ["core"]
+      },
+      {
+        "name": "parser",
+        "inputs": ["src/parser.blood"],
+        "deps": ["core"]
+      },
+      {
+        "name": "compiler",
+        "inputs": ["src/compiler.blood"],
+        "deps": ["parser"]
+      }
+    ]
+  },
+  "obligation": {
+    "changed": ["src/formatter.blood"],
+    "allowed_targets": ["formatter"]
+  },
+  "edit": {
+    "op": "add_dependency",
+    "target": "parser",
+    "dependency": "formatter"
+  },
+  "expected": {
+    "base": {
+      "verdict": "proved",
+      "affected": ["formatter"],
+      "closed_set": ["formatter"]
+    },
+    "candidate": {
+      "verdict": "refuted",
+      "affected": ["compiler", "formatter", "parser"],
+      "path": ["formatter", "parser"]
+    }
+  }
+}

@@ -1,0 +1,543 @@
+namespace sangulum_build.engine
+
+/// The response to `capabilities`, recorded from the Engine at revision 8b62c2d.
+priv const DIRECTORY: str = r#"{"schema_version":1,"operation":"capabilities","ok":true,"backend":"directory","available":true,"reason":"directory backend","capabilities":{"filesystem_snapshot":true,"memory_snapshot":false,"process_resume":false,"hardware_isolation":false}}"#
+
+/// The response to `capabilities --backend kvm` without a VM bundle, from the same Engine.
+priv const KVM: str = r#"{"schema_version":1,"operation":"capabilities","ok":true,"backend":"kvm","available":false,"reason":"set SANGULUM_VM_DIR to a canonical local boot bundle","capabilities":{"filesystem_snapshot":true,"memory_snapshot":true,"process_resume":true,"hardware_isolation":true},"experimental":true,"format":"kvm-x86_64-linux-full-v1"}"#
+
+/// The response to `capabilities` with an unknown backend, from the same Engine.
+priv const REFUSED: str = r#"{"schema_version":1,"operation":"capabilities","ok":false,"error":{"code":"usage","message":"invalid or repeated option '--backend'"}}"#
+
+/// Decodes a recorded `capabilities` response as `capabilities` does.
+priv fn read(stdout: [u8], status: std.sys.Exit = .Code(0)) -> Engine fails { sangulum_build.Problem } {
+    read_capabilities("/engine", decode("capabilities", stdout, status)?)?
+}
+
+/// The code and message of a response that must be refused.
+priv fn refusal(stdout: [u8], status: std.sys.Exit = .Code(0)) -> str {
+    try { "accepted ${read(stdout, status)?}" } catch { error => "${error.code}: ${error.message}" }
+}
+
+priv fn assert_invalid(stdout: [u8], message: str, status: std.sys.Exit = .Code(0)) needs { std.test.Asserts } {
+    assert refusal(stdout, status) == "engine_invalid_response: invalid Engine response: $message"
+}
+
+/// `DIRECTORY` with one part replaced, which must be present.
+priv fn edited(part: str, other: str) -> str needs { std.test.Asserts } {
+    assert DIRECTORY.contains(part)
+    DIRECTORY.replace(part, other)
+}
+
+test "a response with additional keys is accepted" {
+    let expected = Engine { path: "/engine", backend: "directory", available: true }
+    assert read(DIRECTORY)? == expected
+    assert read("\n $DIRECTORY\n")? == expected
+    let extended = edited("\"ok\":true", "\"future\":[{\"ok\":false}],\"ok\":true,\"operations\":null")
+    assert read(extended)? == expected
+}
+
+test "stdout must hold exactly one complete JSON object" {
+    for stdout in ["", "\n", "not json", "$DIRECTORY$DIRECTORY", "$DIRECTORY\n$DIRECTORY\n", "$DIRECTORY trailing", "$DIRECTORY}", "log line\n$DIRECTORY", "{'ok':true}"] {
+        assert refusal(stdout).starts_with("engine_invalid_response: invalid Engine response: stdout is not one JSON object, see byte ")
+    }
+    for stdout in ["[$DIRECTORY]", "[]", "null", "true", "1", "\"text\""] {
+        assert_invalid(stdout, "stdout is not a JSON object (exit status 0)")
+    }
+}
+
+test "a response cut at any byte is invalid" {
+    for length in 0..DIRECTORY.len() {
+        assert refusal(DIRECTORY[0..length]).starts_with("engine_invalid_response: ")
+    }
+}
+
+test "stdout must be UTF-8" {
+    let stdout = std.bytes.of_str(edited("directory backend", "?"))
+    let at = DIRECTORY.find("directory backend")?
+    stdout[at] = 255
+    assert_invalid(stdout, "stdout is not UTF-8 at byte $at (exit status 0)")
+}
+
+test "missing and mistyped fields are invalid" {
+    assert_invalid("{}", "`schema_version` is missing")
+    let parts = [
+        ("schema_version", "\"schema_version\":1", "number"),
+        ("operation", "\"operation\":\"capabilities\"", "string"),
+        ("ok", "\"ok\":true", "boolean"),
+        ("backend", "\"backend\":\"directory\"", "string"),
+        ("available", "\"available\":true", "boolean"),
+        ("reason", "\"reason\":\"directory backend\"", "string"),
+    ]
+    for part in parts {
+        let (key, member, kind) = part
+        assert_invalid(edited(member, "\"other\":1"), "`$key` is missing")
+        assert_invalid(edited(member, "$member,$member"), "`$key` appears twice")
+        for value in ["null", "[]", "{}", if kind == "string" { "1" } else { "\"1\"" }] {
+            assert_invalid(edited(member, "\"$key\":$value"), "`$key` is not a $kind")
+        }
+    }
+}
+
+test "a response for another operation is invalid" {
+    let other = edited("\"operation\":\"capabilities\"", "\"operation\":\"list\"")
+    assert_invalid(other, "the response is for `list` instead of `capabilities`")
+}
+
+test "another schema version is unsupported whatever else the response holds" {
+    for version in ["2", "0", "-1", "1.5", "99999999999999999999"] {
+        let expected = "engine_unsupported: the Engine answers with schema version $version, expected 1"
+        assert refusal(edited("\"schema_version\":1", "\"schema_version\":$version")) == expected
+        assert refusal("{\"schema_version\":$version}") == expected
+        assert refusal("{\"schema_version\":$version,\"ok\":\"no\"}", .Code(3)) == expected
+    }
+}
+
+test "the backend must have a name" {
+    assert_invalid(edited("\"backend\":\"directory\"", "\"backend\":\"\""), "`backend` is empty")
+}
+
+test "capabilities must be an object whose known flags are booleans" {
+    let start = DIRECTORY.find(",\"capabilities\":{")?
+    let head = DIRECTORY[0..start]
+    assert_invalid("$head}", "`capabilities` is missing")
+    for value in ["null", "true", "[]", "\"all\""] {
+        assert_invalid("$head,\"capabilities\":$value}", "`capabilities` is not an object")
+    }
+    for flag in ["filesystem_snapshot", "memory_snapshot", "process_resume", "hardware_isolation"] {
+        assert_invalid("$head,\"capabilities\":{\"$flag\":1}}", "`$flag` is not a boolean")
+        assert_invalid("$head,\"capabilities\":{\"$flag\":null}}", "`$flag` is not a boolean")
+        assert read("$head,\"capabilities\":{\"$flag\":false}}")?.available
+    }
+    assert read("$head,\"capabilities\":{}}")?.available
+    assert read("$head,\"capabilities\":{\"gpu\":\"none\"}}")?.available
+}
+
+test "an unavailable backend is reported with its reason" {
+    let expected = "engine_unavailable: the Engine backend `kvm` is not available: set SANGULUM_VM_DIR to a canonical local boot bundle"
+    assert refusal(KVM) == expected
+}
+
+test "an unavailable backend does not excuse an invalid response" {
+    assert_invalid(KVM.replace("\"backend\":\"kvm\"", "\"backend\":\"\""), "`backend` is empty")
+    assert_invalid(KVM.replace("\"reason\":", "\"cause\":"), "`reason` is missing")
+    assert_invalid(KVM.replace("\"reason\":", "\"reason\":null,\"cause\":"), "`reason` is not a string")
+    assert_invalid(KVM.replace("\"capabilities\":{", "\"flags\":{"), "`capabilities` is missing")
+    assert_invalid(KVM.replace("\"capabilities\":{", "\"capabilities\":[],\"flags\":{"), "`capabilities` is not an object")
+    for flag in ["filesystem_snapshot", "memory_snapshot", "process_resume", "hardware_isolation"] {
+        assert_invalid(KVM.replace("\"$flag\":true", "\"$flag\":\"yes\""), "`$flag` is not a boolean")
+    }
+}
+
+test "an Engine error is reported with its own code and message" {
+    let expected = "engine_unavailable: the Engine refused `capabilities`: usage: invalid or repeated option '--backend'"
+    assert refusal(REFUSED, .Code(2)) == expected
+    assert refusal(REFUSED, .Signal(15)) == expected
+}
+
+test "a malformed Engine error is invalid" {
+    let head = "{\"schema_version\":1,\"operation\":\"capabilities\",\"ok\":false"
+    assert_invalid("$head}", "`error` is missing", .Code(1))
+    for error in ["null", "\"usage\"", "[]", "{}"] {
+        assert_invalid("$head,\"error\":$error}", "`code` is missing", .Code(1))
+    }
+    assert_invalid("$head,\"error\":{\"code\":1,\"message\":\"no\"}}", "`code` is not a string", .Code(1))
+    assert_invalid("$head,\"error\":{\"code\":\"busy\"}}", "`message` is missing", .Code(1))
+    assert_invalid("$head,\"error\":{\"code\":\"busy\",\"message\":null}}", "`message` is not a string", .Code(1))
+}
+
+test "a result that contradicts how the Engine ended is invalid" {
+    assert_invalid(DIRECTORY, "`ok` is true, but the Engine ended with exit status 3", .Code(3))
+    assert_invalid(DIRECTORY, "`ok` is true, but the Engine ended with signal 9", .Signal(9))
+    assert_invalid(DIRECTORY, "`ok` is true, but the Engine ended with an unknown status", .Unknown)
+    assert_invalid(REFUSED, "`ok` is false, but the Engine ended with exit status 0")
+}
+
+/// Writes the file `name` with the permission bits `mode` and returns its path.
+pub fn install(temp: std.r#test.TempDir, name: str, content: str, mode: u32 = 0o755) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = temp.join(name)?
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, content)?
+    std.sys.set_file_mode(file, mode)?
+    path
+}
+
+/// The code and message of a call to `path` that must fail within `timeout_ms`.
+priv fn failure(path: str, timeout_ms: u64 = 20000) -> str needs { std.sys.Process } {
+    try { "answered ${call(path, "capabilities", [], timeout_ms * 1000000)?}" } catch { error => "${error.code}: ${error.message}" }
+}
+
+/// The kernel refuses `text`, which has no interpreter line. A shell would run it and create
+/// `started`, as `control` does.
+test "an Engine that cannot start is unavailable and no shell runs it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = "echo started > \"${temp.join("started")?}\"\n"
+        let missing = temp.join("missing; echo x")?
+        assert failure(missing) == "engine_unavailable: cannot run `$missing`: No such file or directory"
+        assert failure(temp.path()) == "engine_unavailable: cannot run `${temp.path()}`: Permission denied"
+        let plain = install(temp, "plain", "#!/bin/sh\n$script", 0o644)?
+        assert failure(plain) == "engine_unavailable: cannot run `$plain`: Permission denied"
+        let text = install(temp, "text", script)?
+        assert failure(text) == "engine_unavailable: cannot run `$text`: not an executable program"
+        assert !std.sys.Fs.exists(temp.join("started")?)?
+        let control = install(temp, "control", "#!/bin/sh\n$script")?
+        assert failure(control).starts_with("engine_invalid_response: ")
+        assert std.sys.Fs.exists(temp.join("started")?)?
+    }
+}
+
+test "arguments reach the Engine byte for byte" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = install(temp, "fake engine", "#!/bin/sh\nprintf '%s\\0' \"$$@\" > \"$$0.argv\"\necho '{\"schema_version\":1,\"operation\":\"exec\",\"ok\":true}'\n")?
+        let args: Vec<str> = ["two words", "'single' \"double\"", "$$HOME `id` $$(id)", "*", "", "-x", "--", "--json", "a;b|c&d>e", "back\\slash", "line\nbreak\t", "é日🙂"]
+        let answer = call(path, "exec", args, 20000000000)?
+        assert string(answer, "operation")? == "exec"
+        let expected = "--json\u{0}exec\u{0}${std.text.join(args, "\u{0}")}\u{0}"
+        assert std.sys.Fs.read("$path.argv")? == std.bytes.of_str(expected)
+    }
+}
+
+@timeout(ms: 20000)
+test "an Engine that hangs is stopped" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let silent = install(temp, "silent", "#!/bin/sh\nsleep 60 &\nwait\n")?
+        assert failure(silent, 200) == "engine_unavailable: `$silent` did not answer `capabilities` in time"
+        let answered = install(temp, "answered", "#!/bin/sh\necho '$DIRECTORY'\nexec >&-\nsleep 60\n")?
+        assert failure(answered, 200) == "engine_unavailable: `$answered` did not answer `capabilities` in time"
+    }
+}
+
+test "an Engine that dies after a complete response is invalid" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = install(temp, "engine", "#!/bin/sh\necho '$DIRECTORY'\nkill -9 $$$$\n")?
+        assert failure(path) == "engine_invalid_response: invalid Engine response: `ok` is true, but the Engine ended with signal 9"
+    }
+}
+
+@timeout(ms: 20000)
+test "a response over the capture limit is invalid and stops the Engine" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = install(temp, "engine", "#!/bin/sh\necho '$DIRECTORY'\nwhile :; do echo '                                        '; done\n")?
+        assert failure(path) == "engine_invalid_response: invalid Engine response: the response is longer than 1048576 bytes"
+    }
+}
+
+test "the Engine path must be set and absolute" {
+    provide { std.sys.Env.Test } {
+        let unset = problem_of_path()
+        assert unset == "engine_unavailable: SANGULUM_ENGINE is not set, expected the absolute path of the Engine executable"
+        std.sys.Env.Test.set("SANGULUM_ENGINE", "")
+        assert problem_of_path() == unset
+        for path in ["sangulum", "./sangulum", "bin/sangulum"] {
+            std.sys.Env.Test.set("SANGULUM_ENGINE", path)
+            assert problem_of_path() == "usage: SANGULUM_ENGINE must be an absolute path, got `$path`"
+        }
+        std.sys.Env.Test.set_bytes("SANGULUM_ENGINE", [47, 255])?
+        assert problem_of_path() == "usage: SANGULUM_ENGINE is not valid UTF-8"
+        std.sys.Env.Test.set("SANGULUM_ENGINE", "/opt/sangulum engine")
+        assert executable()? == "/opt/sangulum engine"
+    }
+}
+
+priv fn problem_of_path() -> str needs { std.sys.Env } {
+    try { "accepted ${executable()?}" } catch { error => "${error.code}: ${error.message}" }
+}
+
+/// Installs an Engine that runs `script` as a shell program and connects to it.
+priv fn connect_to(temp: std.r#test.TempDir, script: str) -> Client
+    needs { std.sys.Env, std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem, std.sys.IoError, std.Malformed } {
+    let path = temp.join("engine")?
+    std.sys.Fs.remove_tree(path)?
+    let _ = install(temp, "engine", "#!/bin/sh\n$script\n")?
+    provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", path)?) } { connect()? }
+}
+
+/// A branch of the state `/state`, in which no file exists.
+priv fn branch() -> Tree {
+    Tree { workspace: "/state/v1/branch", home: "/state", label: Label { name: "branch", kind: "branch", parent: "1" }, id: "2", paths: Map.new() }
+}
+
+/// What every response to `operation` about this branch holds.
+priv fn describe(operation: str, state: str) -> str {
+    let object = r#""name":"branch","id":"2","kind":"branch","backend":"directory","parent_id":"1","workspace_path":"/state/v1/branch""#
+    "{\"schema_version\":1,\"operation\":\"$operation\",$object,\"state\":\"$state\""
+}
+
+/// What the adapter says to an Engine that prints `answer` and ends with `status`.
+priv fn finish(operation: str, answer: str, status: u8) -> str
+    needs { sangulum_build.workspace.Machine } fails { Interrupted, std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    try {
+        let client = connect_to(temp, "echo '$answer'\nexit $status")?
+        defer client.close()?
+        match operation {
+            "prepare" => client.prepare("/state", "/project", "base") { true }?.workspace.clone(),
+            "fork" => client.fork(branch(), "other") { true }?.workspace.clone(),
+            "exec" => {
+                let finished = client.exec(branch(), ["true"]) { true }?
+                "exit code ${finished.exit_code}, logs ${finished.stdout_path} and ${finished.stderr_path}"
+            },
+            "drop" => {
+                client.drop(branch()) { true }?
+                "dropped"
+            },
+            _ => {
+                client.clear("/state", .Close) { true }?
+                "cleared"
+            },
+        }
+    } catch {
+        sangulum_build.Problem { code, message } => "$code: $message",
+        _ => ?
+    }
+}
+
+priv const INVALID: str = "engine_invalid_response: invalid Engine response: "
+
+test "a command that failed is told apart from an Engine that failed" {
+    provide { sangulum_build.workspace.Machine } {
+        let answer = answer_with_run("exec", "ready", false, "failed", "3")
+        assert finish("exec", answer, 3)? == "exit code 3, logs /state/v1/out and /state/v1/err"
+        assert finish("exec", answer_with_run("exec", "ready", false, "failed", "255"), 255)?.starts_with("exit code 255,")
+        assert finish("exec", answer_with_run("exec", "ready", true, "success", "0"), 0)?.starts_with("exit code 0,")
+        let lost = "${describe("exec", "ready")},\"ok\":false,\"error\":{\"code\":\"runner_lost\",\"message\":\"no result\"}"
+        assert finish("exec", "$lost}", 1)? == "engine_unavailable: the Engine refused `exec`: runner_lost: no result"
+        assert finish("exec", "$lost,\"run\":{\"result\":\"failed\",\"exit_code\":1}}", 1)? == "engine_unavailable: the Engine refused `exec`: runner_lost: no result"
+        assert finish("exec", "${describe("exec", "ready")},\"ok\":false}", 3)? == "$INVALID`error` is missing"
+        assert finish("exec", "${describe("exec", "ready")},\"ok\":true}", 0)? == "$INVALID`run` is missing"
+    }
+}
+
+/// A response to `operation` with a run.
+priv fn answer_with_run(operation: str, state: str, ok: bool, result: str, exit_code: str) -> str {
+    let run = "{\"result\":\"$result\",\"exit_code\":$exit_code,\"stdout_path\":\"/state/v1/out\",\"stderr_path\":\"/state/v1/err\"}"
+    "${describe(operation, state)},\"ok\":$ok,\"run\":$run}"
+}
+
+test "status, result and exit code of a command must agree" {
+    provide { sangulum_build.workspace.Machine } {
+        let cases: Vec<(bool, str, str, u8)> = [
+            (true, "failed", "0", 0), (true, "success", "3", 0), (true, "failed", "3", 0), (true, "interrupted", "0", 0),
+            (false, "success", "3", 3), (false, "success", "0", 3), (false, "failed", "0", 3), (false, "failed", "4", 3),
+            (false, "interrupted", "3", 3), (false, "unknown", "3", 3), (false, "failed", "256", 1), (false, "failed", "-1", 255),
+        ]
+        for (ok, result, exit_code, status) in cases {
+            let ended = "the command is `$result` with exit code $exit_code, but the Engine ended with exit status $status"
+            assert finish("exec", answer_with_run("exec", "ready", ok, result, exit_code), status)? == "$INVALID$ended"
+        }
+        for exit_code in ["null", "\"3\"", "3.5"] {
+            assert finish("exec", answer_with_run("exec", "ready", false, "interrupted", exit_code), 1)?
+                == "$INVALID`exit_code` of the `interrupted` command is not an integer"
+        }
+    }
+}
+
+test "only exec may report a command that failed" {
+    provide { sangulum_build.workspace.Machine } {
+        for operation in ["prepare", "fork", "drop", "list"] {
+            let answer = answer_with_run(operation, "ready", false, "failed", "3")
+            assert finish(operation, answer, 3)? == "$INVALID`error` is missing"
+            let refused = answer.replace("\"run\":", "\"error\":{\"code\":\"invalid\",\"message\":\"no\"},\"run\":")
+            assert finish(operation, refused, 3)? == "engine_unavailable: the Engine refused `$operation`: invalid: no"
+        }
+    }
+}
+
+test "a branch is dropped although its old run failed" {
+    provide { sangulum_build.workspace.Machine } {
+        assert finish("drop", answer_with_run("drop", "dropped", true, "failed", "3"), 0)? == "dropped"
+        assert finish("drop", answer_with_run("drop", "ready", true, "failed", "3"), 0)? == "$INVALID`state` is `ready`, expected `dropped`"
+    }
+}
+
+test "a reply to drop must name the branch and may say more about it" {
+    provide { sangulum_build.workspace.Machine } {
+        let documented = r#"{"schema_version":1,"operation":"drop","ok":true,"name":"branch","id":"2","state":"dropped"}"#
+        assert finish("drop", documented, 0)? == "dropped"
+        for (field, name) in [("\"name\":\"branch\",", "name"), ("\"id\":\"2\",", "id"), (",\"state\":\"dropped\"", "state")] {
+            assert finish("drop", documented.replace(field, ""), 0)? == "$INVALID`$name` is missing"
+        }
+        let whole = "${describe("drop", "dropped")},\"ok\":true}"
+        assert finish("drop", whole, 0)? == "dropped"
+        for (field, name, value) in [
+            ("\"name\":\"branch\"", "name", "branch"), ("\"id\":\"2\"", "id", "2"), ("\"state\":\"dropped\"", "state", "dropped"),
+            ("\"kind\":\"branch\"", "kind", "branch"), ("\"backend\":\"directory\"", "backend", "directory"),
+            ("\"parent_id\":\"1\"", "parent_id", "1"), ("\"workspace_path\":\"/state/v1/branch\"", "workspace_path", "/state/v1/branch"),
+        ] {
+            assert finish("drop", whole.replace(field, "\"$name\":\"other\""), 0)? == "$INVALID`$name` is `other`, expected `$value`"
+        }
+    }
+}
+
+test "a reply to prepare must describe the requested base in the state" {
+    provide { sangulum_build.workspace.Machine } {
+        let base = "${describe("prepare", "ready")},\"ok\":true}".replace("\"name\":\"branch\",\"id\":\"2\",\"kind\":\"branch\"", "\"name\":\"base\",\"id\":\"2\",\"kind\":\"base\"")
+            .replace("\"parent_id\":\"1\"", "\"parent_id\":\"\"")
+        assert finish("prepare", base, 0)? == "$INVALID`workspace_path` is `/state/v1/branch`, which is not a directory"
+        for (field, name, value) in [
+            ("\"name\":\"base\"", "name", "base"), ("\"kind\":\"base\"", "kind", "base"), ("\"state\":\"ready\"", "state", "ready"),
+            ("\"backend\":\"directory\"", "backend", "directory"), ("\"parent_id\":\"\"", "parent_id", ""),
+        ] {
+            assert finish("prepare", base.replace(field, "\"$name\":\"other\""), 0)? == "$INVALID`$name` is `other`, expected `$value`"
+        }
+        assert finish("prepare", base.replace("\"id\":\"2\"", "\"id\":\"\""), 0)? == "$INVALID`id` is ``, which names no new object"
+        for path in ["/tmp", "/state", "/stateful/v1", "/state/../tmp", "state/v1/base", ""] {
+            assert finish("prepare", base.replace("/state/v1/branch", path), 0)?
+                == "$INVALID`workspace_path` is `$path`, which is not a real path in the state directory"
+        }
+    }
+}
+
+test "a response that is too long stops the Engine" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let client = connect_to(temp, "head -c ${MAX_STATE_RESPONSE_BYTES + 1} /dev/zero; exec sleep 60")?
+        defer client.close()?
+        assert stop_reason(client, false) == "${INVALID}the response is longer than $MAX_STATE_RESPONSE_BYTES bytes"
+    }
+}
+
+test "a state is only cleared if the Engine lists nothing afterwards" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let client = connect_to(temp, r#"echo "{\"schema_version\":1,\"operation\":\"$2\",\"ok\":true,\"objects\":[{\"name\":\"base\",\"kind\":\"base\"}]}""#)?
+        defer client.close()?
+        provide { sangulum_build.workspace.Hurried } { assert stop_reason(client, true) == "engine_unavailable: the state `/state` is still in use" }
+    }
+}
+
+/// Removes the branch or, without regard to signals, the whole state. Returns what stopped it.
+priv fn stop_reason(client: Client, whole: bool) -> str
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    try {
+        if whole { client.clear("/state", .Close) { true }? } else { client.drop(branch()) { true }? }
+        "nothing"
+    } catch {
+        Interrupted { signal } => "signal ${signal.number()}",
+        sangulum_build.Problem { code, message } => "$code: $message",
+    }
+}
+
+/// Answers `drop` with `busy` until the file `free` exists beside the program.
+priv const BUSY: str = r#"echo >> "$0.calls"
+if [ -e "$0.free" ]; then echo 'DROPPED'; exit; fi
+if [ "$(wc -l < "$0.calls")" -ge 3 ]; then touch "$0.free"; fi
+echo '{"schema_version":1,"operation":"drop","ok":false,"error":{"code":"busy","message":"in use"}}'
+exit 1"#
+
+test "a busy state is tried again for a limited time" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let client = connect_to(temp, BUSY.replace("DROPPED", "${describe("drop", "dropped")},\"ok\":true}"))?
+        defer client.close()?
+        assert stop_reason(client, false) == "nothing"
+        assert std.sys.Fs.read_text(temp.join("engine.calls")?)? == "\n\n\n\n"
+        let stuck = connect_to(temp, BUSY.replace("-ge 3", "-ge 3000"))?
+        defer stuck.close()?
+        std.sys.Fs.remove(temp.join("engine.free")?)?
+        provide { sangulum_build.workspace.Hurried } {
+            assert stop_reason(stuck, false) == "engine_unavailable: the Engine refused `drop`: busy: in use"
+        }
+    }
+}
+
+/// Keeps a base and a branch. The file named after an operation says what stops it: it is `killed` before or
+/// `cut` off after its work, or it answers with that error. That happens once, or for good beside `always`.
+priv const STATEFUL: str = r#"echo "$2" >> "$0.calls"
+refuse() { echo "{\"schema_version\":1,\"operation\":\"$1\",\"ok\":false,\"error\":{\"code\":\"$2\",\"message\":\"no\"}}"; exit 1; }
+mode=
+if [ -e "$0.$2" ]; then mode=$(cat "$0.$2"); [ -e "$0.always" ] || rm "$0.$2"; fi
+case "$mode" in ''|cut) ;; killed) kill -TERM $$;; *) refuse "$2" "$mode";; esac
+case "$2 $4" in
+    'drop ') [ -e "$0.branch" ] || refuse drop not_found; rm "$0.branch";;
+    'gc --expire') [ -e "$0.branch" ] && refuse gc referenced; rm "$0.base";;
+esac
+if [ "$mode" = cut ]; then kill -KILL $$; fi
+objects=
+if [ -e "$0.branch" ]; then objects='{"name":"b","kind":"branch"}'; fi
+if [ -e "$0.base" ]; then objects="$objects${objects:+,}{\"name\":\"a\",\"kind\":\"base\"}"; fi
+echo "{\"schema_version\":1,\"operation\":\"$2\",\"ok\":true,\"objects\":[$objects]}""#
+
+test "a removal goes on after everything that can pass and the work does not" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let client = connect_to(temp, STATEFUL)?
+        defer client.close()?
+        let engine = temp.join("engine")?
+        for (operation, mode) in [
+            ("list", "killed"), ("drop", "killed"), ("gc", "killed"), ("list", "cut"), ("drop", "cut"), ("gc", "cut"),
+            ("list", "io"), ("drop", "busy"), ("drop", "tool"), ("gc", "referenced"),
+        ] {
+            for file in ["branch", "base"] { std.sys.Fs.write("$engine.$file", std.bytes.of_str(""))? }
+            std.sys.Fs.write("$engine.$operation", std.bytes.of_str(mode))?
+            assert stop_reason(client, true) == "nothing"
+            for file in ["branch", "base", operation.clone()] { assert !std.sys.Fs.exists("$engine.$file")? }
+        }
+        std.sys.Fs.write("$engine.list", std.bytes.of_str("denied"))?
+        assert stop_reason(client, true) == "engine_unavailable: the Engine refused `list`: denied: no"
+        for (mode, reason) in [
+            ("killed", "engine_invalid_response: invalid Engine response: stdout is not one JSON object, see byte 0 (signal 15)"),
+            ("io", "engine_unavailable: the Engine refused `drop`: io: no"), ("tool", "engine_unavailable: the Engine refused `drop`: tool: no"),
+        ] {
+            std.sys.Fs.write("$engine.drop", std.bytes.of_str(mode))?
+            std.sys.Fs.remove("$engine.calls")?
+            assert stop_reason(client, false) == reason
+            assert std.sys.Fs.read_text("$engine.calls")? == "drop\n"
+        }
+        // Even an empty state is only free if nobody holds it.
+        std.sys.Fs.write("$engine.always", std.bytes.of_str(""))?
+        provide { sangulum_build.workspace.Hurried } {
+            for (mode, reason) in [
+                ("busy", "the state `/state` is still in use"), ("io", "the Engine refused `gc`: io: no"), ("killed", "`$engine` was ended by signal 15 during `gc`"),
+            ] {
+                std.sys.Fs.write("$engine.gc", std.bytes.of_str(mode))?
+                assert stop_reason(client, true) == "engine_unavailable: $reason"
+            }
+        }
+    }
+}
+
+test "the Engine works on the private state whatever the caller has set" {
+    provide { sangulum_build.workspace.Machine, std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_HOME", "/of/the/caller")?.set("KEPT", "yes")?) } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let answer = "${describe("drop", "dropped")},\"ok\":true}"
+        let client = connect_to(temp, "echo \"$$SANGULUM_HOME $$KEPT $$*\" > \"$$0.seen\"; echo '$answer'")?
+        defer client.close()?
+        client.drop(branch()) { true }?
+        assert std.sys.Fs.read_text(temp.join("engine.seen")?)? == "/state yes --json drop branch\n"
+    }
+}
+
+test "a signal stops an Engine that hangs, but not the removal of a state" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let marker = temp.join("engine.pid")?
+        provide { sangulum_build.workspace.Raised(marker.clone(), .Term) } {
+            let hung = "engine_unavailable: `${temp.join("engine")?}` did not answer `list` in time"
+            let client = connect_to(temp, r#"echo $$ > "$0.new"; mv "$0.new" "$0.pid"; exec >&-; exec sleep 60"#)?
+            assert stop_reason(client, false) == "signal 15"
+            sangulum_build.workspace.await() { sangulum_build.workspace.has_ended(marker) }
+            provide { sangulum_build.workspace.Hurried } { assert stop_reason(client, true) == hung }
+            assert (try client.close()) == .Err(Interrupted { signal: .Term })
+        }
+    }
+}

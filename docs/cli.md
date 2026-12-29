@@ -1,0 +1,628 @@
+# Sangulum Build CLI
+
+Run the examples from the repository root after [building the CLI](../README.md#quick-start).
+
+```text
+sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]
+```
+
+| Command                                         | Result                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------ |
+| [`plan TARGET`](#plan)                          | Ordered build and test actions                                     |
+| [`affected --changed PATH ...`](#affected)      | Targets affected by the given paths                                |
+| [`explain TARGET --changed PATH ...`](#explain) | How those paths relate to a target                                 |
+| [`engine`](#engine)                             | Availability of the Engine backend                                 |
+| [`verify TARGET`](#verify)                      | Results of running the plan and hashes of successful build outputs |
+
+Options can come before or after the operation. `--project` defaults to the current
+directory. Repeat `--changed` for each path. Arguments must be valid UTF-8.
+If set, `SANGULUM_BUILD_HOME` must be an absolute path.
+
+Use `--json` to print one JSON object on stdout. Diagnostics go to stderr.
+Exit status is 0 for success, 2 for usage errors and 1 for other failures.
+An interrupted run returns 128 plus the signal number.
+
+## Engine
+
+`engine` asks the Engine for its capabilities and reports whether its default
+backend is available. `SANGULUM_ENGINE` must be the absolute path of the Engine
+executable. The operation creates no files and needs no state directory.
+
+```console
+$ export SANGULUM_ENGINE=/opt/sangulum/bin/sangulum
+$ build/sangulum-build engine
+/opt/sangulum/bin/sangulum: backend directory is available
+$ build/sangulum-build engine --json
+{"schema_version":1,"operation":"engine","ok":true,"engine":{"path":"/opt/sangulum/bin/sangulum","backend":"directory","available":true}}
+```
+
+Build starts the Engine directly, without a shell, and reads its JSON v1
+response strictly. The Engine's diagnostics go to stderr.
+
+| Error code                | Cause                                                                                                                                                     |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usage`                   | `SANGULUM_ENGINE` is not an absolute path.                                                                                                                |
+| `engine_unavailable`      | `SANGULUM_ENGINE` is unset or empty, the Engine cannot start or does not answer within 10 seconds, or it reports an error or an unavailable backend.      |
+| `engine_invalid_response` | The answer is not exactly one JSON object, is longer than 1 MiB, names another operation, has a missing or mistyped field or contradicts the exit status. |
+| `engine_unsupported`      | The answer has another schema version than 1.                                                                                                             |
+
+Additional fields are ignored. The adapter was checked against Engine revision
+`8b62c2d04e2c8c23394c741b7170b4711cfcb4c6` and its `docs/cli-v1.md`.
+
+## Manifest
+
+A project describes its targets in `sangulum-build.json` in its root directory. A
+target is a result that you can ask for by name, as in [`plan parser`](#plan).
+
+The [diamond fixture](../fixtures/diamond) is a small Blood project with four
+targets. This is its manifest without `formatter` and `compiler`, which look like
+`parser`:
+
+```json
+{
+  "schema_version": 1,
+  "targets": {
+    "core": {
+      "rule": "blood-program",
+      "entry": "diamond.core.main",
+      "inputs": ["package.blood", "package.lock", "src/core.blood"],
+      "tests": ["src/core.blood"],
+      "outputs": ["build/core"],
+      "deps": []
+    },
+    "parser": {
+      "rule": "blood-program",
+      "entry": "diamond.parser.main",
+      "inputs": ["package.blood", "package.lock", "src/parser.blood"],
+      "tests": ["src/parser.blood"],
+      "outputs": ["build/parser"],
+      "deps": ["core"]
+    }
+  }
+}
+```
+
+The file holds one JSON object with `schema_version`, which is always `1`, and
+`targets`, which maps the name of each target to its declaration. A declaration
+has exactly these keys. All of them are required:
+
+| Key       | Value                                                                                                                 |
+| --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `rule`    | How the target is built and tested. The only rule is `blood-program`.                                                 |
+| `entry`   | The function that starts the program: a namespace, a dot and a name.                                                  |
+| `inputs`  | The files that the target itself owns. Always includes `package.blood` and `package.lock`.                            |
+| `tests`   | The inputs whose tests belong to the target. At least one `.blood` file, but no `package.blood` or `workspace.blood`. |
+| `outputs` | The files that the build writes. For `blood-program` exactly one, the program.                                        |
+| `deps`    | The names of the targets whose files this one needs too. Their own `deps` follow by themselves. May be empty.         |
+
+The order of keys, targets and list entries has no meaning. No list may name the
+same entry twice.
+
+### Rule
+
+A rule turns a target into fixed commands. The manifest cannot contain commands of
+its own. `blood-program` has these two, here for `parser`:
+
+```sh
+blood --frozen build diamond.parser.main --dev -o build/parser
+blood --frozen test src/parser.blood
+```
+
+`plan` lists these commands. [`verify`](#verify) runs each in a separate
+workspace with its declared inputs and adds `--json` to the test command
+to check the test report.
+
+### Inputs and dependencies
+
+`inputs` lists only what the target owns. Files of another target are reached by
+naming that target in `deps`. The commands of a target may read its own inputs and
+those of every target that it depends on, directly or through others, and nothing
+else. `compiler` depends on `parser` and `parser` on `core`, so `compiler` reads
+these files:
+
+```text
+package.blood  package.lock  src/compiler.blood  src/core.blood  src/parser.blood
+```
+
+`src/formatter.blood` is not among them. In a directory with only these files, an
+edit of it cannot affect `compiler`. In a full checkout it can: Blood loads every
+file of a package, so a syntax error in `src/formatter.blood` also breaks the build
+and the test of `compiler`.
+
+Declare every file that a command reads. Nothing is guessed from file names,
+sources or commands, and there are no patterns such as `src/*.blood`.
+
+Every target lists `package.blood` and `package.lock` of the project directory,
+because every Blood command reads them. Blood needs the first one. It also runs
+without the second one, but reads it as soon as it exists and fails if it is
+malformed. A lock that is not listed would change results unnoticed. A project
+without packages has the lock `Lock { deps: [] }`.
+
+### Names and paths
+
+A target name has 1 to 64 ASCII letters, digits, `.`, `_` or `-` and starts with a
+letter or digit.
+
+Paths are relative to the project directory and separate directories with `/`.
+Absolute paths, `.` and `..`, empty parts as in `src//core.blood` or `src/`,
+backslashes, control characters and a leading `-` are errors.
+
+An output must not be the manifest or an input of any target. It also must not lie
+below one of them, nor be a directory that holds one. Whole names count: `build/a`
+and `build/ab` do not conflict.
+
+### Files and links
+
+`sangulum-build.json` and every input must be regular files that can be opened for
+reading. A missing or unreadable file, a directory and a special file such as a
+device or a FIFO are mistakes. Build opens each input only to see that it can be
+read and does not wait for it.
+
+The manifest must not be a symbolic link, wherever the link leads. Neither may an
+input or a directory on its path below the project directory, because a link would
+hide which file is really read. Build reports the link and does not look at its
+destination. The project directory itself may be a link or be reached through links.
+
+### Errors
+
+The manifest is checked as a whole. One mistake in any target fails the request
+with the code `invalid_manifest`, even if it asks for another target. The message
+describes the first mistake found. A manifest of more than 1 MiB is a mistake too.
+For a syntax error it has the line and the column, both counted from 1 in
+characters. For other mistakes it names the target, the key and the value. These
+are the messages for a missing comma, a misspelled key, an absolute path, an
+absent file and an output over a source:
+
+```text
+sangulum-build.json: line 8, column 7: expected `,` or `}`, found a string
+sangulum-build.json: target `parser`, unknown key `input`, allowed are rule, entry, inputs, tests, outputs, deps
+sangulum-build.json: target `parser`, key `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
+sangulum-build.json: target `parser`, key `inputs`: `src/parsr.blood` does not exist
+sangulum-build.json: target `parser`, key `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
+```
+
+A dependency on a target that does not exist, dependencies in a circle and
+colliding outputs have [codes of their own](#errors-of-a-plan).
+
+## Plan
+
+`plan TARGET` prints the actions that build and test a target and everything that
+it depends on. It only reads the manifest and looks at the declared files. It runs
+nothing, writes nothing and needs neither the Engine nor a state directory. Without
+`--json` it prints one action ID per line:
+
+```console
+$ build/sangulum-build plan compiler --project fixtures/diamond
+compiler:test
+core:build
+core:test
+parser:build
+parser:test
+compiler:build
+```
+
+With `--json` it prints the complete actions in the same order. This is the
+response to `plan parser`, wrapped here and without its two actions of `core`:
+
+```console
+$ build/sangulum-build plan parser --project fixtures/diamond --json
+```
+
+```json
+{
+  "schema_version": 1,
+  "operation": "plan",
+  "ok": true,
+  "target": "parser",
+  "actions": [
+    {
+      "id": "parser:build",
+      "target": "parser",
+      "kind": "build",
+      "needs": ["core:build", "core:test"],
+      "inputs": [
+        "package.blood",
+        "package.lock",
+        "src/core.blood",
+        "src/parser.blood"
+      ],
+      "outputs": ["build/parser"],
+      "command": [
+        "blood",
+        "--frozen",
+        "build",
+        "diamond.parser.main",
+        "--dev",
+        "-o",
+        "build/parser"
+      ]
+    },
+    {
+      "id": "parser:test",
+      "target": "parser",
+      "kind": "test",
+      "needs": [],
+      "inputs": [
+        "package.blood",
+        "package.lock",
+        "src/core.blood",
+        "src/parser.blood"
+      ],
+      "outputs": [],
+      "command": ["blood", "--frozen", "test", "src/parser.blood"]
+    }
+  ]
+}
+```
+
+| Field     | Meaning                                                                                                                           |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | `TARGET:build` or `TARGET:test`. Every target has exactly these two actions.                                                      |
+| `target`  | The target that the action belongs to.                                                                                            |
+| `kind`    | `build` or `test`.                                                                                                                |
+| `needs`   | The IDs of the actions that must succeed first.                                                                                   |
+| `inputs`  | Every file that the command may read: the inputs of the target and of all targets that it depends on, directly or through others. |
+| `outputs` | The files that the command writes. Empty for a test.                                                                              |
+| `command` | The program and its arguments, one entry each. Run it without a shell.                                                            |
+
+A build needs the build and the test of each direct dependency, so that a failed test
+can stop every build that relies on the tested code. A test needs nothing. It compiles
+the sources in its `inputs` itself, uses no built program and has to run even if
+another action failed.
+
+An action comes after everything that it needs. Whenever several could come next,
+the one with the smallest ID does. `needs`, `inputs` and `outputs` are sorted too.
+All sorting compares bytes, so `a-b:build` comes before `a:build`. Paths are relative
+to the project. The same manifest therefore gives the same output, byte for byte, in
+every directory and in whichever order it declares its targets.
+
+To run an action by hand, copy its `inputs` to an empty directory and run its `command`
+there. Blood creates the directory of an output. One directory with the `inputs` of
+`TARGET:build` can serve a whole plan, but there `blood test` also picks tests of other
+files that use the tested one, for example one of `parser` in `core:test`.
+
+### Errors of a plan
+
+The whole manifest and all its input files are checked first, in the order of this
+table. A fault in any target fails the plan of every other target as well.
+
+| Error code           | Cause                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------- |
+| `invalid_manifest`   | The [manifest](#errors) is unreadable or malformed.                                                       |
+| `missing_dependency` | A target depends on one that does not exist.                                                              |
+| `cycle`              | Targets depend on each other in a circle, or one depends on itself.                                       |
+| `output_collision`   | Two outputs are equal, or one lies below the other.                                                       |
+| `invalid_manifest`   | A declared input is missing, cannot be read, is not a regular file or is reached through a symbolic link. |
+| `unknown_target`     | The manifest does not have the requested target.                                                          |
+
+The message names the targets. An arrow leads from a target to its dependency. The
+projects in [`fixtures/invalid`](../fixtures/invalid) have one fault each:
+
+```console
+$ build/sangulum-build plan first --project fixtures/invalid/cycle
+error: cycle: dependencies form a cycle: first -> second -> first
+$ build/sangulum-build plan first --project fixtures/invalid/missing_dependency
+error: missing_dependency: target `first` depends on `absent`, but the manifest has no such target
+$ build/sangulum-build plan first --project fixtures/invalid/output_collision
+error: output_collision: output `build/program` of target `first` collides with output `build/program` of target `second`
+```
+
+## Affected
+
+`affected` tells which targets an edit can change. Name each changed path with its own
+`--changed`. A target is affected if one of its own `inputs` changed or if it depends on
+an affected target. The operation only reads the manifest. It runs nothing, writes
+nothing and needs neither the Engine nor a state directory. Without `--json` it prints
+one affected target per line and then the paths that no target declares:
+
+```console
+$ build/sangulum-build affected --changed src/parser.blood --changed README.md --project fixtures/diamond
+compiler
+parser
+undeclared: README.md
+$ build/sangulum-build affected --changed src/core.blood --project fixtures/diamond
+compiler
+core
+formatter
+parser
+```
+
+With `--json` it prints one object. If no changed path touches a declared input, as in
+the second call, `targets` is empty and `reason` says so:
+
+```console
+$ build/sangulum-build affected --changed src/parser.blood --changed README.md --project fixtures/diamond --json
+{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":["README.md"],"reason":"input_changed"}
+$ build/sangulum-build affected --changed README.md --project fixtures/diamond --json
+{"schema_version":1,"operation":"affected","ok":true,"targets":[],"undeclared":["README.md"],"reason":"no_declared_input"}
+```
+
+| Field        | Meaning                                                                       |
+| ------------ | ----------------------------------------------------------------------------- |
+| `targets`    | The names of all affected targets.                                            |
+| `undeclared` | The changed paths that touch no input of any target, relative to the project. |
+| `reason`     | `input_changed` if any target is affected, otherwise `no_declared_input`.     |
+
+Both lists are sorted bytewise and have no duplicates. The order, repetition and
+spelling of the changed paths do not change the output.
+
+### Undeclared paths
+
+**`undeclared` means unknown, not harmless.** Build knows only what the manifest
+declares. The path can be documentation, but also a source that somebody forgot to
+declare. Two files are always undeclared unless a target lists them, although an edit
+of them can change every target:
+
+- `sangulum-build.json`. The answer comes from the manifest as it is now. It does not
+  say what the edit of the manifest itself changed.
+- `workspace.blood`, which Blood reads if it stands beside `package.blood`.
+
+### Changed paths
+
+A changed path is relative to the project, not to the current directory. It is only a
+name. Build compares it with the declared inputs and never looks for the file, so
+these edits work like any other:
+
+- **Deleted file:** name its old path. The targets that declare it are affected, even
+  though `plan` refuses the manifest until the input is back or no longer declared.
+- **Renamed file:** name the old and the new path. The new one is undeclared until a
+  target lists it.
+- **Directory:** stands for everything below it. `src` touches all inputs in `src/`.
+  A path below an input touches that input too, because a directory took its place.
+
+```console
+$ build/sangulum-build affected --changed src/parser.blood --changed src/scanner.blood --project fixtures/diamond
+compiler
+parser
+undeclared: src/scanner.blood
+```
+
+`./src//core.blood`, `src/core.blood/` and `lib/../src/core.blood` all mean
+`src/core.blood`. Build folds `..` in the text and does not follow links. An absolute
+path must lie in the project directory and is reported relative to it. If the project is
+reached through a link, relative paths are the safe choice: an absolute one has to start
+with the real path of the project or with the absolute path given to `--project`. Write
+`./-name` for a name that starts with `-`.
+
+In a Git checkout, run this with Bash or Zsh in the project directory. It passes on every
+file that differs from the last commit and every new file that Git does not ignore:
+
+```bash
+changed=()
+while IFS= read -r -d '' file; do
+  changed+=(--changed "./$file")
+done < <(
+  git diff HEAD --name-only --no-renames --relative -z
+  git ls-files --others --exclude-standard -z
+)
+sangulum-build affected "${changed[@]}"
+```
+
+`-z` keeps names as they are. Without it Git writes `src/pärser.blood` as
+`"src/p\303\244rser.blood"`, which no target declares. Without `--no-renames` it leaves
+out the old path of a renamed file. If nothing changed, there is no `--changed` and the
+call is a `usage` error.
+
+### Errors of affected
+
+| Error code                                        | Cause                                                                                                                |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `usage`                                           | There is no `--changed` or one without a path. A path is empty, is the project directory itself or is outside of it. |
+| `invalid_manifest`                                | The [manifest](#errors) is unreadable or malformed.                                                                  |
+| `missing_dependency`, `cycle`, `output_collision` | The graph has a fault, as for a [plan](#errors-of-a-plan).                                                           |
+
+The whole manifest is checked, but not whether its inputs exist. One wrong path fails
+the request, even if the others are right:
+
+```console
+$ build/sangulum-build affected --changed src/core.blood --changed ../notes.md --project fixtures/diamond
+error: usage: changed path `../notes.md` is outside the project directory
+```
+
+`engine`, `plan` and `verify` refuse `--changed` with the code `usage`.
+
+## Explain
+
+`explain TARGET` tells why an edit affects one target or leaves it alone. For a parser
+edit it identifies the changed input, the dependency path to `compiler`, and why the
+independent `formatter` stayed untouched. It takes the same
+[changed paths](#changed-paths) as `affected` and, like it, only reads the manifest.
+Without `--json` it answers in one or two lines and then lists the
+[undeclared paths](#undeclared-paths):
+
+```console
+$ build/sangulum-build explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond
+compiler is affected by changes to inputs of parser: src/parser.blood
+path from the edit: parser, compiler
+undeclared: README.md
+$ build/sangulum-build explain parser --changed src/parser.blood --project fixtures/diamond
+parser is affected by changes to its own inputs: src/parser.blood
+$ build/sangulum-build explain formatter --changed src/parser.blood --project fixtures/diamond
+formatter is not affected: no declared input of it or of its dependencies changed
+```
+
+With `--json` it prints one object:
+
+```console
+$ build/sangulum-build explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond --json
+{"schema_version":1,"operation":"explain","ok":true,"target":"compiler","affected":true,"path":["parser","compiler"],"reason":"dependency_changed","changed":["src/parser.blood"],"undeclared":["README.md"]}
+$ build/sangulum-build explain formatter --changed src/parser.blood --project fixtures/diamond --json
+{"schema_version":1,"operation":"explain","ok":true,"target":"formatter","affected":false,"path":[],"reason":"independent_target","changed":[],"undeclared":[]}
+```
+
+| Field        | Meaning                                                                                                                                                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `target`     | The target that you asked for.                                                                                                                                                                                  |
+| `affected`   | `true` if the edit affects the target.                                                                                                                                                                          |
+| `path`       | The names of the targets through which the edit reaches it. The first one owns a changed input, each other one depends on the one before it, and the last one is `target`. Empty if the target is not affected. |
+| `reason`     | Why the target is affected or not, see below.                                                                                                                                                                   |
+| `changed`    | The changed paths that touch an input of the first target in `path`, sorted bytewise. A directory is named as such, not by its files. Empty if the target is not affected.                                      |
+| `undeclared` | The changed paths that touch no input of any target, as in `affected`.                                                                                                                                          |
+
+| `reason`             | Meaning                                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `input_changed`      | One of the target's own inputs changed. `path` is only the target, even if a dependency changed too. |
+| `dependency_changed` | No input of its own changed, but one of a target that it depends on, directly or through others.     |
+| `independent_target` | Neither changed. An undeclared path can still matter, because Build does not know who reads it.      |
+
+An edit can reach a target in several ways. `path` is the shortest one. Among equally
+short ones it is the one with the smaller name where they first differ, compared bytewise
+from the edited target on. The number and names of the changed paths do not matter for
+this choice.
+
+`changed` covers only the first target of `path`. Taking these edits back does not prove
+that the target is unaffected, because another edited target can still reach it in another
+way. A changed path that touches only such other targets is neither in `changed` nor in
+`undeclared`. Use `affected` to see all affected targets.
+
+Text output separates several changed paths with a comma. It writes a path that contains a
+comma or a double quote as a JSON string, for example `"src/a, b.blood"`.
+
+As with `affected`, the output does not depend on the order, repetition and spelling of
+the changed paths or on the current directory.
+
+The [errors of `affected`](#errors-of-affected) apply here too. A missing `TARGET` is a
+`usage` error, and one that is not in the manifest has the code `unknown_target`:
+
+```console
+$ build/sangulum-build explain scanner --changed src/parser.blood --project fixtures/diamond
+error: unknown_target: the manifest has no target `scanner`
+```
+
+## Verify
+
+`verify TARGET` runs the [plan](#plan) for a trusted project in a Git checkout
+with at least one commit. Each command runs in a fresh Engine workspace containing
+its declared inputs, including local edits captured at the start of the run.
+
+The Engine uses Git and `tar` to prepare a workspace. Both must be on the
+`PATH` of the process that starts Sangulum Build. `SANGULUM_BLOOD_V1_PATH`
+sets the search path for commands inside the workspace.
+
+Set these variables before running `verify`.
+
+| Variable                 | Value                                                                                                    |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `SANGULUM_ENGINE`        | Absolute path to the Sangulum Engine executable                                                          |
+| `BLOOD_CC`               | Absolute path to Clang                                                                                   |
+| `SANGULUM_BLOOD_V1_PATH` | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
+| `SANGULUM_BUILD_HOME`    | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
+
+Run `build/sangulum-build engine` to check the backend. Then run
+`build/sangulum-build verify TARGET --project DIR` with your target and project.
+
+Each action is reported as `executed`, `reused`, `joined`, `failed` or `skipped`. A failed action
+blocks actions that depend on it. If a command fails, the result includes the
+action report and the error `check_failed`. A successful test command must also
+prove that the tests ran afresh or verification stops with `tests_unproved`.
+
+On success, the report includes the relative path and SHA-256 hash of each
+build output. Build leaves the project checkout untouched.
+
+If all actions pass but the workspace cannot be removed, `verify` exits with
+status 1 and reports `cleanup_failed` without publishing artifact hashes.
+If a command already failed, `check_failed` and the action report take
+precedence. In both cases stderr identifies the remaining run. A later
+request retries cleanup for idle runs that Build can still identify as its own.
+
+### Build reuse
+
+Run the same command twice with one private `SANGULUM_BUILD_HOME`.
+
+```sh
+build/sangulum-build verify compiler --project fixtures/diamond
+build/sangulum-build verify compiler --project fixtures/diamond
+```
+
+With eligible tools the second run reports `core:build: reused (cache_hit)`.
+Every test still runs. Editing the parser rebuilds the parser and compiler.
+The core and formatter remain reusable. Changing an undeclared README has
+no effect on the staged files.
+
+The Engine's shared recipe builds a committed package at its default entry
+point. Build selects explicit entry points and includes working-tree edits,
+so it checks its own local records. The initial supported package shape is
+the [diamond package](../fixtures/diamond/package.blood) on Blood 0.0.26 with no external
+dependencies, an empty lock and only Blood sources under `src/`. Build
+conservatively runs other configurations afresh, including mutable toolchains,
+native declarations and compiler attributes other than `@derive`. The Blood,
+Clang, env and shell executables and the entire tool path must come from the
+immutable Nix store on Linux.
+
+The `index/` directory keeps the latest record per build ID. A matching
+record covers captured paths and bytes, dependency outputs, tools, arguments,
+platform and the closed environment. Build reads and verifies the object
+again before every hit. A missing or damaged entry causes a fresh build.
+Objects in `objects/` share a 1 GiB limit. Least recently used entries can
+be evicted between requests. Keep the entire state directory private.
+
+### Keeping executables
+
+Use `--keep-outputs NAME` once with `verify` to keep every declared build
+output at its reported relative path under `$SANGULUM_BUILD_HOME/outputs/NAME`.
+For example, the following commands print the report and then `push 41`.
+
+```sh
+build/sangulum-build verify compiler --project fixtures/diamond --keep-outputs demo &&
+  "$SANGULUM_BUILD_HOME/outputs/demo/build/compiler" 41
+```
+
+Choose a new name of 1 to 64 ASCII letters, digits, dots, underscores or
+hyphens, starting with a letter or digit. Existing names cause a `usage`
+error. Build publishes the directory only after all checks and workspace
+cleanup succeed. A copy or publication error reports `output_failed`.
+A forced stop can leave a hidden `.pending-*` directory. Only remove it
+once all requests have stopped.
+
+Each executable is an independent, writable copy, even on a cache hit.
+The copies stay until you remove them and are outside the object budget.
+Without this option, only the report is guaranteed. To obtain an evicted
+output, verify the same inputs again with a fresh name.
+
+### Concurrent requests
+
+Use the same private `SANGULUM_BUILD_HOME` on a local filesystem for all
+requests that should share work. Live requests share two slots for build
+and test commands. A child process may briefly outlive a killed request.
+Waiting for an eligible build does not use a command slot. Each request
+runs its own tests, even when all builds are shared.
+
+On a miss, one request reserves the build and checks the index again.
+If another request supplied a matching result in the meantime, the waiting
+request verifies the bytes and reports `joined`. An immediate hit is
+`reused`. A miss after waiting still requires a build. This can happen if
+the producer stopped, storage failed, the object was evicted or a different
+edit replaced the latest record for the same build ID.
+
+The private `jobs/` directory holds two command locks and up to 256 build
+locks. A fingerprint prefix selects the lock. Unrelated builds can briefly
+queue behind each other, but sharing requires a full fingerprint match.
+The operating system releases locks on process exit. Leave the directories
+in place while any request is running.
+
+### Verify JSON
+
+`verify --json` returns the target and the ordered `actions` from [plan](#plan)
+on success or `check_failed`. Each action adds the following fields.
+
+| Field       | Meaning                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decision`  | `executed`, `reused`, `joined`, `failed` or `skipped`.                                                                                            |
+| `reason`    | The stable reason code described below.                                                                                                           |
+| `exit_code` | Command status, or `null` if reused, joined or skipped.                                                                                           |
+| `tests`     | Test actions include `executed`, `passed`, `failed` and `cached` counts, or `null` if no counts could be verified. Build actions omit this field. |
+
+Only a successful request includes `artifacts`, sorted by `path`. Each entry
+contains the relative output `path` and a lowercase hexadecimal `sha256`.
+
+| Reason                                                                                                                                       | Meaning                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `cache_hit`                                                                                                                                  | The record matched and the object passed its integrity check.                                 |
+| `shared_build`                                                                                                                               | Another request provided a verified build after the initial miss.                             |
+| `not_indexed`                                                                                                                                | No previous record was found for this build ID.                                               |
+| `version_changed`, `inputs_changed`, `dependencies_changed`, `tools_changed`, `arguments_changed`, `platform_changed`, `environment_changed` | The first differing part of the build fingerprint, in comparison order.                       |
+| `unverified_recipe`, `unsupported_inputs`                                                                                                    | Tool or dependency evidence was incomplete, or the package falls outside the supported shape. |
+| `invalid_index`, `object_unavailable`                                                                                                        | The record was invalid or the stored bytes were absent or invalid.                            |
+| `cache_unavailable`, `not_stored`                                                                                                            | The lookup failed, or the fresh output could not be retained.                                 |
+| `tests_always_run`                                                                                                                           | The test command completed and proved fresh execution.                                        |
+| `command_failed`, `need_failed`                                                                                                              | The command failed, or a failed prerequisite prevented the build.                             |

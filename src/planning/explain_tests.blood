@@ -1,0 +1,221 @@
+namespace sangulum_build.explain
+
+/// Explains `name` after an edit of the sources of `edited`, which are sorted.
+priv fn answer(graph: sangulum_build.graph.Graph, edited: Vec<str>, name: str) -> Explanation fails { sangulum_build.Problem } {
+    let paths = edited.map { target => "src/$target.blood" }
+    explain(graph, paths, sangulum_build.affected.select(graph, paths), name)?
+}
+
+/// Requires that the edit reaches the last target of `path` in exactly this way and that only the
+/// source of the first one is named as changed.
+priv fn assert_path(graph: sangulum_build.graph.Graph, edited: Vec<str>, path: Vec<str>)
+    needs { std.test.Asserts } fails { sangulum_build.Problem } {
+    let reason = if path.len() == 1 { "input_changed" } else { "dependency_changed" }
+    assert answer(graph, edited, path[path.len() - 1])? == Explanation { path: path.clone(), reason, changed: ["src/${path[0]}.blood"] }
+}
+
+priv fn assert_independent(graph: sangulum_build.graph.Graph, edited: Vec<str>, name: str)
+    needs { std.test.Asserts } fails { sangulum_build.Problem } {
+    assert answer(graph, edited, name)? == Explanation { path: [], reason: "independent_target", changed: [] }
+}
+
+/// The changed paths that the answer for `name` names after these edits of the diamond.
+priv fn changed(paths: Vec<str>, name: str) -> Vec<str> fails { sangulum_build.Problem } {
+    let graph = sangulum_build.affected.diamond()?
+    explain(graph, paths, sangulum_build.affected.select(graph, paths), name)?.changed
+}
+
+test "the path names every target between the edit and the request" {
+    let graph = sangulum_build.affected.diamond()?
+    assert_path(graph, ["core"], ["core", "parser", "compiler"])?
+    assert_path(graph, ["core"], ["core", "parser"])?
+    assert_path(graph, ["core"], ["core", "formatter"])?
+    assert_path(graph, ["parser"], ["parser", "compiler"])?
+}
+
+test "an edited target explains itself, whatever else changed" {
+    let graph = sangulum_build.affected.diamond()?
+    assert_path(graph, ["compiler"], ["compiler"])?
+    assert_path(graph, ["compiler", "core", "parser"], ["compiler"])?
+    assert_path(graph, ["core", "parser"], ["parser"])?
+}
+
+test "the path starts at the nearest edit" {
+    assert_path(sangulum_build.affected.diamond()?, ["core", "parser"], ["parser", "compiler"])?
+}
+
+test "a target that no edit reaches is independent" {
+    let graph = sangulum_build.affected.diamond()?
+    assert_independent(graph, ["parser"], "formatter")?
+    assert_independent(graph, ["parser"], "core")?
+    assert_independent(graph, ["compiler", "formatter"], "parser")?
+    assert_independent(graph, ["unknown"], "compiler")?
+}
+
+test "the smaller name decides between equally short paths" {
+    let first = sangulum_build.graph.graph_of([("a", []), ("b", []), ("top", ["a", "b"])])?
+    assert_path(first, ["a", "b"], ["a", "top"])?
+    let later = sangulum_build.graph.graph_of([("a", ["z"]), ("b", ["z"]), ("top", ["a", "b"]), ("z", [])])?
+    assert_path(later, ["z"], ["z", "a", "top"])?
+}
+
+/// The best path leaves `m` through `z`, although the other one enters `top` through the smaller `a`.
+test "names are compared from the edit on" {
+    let graph = sangulum_build.graph.graph_of([("a", ["n"]), ("m", []), ("n", []), ("top", ["a", "z"]), ("z", ["m"])])?
+    assert_path(graph, ["m", "n"], ["m", "z", "top"])?
+    assert_path(graph, ["n"], ["n", "a", "top"])?
+}
+
+test "a shorter path wins over smaller names" {
+    let graph = sangulum_build.graph.graph_of([("a", []), ("b", ["a"]), ("top", ["b", "z"]), ("z", [])])?
+    assert_path(graph, ["a", "z"], ["z", "top"])?
+    assert_path(graph, ["a"], ["a", "b", "top"])?
+}
+
+/// The name and dependencies of each of the targets `a` to `e`. `c`, `a`, `e`, `b` and `d` may each
+/// depend on those before them in this order, and each bit of `edges` stands for one such pair.
+priv fn small_graph(edges: u64) -> Vec<(str, Vec<str>)> {
+    let names: Vec<str> = ["a", "b", "c", "d", "e"]
+    let order: Vec<u64> = [2, 0, 4, 1, 3]
+    let targets: Vec<(str, Vec<str>)> = names.map { name => (name.clone(), []) }
+    let rest = edges
+    for user in 1..order.len() {
+        for dep in 0..user {
+            if rest % 2 == 1 { targets[order[user]].1.push(names[order[dep]].clone()) }
+            rest /= 2
+        }
+    }
+    for i in 0..targets.len() { targets[i].1.sort() }
+    targets
+}
+
+/// Every path from one of `edited` to `name`.
+priv fn all_paths(targets: Vec<(str, Vec<str>)>, edited: Vec<str>, name: str) -> Vec<Vec<str>> {
+    let paths: Vec<Vec<str>> = []
+    if edited.contains(name) { paths.push([name.clone()]) }
+    for target in targets {
+        if target.0 != name { continue }
+        for dep in target.1 {
+            for path in all_paths(targets, edited, dep) {
+                let longer = path.clone()
+                longer.push(name.clone())
+                paths.push(longer)
+            }
+        }
+    }
+    paths
+}
+
+/// Compares with a search through all paths, for every graph of five targets and every edit of them.
+/// All other targets can come before `d`.
+test "no path is better than the one of the answer" {
+    for edges in 0..1024 {
+        let targets = small_graph(edges)
+        let graph = sangulum_build.graph.graph_of(targets)?
+        for edit in 1..32 {
+            let edited: Vec<str> = []
+            for i in 0..targets.len() {
+                if edit >> i & 1 == 1 { edited.push(targets[i].0.clone()) }
+            }
+            let paths = all_paths(targets, edited, "d")
+            paths.sort_by_key { path => (path.len(), path.clone()) }
+            let best: Vec<str> = paths.get_cloned(0) ?? []
+            assert answer(graph, edited, "d")?.path == best
+        }
+    }
+}
+
+test "shared users are visited once and a path may be long" {
+    let path = answer(sangulum_build.graph.graph_of(sangulum_build.affected.layers())?, ["l49-a", "l49-b"], "l10-b")?.path
+    assert path.len() == 40
+    assert path[0] == "l49-a"
+    assert path[38] == "l11-a"
+    assert path[39] == "l10-b"
+}
+
+test "every changed path that touches the first target is named" {
+    let paths: Vec<str> = ["README.md", "src/parser.blood", "src/parser.blood/new"]
+    assert changed(paths, "compiler")? == ["src/parser.blood", "src/parser.blood/new"]
+    assert changed(["package.blood", "package.lock", "src/core.blood"], "parser")? == ["package.blood", "package.lock"]
+}
+
+test "changed inputs of other edited targets are not named" {
+    let paths: Vec<str> = ["src/core.blood", "src/formatter.blood", "src/parser.blood"]
+    assert changed(paths, "compiler")? == ["src/parser.blood"]
+    assert changed(paths, "formatter")? == ["src/formatter.blood"]
+    assert changed(paths, "core")? == ["src/core.blood"]
+}
+
+test "a changed directory is named as it was given" {
+    assert changed(["docs", "src"], "compiler")? == ["src"]
+}
+
+test "an unaffected target names no changed path" {
+    assert changed(["README.md", "src/parser.blood"], "formatter")? == []
+    assert changed(["README.md"], "compiler")? == []
+}
+
+/// `b` has more changed paths than `a`, and one of them sorts before that of `a`.
+test "changed paths do not decide between equally short paths" {
+    let manifest = sangulum_build.graph.graph_of([("a", []), ("b", []), ("top", ["a", "b"])])?.manifest.clone()
+    manifest.targets[1].inputs = ["lib/b.blood", "src/b.blood"]
+    let graph = sangulum_build.graph.resolve(manifest)?
+    let paths: Vec<str> = ["lib/b.blood", "src/a.blood", "src/b.blood"]
+    assert explain(graph, paths, sangulum_build.affected.select(graph, paths), "top")? == Explanation { path: ["a", "top"], reason: "dependency_changed", changed: ["src/a.blood"] }
+}
+
+/// The heap bytes that selecting and explaining allocate in a chain of `targets` targets if each of
+/// `edits` changed paths touches all of them.
+priv fn allocated(targets: u64, edits: u64) -> u64 fails { sangulum_build.Problem } {
+    let chain = Vec.from_fn(targets) { i =>
+        let deps: Vec<str> = if i > 0 { ["t${999 + i}"] } else { [] }
+        ("t${1000 + i}", deps)
+    }
+    let graph = sangulum_build.graph.graph_of(chain)?
+    let paths = Vec.from_fn(edits) { i => "package.blood/a-name-that-needs-its-own-buffer/${1000 + i}" }
+    let before = std.perf.heap_bytes()
+    explain(graph, paths, sangulum_build.affected.select(graph, paths), "t1000")?
+    std.perf.heap_bytes() - before
+}
+
+/// More changed paths must cost the same in a small and in a large graph. A copy of each path for
+/// each target that it touches would cost twice as much in twice as many targets.
+test "memory does not grow with the product of targets and changed paths" {
+    let small = allocated(100, 200)? - allocated(100, 100)?
+    let large = allocated(200, 200)? - allocated(200, 100)?
+    assert small > 0
+    assert large == small
+}
+
+test "an unknown target is refused" {
+    let problem = sangulum_build.problem("unknown_target", "the manifest has no target `absent`")
+    let graph = sangulum_build.affected.diamond()?
+    assert (try answer(graph, ["core"], "absent")).err() == .Some(problem.clone())
+    assert (try answer(graph, ["absent"], "absent")).err() == .Some(problem)
+}
+
+test "people read which edit reaches the target and how" {
+    let through = Explanation { path: ["core", "parser", "compiler"], reason: "dependency_changed", changed: ["package.lock", "src/core.blood"] }
+    assert describe("compiler", through) == [
+        "compiler is affected by changes to inputs of core: package.lock, src/core.blood",
+        "path from the edit: core, parser, compiler",
+    ]
+    let own = Explanation { path: ["core"], reason: "input_changed", changed: ["src/core.blood"] }
+    assert describe("core", own) == ["core is affected by changes to its own inputs: src/core.blood"]
+    let none = Explanation { path: [], reason: "independent_target", changed: [] }
+    assert describe("core", none) == ["core is not affected: no declared input of it or of its dependencies changed"]
+}
+
+test "people can tell where a changed path ends" {
+    let lists: Vec<(Vec<str>, str)> = [
+        (["src/a", "src/b c;é'\\"], "src/a, src/b c;é'\\"),
+        (["src/a, src/b"], "\"src/a, src/b\""),
+        (["src/a,b", "src/c"], "\"src/a,b\", src/c"),
+        (["\"src/a", "src/b\""], "\"\\\"src/a\", \"src/b\\\"\""),
+        (["\"src/a, src/b\""], "\"\\\"src/a, src/b\\\"\""),
+    ]
+    for (changed, shown) in lists {
+        let explanation = Explanation { path: ["core"], reason: "input_changed", changed: changed.clone() }
+        assert describe("core", explanation) == ["core is affected by changes to its own inputs: $shown"]
+    }
+}

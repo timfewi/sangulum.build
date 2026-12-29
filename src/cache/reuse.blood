@@ -1,0 +1,148 @@
+/// Build uses captured working-tree inputs and explicit entry points. The Engine's
+/// shared recipe only covers a committed package built at its default entry point.
+/// An exec observation cannot authorize a hit for an action in this plan.
+namespace sangulum_build.workspace
+
+/// One replaceable record per build ID. Sharing a state root across projects or
+/// editing an action can displace an old record. Only a full fingerprint match
+/// permits reuse. The check binds the output digest to both the slot and the key.
+@derive(std.Json)
+priv struct Record {
+    fingerprint: Fingerprint,
+    digest: str,
+    check: str,
+}
+
+priv fn binding(id: str, value: Fingerprint, digest: str) -> str {
+    component(["build-v1", id.clone(), fingerprint_key(value), digest.clone()])
+}
+
+priv fn index_path(store: ObjectStore, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(store.home, "index")
+    private_directory(dir)?
+    "$dir/${sha256(id)}.json"
+}
+
+/// Never point a record at an unfinished output. Eviction between publication
+/// and lookup is harmless since a consumer verifies the object independently.
+priv fn remember(store: ObjectStore, id: str, value: Fingerprint, bytes: [u8]) -> bool
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let path = index_path(store, id)?
+    let .Some(digest) = publish_object(store, bytes)? else { return false }
+    let record = Record { fingerprint: value.clone(), digest: digest.clone(), check: binding(id, value, digest) }
+    std.sys.Fs.write_atomic(path, std.json.encode(record))?
+    true
+}
+
+priv enum Lookup {
+    Hit { digest: str, bytes: std.bytes.Bytes }
+    Miss { reason: str }
+}
+
+priv fn find_build(store: ObjectStore, id: str, current: Fingerprint) -> Lookup
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let path = index_path(store, id)?
+    let entry = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Miss("not_indexed"),
+        _ => ?
+    }
+    if entry.kind != .File || entry.nlink != 1 || entry.len > 4096 { return .Miss("invalid_index") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4096)?
+    let text = bytes.to_str() ?? ""
+    let .Some(record) = (try std.json.decode<Record>(text)).ok() else { return .Miss("invalid_index") }
+    if std.json.encode(record) != text || !valid_digest(record.digest)
+        || record.check != binding(id, record.fingerprint, record.digest) {
+        return .Miss("invalid_index")
+    }
+    if difference(current, record.fingerprint) is .Some(field) { return .Miss("${field}_changed") }
+    let .Some(found) = read_object(store, record.digest)? else { return .Miss("object_unavailable") }
+    let ObjectRead { file, bytes: program } = move found
+    std.sys.Fs.close_quiet(move file)
+    .Hit { digest: record.digest, bytes: program }
+}
+
+/// The first supported recipe is a package with bundled std only. Match the
+/// complete declaration so unrecognized fields force a fresh build.
+priv fn standalone(text: str) -> bool {
+    let tokens = std.text.split_whitespace(text)
+    let name = (tokens.get_cloned(3) ?? "").replace("\"", "")
+    if name.is_empty() { return false }
+    for byte in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(byte) && byte != '_' && byte != '-' { return false }
+    }
+    let package = std.text.join(tokens, " ")
+    let start = "Package { name: \"$name\" toolchain: \"0.0.26\" src: \"src\""
+    for caps in ["", " caps: []", " caps: [.Stdio]", " caps: [.Env]", " caps: [.Env, .Stdio]"] {
+        if package == "$start$caps }" { return true }
+    }
+    false
+}
+
+/// The fork contains exactly the captured files. Be conservative about nested
+/// package roots, native linkage and compiler directives that may add inputs.
+priv fn closed_inputs(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+    let source = false
+    for path in action.inputs {
+        let .Some(bytes) = files.get_view(path) else { return false }
+        if (path == "package.blood" || path == "package.lock") && bytes.len() > 4096 { return false }
+        let .Some(text) = (try bytes.to_str()).ok() else { return false }
+        if path == "package.blood" {
+            if !standalone(text) { return false }
+        } else if path == "package.lock" {
+            if std.text.join(std.text.split_whitespace(text), " ") != "Lock { deps: [] }" { return false }
+        } else {
+            if !path.starts_with("src/") || !path.ends_with(".blood")
+                || path.ends_with("/package.blood") || path.ends_with("/workspace.blood") { return false }
+            if text.contains("extern") || text.replace("@derive(", "").contains("@") { return false }
+            source = true
+        }
+    }
+    source
+}
+
+pub enum Build {
+    Reused { digest: str }
+    Joined { digest: str }
+    Ran { outcome: Outcome, reason: str }
+}
+
+/// Only a successful build can publish an object. A bad or inaccessible cache
+/// must never make the caller accept a stale result or lose a valid fresh one.
+pub fn Run.build(mut run: Run, action: sangulum_build.graph.Action,
+    completed: Map<str, sangulum_build.verify.Artifact>, outputs: Option<Outputs>) -> Build
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    check_active(run)?
+    let .Some(value) = fingerprint(run, action, completed) else {
+        return .Ran { outcome: run.execute(action.command, action.inputs, action.outputs)?, reason: "unverified_recipe" }
+    }
+    if !closed_inputs(action, run.files) {
+        return .Ran { outcome: run.execute(action.command, action.inputs, action.outputs)?, reason: "unsupported_inputs" }
+    }
+    let lookup = find_build(run.store, action.id, value) ?? .Miss("cache_unavailable")
+    if lookup is .Hit { digest, bytes } {
+        check_active(run)?
+        keep(outputs, action.outputs[0], bytes.view_of())?
+        return .Reused(digest.clone())
+    }
+    // Only the holder may build and publish. A producer may have finished
+    // between our miss and the lock, or died without publishing anything.
+    let job = reserve(run, build_lock(value))?
+    defer std.sys.Fs.close_quiet(move job)
+    let reason = match find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable") {
+        .Hit { digest, bytes } => {
+            check_active(run)?
+            keep(outputs, action.outputs[0], bytes.view_of())?
+            return .Joined(digest.clone())
+        },
+        .Miss(why) => why.clone(),
+    }
+    let outcome = run.execute(action.command, action.inputs, action.outputs)?
+    if outcome.exit_code == 0 {
+        check_active(run)?
+        if !(remember(run.store, action.id, value, outcome.outputs[0].view_of()) ?? false) {
+            return .Ran { outcome, reason: "not_stored" }
+        }
+    }
+    .Ran { outcome, reason }
+}

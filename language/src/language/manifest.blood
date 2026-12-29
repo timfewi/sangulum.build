@@ -1,0 +1,232 @@
+namespace sangulum_lang
+
+// Byte offsets into the original UTF-8 input. end is exclusive.
+@derive(std.Json, Show)
+priv struct Fault {
+    target: str,
+    field: str,
+    start: u64,
+    end: u64,
+    reason: str,
+}
+
+priv fn fault(name: str, key: str, at: u64, move reason: str) -> Fault {
+    Fault { target: name.clone(), field: key.clone(), start: at, end: at, reason }
+}
+
+@derive(Eq, std.Json)
+priv struct Rule {
+    rule: str = "",
+    entry: str = "",
+    inputs: Vec<str> = [],
+    tests: Vec<str> = [],
+    outputs: Vec<str> = [],
+    deps: Vec<str> = [],
+}
+
+priv struct Declaration {
+    name: str,
+    rule: Rule,
+    start: u64,
+    end: u64,
+    insert_at: u64,
+}
+
+priv struct Reader {
+    at: u64 = 0,
+    target: str = "",
+    field: str = "",
+}
+
+priv fn problem(r: Reader, text: str, move reason: str) -> Fault {
+    let issue = fault(r.target, r.field, r.at, reason)
+    if r.at < text.len() {
+        issue.end = r.at + 1
+        while !text.is_char_boundary(issue.end) { issue.end += 1 }
+    }
+    issue
+}
+
+priv fn space(text: str, mut r: Reader) {
+    while r.at < text.len() && (text.byte(r.at) is ' ' | '\t' | '\r' | '\n') { r.at += 1 }
+}
+
+priv fn take_byte(text: str, mut r: Reader, byte: u8) -> bool {
+    space(text, mut r)
+    if r.at == text.len() || text.byte(r.at) != byte { return false }
+    r.at += 1
+    true
+}
+
+priv fn expect(text: str, mut r: Reader, byte: u8, label: str) fails { Fault } {
+    if !take_byte(text, mut r, byte) { fail problem(r, text, "expected $label") }
+}
+
+priv fn quoted(text: str, mut r: Reader) -> str fails { Fault } {
+    expect(text, mut r, '"', "a quoted string")?
+    let start = r.at - 1
+    while r.at < text.len() {
+        let c = text.byte(r.at)
+        r.at += 1
+        if c == '\\' && r.at < text.len() { r.at += 1; continue }
+        if c == '"' {
+            let raw = text[start..r.at]
+            let doc = std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject }) catch {
+                std.json.Bad { at, .. } => fail fault(r.target, r.field, start + at, "invalid string")
+            }
+            let .Some(s) = doc.root().as_str() else { fail fault(r.target, r.field, start, "expected string") }
+            return s
+        }
+    }
+    fail fault(r.target, r.field, start, "unterminated string")
+}
+
+priv fn strings(text: str, mut r: Reader) -> Vec<str> fails { Fault } {
+    expect(text, mut r, '[', "[")?
+    let values: Vec<str> = []
+    if take_byte(text, mut r, ']') { return values }
+    loop {
+        values.push(quoted(text, mut r)?)
+        if take_byte(text, mut r, ']') { return values }
+        expect(text, mut r, ',', ",")?
+    }
+}
+
+priv fn read_rule(text: str, mut r: Reader) -> Declaration fails { Fault } {
+    let start = r.at
+    expect(text, mut r, '{', "{")?
+    let rule = Rule {}
+    let seen = Set.new<str>()
+    let insert_at: u64 = 0
+    loop {
+        r.field = quoted(text, mut r)?
+        if !seen.insert(r.field.clone()) { fail problem(r, text, "duplicate field") }
+        expect(text, mut r, ':', ":")?
+        match r.field {
+            "rule" => rule.rule = quoted(text, mut r)?
+            "entry" => rule.entry = quoted(text, mut r)?
+            "inputs" => rule.inputs = strings(text, mut r)?
+            "outputs" => rule.outputs = strings(text, mut r)?
+            "tests" => rule.tests = strings(text, mut r)?
+            "deps" => {
+                rule.deps = strings(text, mut r)?
+                insert_at = r.at - 1
+            }
+            _ => fail problem(r, text, "unknown field")
+        }
+        if take_byte(text, mut r, '}') { break }
+        expect(text, mut r, ',', ",")?
+    }
+    for key in ["rule", "entry", "inputs", "tests", "outputs", "deps"] {
+        if !seen.contains(key) { fail fault(r.target, key, start, "missing field") }
+    }
+    Declaration { name: r.target.clone(), rule, start, end: r.at, insert_at }
+}
+
+priv fn read_manifest(text: str) -> Vec<Declaration> fails { Fault } {
+    let nodes = decode_manifest(text)?
+    validate_rules(nodes)?
+    nodes
+}
+
+// Only the merge diagnostic consumes declarations before validation.
+priv fn decode_manifest(text: str) -> Vec<Declaration> fails { Fault } {
+    if text.len() > 1048576 { fail fault("", "manifest", 0, "manifest exceeds 1 MiB") }
+    let r = Reader {}
+    let nodes: Vec<Declaration> = []
+    let version = false
+    let targets = false
+    expect(text, mut r, '{', "{")?
+    loop {
+        r.field = quoted(text, mut r)?
+        expect(text, mut r, ':', ":")?
+        if r.field == "schema_version" && !version {
+            expect(text, mut r, '1', "version 1")?
+            version = true
+        } else if r.field == "targets" && !targets {
+            targets = true
+            expect(text, mut r, '{', "{")?
+            loop {
+                r.target = quoted(text, mut r)?
+                expect(text, mut r, ':', ":")?
+                nodes.push(read_rule(text, mut r)?)
+                r.target = ""
+                r.field = "targets"
+                if take_byte(text, mut r, '}') { break }
+                expect(text, mut r, ',', ",")?
+            }
+        } else { fail problem(r, text, "duplicate or unknown field") }
+        if take_byte(text, mut r, '}') { break }
+        expect(text, mut r, ',', ",")?
+    }
+    space(text, mut r)
+    if !targets || !version || r.at != text.len() { fail problem(r, text, "expected one versioned manifest") }
+    nodes
+}
+
+priv fn as_graph(nodes: Vec<Declaration>) -> Graph {
+    Graph { targets: nodes.map { n => Target { name: n.name.clone(), inputs: n.rule.inputs.clone(), deps: n.rule.deps.clone() } } }
+}
+
+priv fn overlaps(a: str, b: str) -> bool {
+    a == b || a.starts_with("$b/") || b.starts_with("$a/")
+}
+
+priv fn valid_entry(entry: str) -> bool {
+    let parts = entry.split(".")
+    for part in parts {
+        if part.is_empty() || std.text.is_ascii_digit(part.byte(0)) { return false }
+        for byte in std.bytes.of_str(part) {
+            if !std.text.is_ascii_alnum(byte) && byte != '_' { return false }
+        }
+    }
+    parts.len() > 1
+}
+
+priv fn invalid_rule(n: Declaration, field: str, move reason: str) -> Fault {
+    Fault { target: n.name.clone(), field: field.clone(), start: n.start, end: n.end, reason }
+}
+
+priv fn validate_rules(nodes: Vec<Declaration>) fails { Fault } {
+    if nodes.is_empty() { fail fault("", "targets", 0, "empty manifest") }
+    let names = Set.new<str>()
+    let paths: Vec<(str, u64)> = [("sangulum-build.json", nodes.len())]
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if !valid_name(n.name) || !names.insert(n.name.clone()) { fail invalid_rule(n, "name", "invalid or duplicate target") }
+        let rule = n.rule
+        if rule.rule != "blood-program" { fail invalid_rule(n, "rule", "expected blood-program") }
+        if !valid_entry(rule.entry) { fail invalid_rule(n, "entry", "expected a dotted Blood entry") }
+        if !rule.inputs.contains("package.blood") || !rule.inputs.contains("package.lock") {
+            fail invalid_rule(n, "inputs", "declare both package files")
+        }
+        for path in rule.inputs {
+            paths.push((path.clone(), nodes.len()))
+            if !valid_path(path) { fail invalid_rule(n, "inputs", "invalid input '$path'") }
+        }
+        if rule.tests.is_empty() { fail invalid_rule(n, "tests", "missing tests") }
+        let seen = Set.new<str>()
+        for file in rule.tests {
+            if !rule.inputs.contains(file) || !file.ends_with(".blood") || !seen.insert(file.clone())
+                || ((std.path.file_name(file) ?? "") is "package.blood" | "workspace.blood") {
+                fail invalid_rule(n, "tests", "invalid test '$file'")
+            }
+        }
+        if rule.outputs.len() != 1 || !valid_path(rule.outputs[0]) { fail invalid_rule(n, "outputs", "expected one output path") }
+        paths.push((rule.outputs[0].clone(), i))
+    }
+    // A strict ancestor would make exact ownership narrower than Build's
+    // overlap rule. Multiple targets may still share the same exact input.
+    paths.sort_by_key { item => item.0.split("/") }
+    let root: u64 = 0
+    for i in 1..paths.len() {
+        if !overlaps(paths[root].0, paths[i].0) { root = i; continue }
+        let owner = std.num.min(paths[root].1, paths[i].1)
+        if owner < nodes.len() { fail invalid_rule(nodes[owner], "outputs", "overlapping path '${paths[i].0}'") }
+        if paths[root].0 != paths[i].0 {
+            fail fault("", "inputs", 0, "overlapping input paths '${paths[root].0}' and '${paths[i].0}'")
+        }
+    }
+    let result = check_impact(as_graph(nodes), [], [])
+    if result.verdict != .Proved { fail fault("", "graph", 0, result.diagnostic) }
+}

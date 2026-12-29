@@ -1,0 +1,95 @@
+namespace sangulum_lang
+
+// The demo reads only the inputs. Expected answers belong to the tests.
+@derive(std.Json)
+priv struct Example {
+    schema_version: u64,
+    base: Graph,
+    obligation: Obligation,
+    edit: Edit,
+}
+
+priv fn example_claim(text: str) -> Option<Claim> fails { std.json.Bad } {
+    let example = std.json.decode<Example>(text)?
+    if example.schema_version != 1 { return .None }
+    let .Some(candidate) = apply_edge(example.base, example.edit) else { return .None }
+    .Some(Claim { base: example.base, candidate, obligation: example.obligation, edit: example.edit })
+}
+
+priv fn demo(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let .Some(claim) = example_claim(text)? else {
+        std.sys.Stdio.eprintln("unsupported example version, operation or target")
+        return 2
+    }
+    let rule = claim.obligation
+    let base = check_impact(claim.base, rule.changed, rule.allowed_targets)
+    std.sys.Stdio.write_out("base ${std.json.encode(base)}\n")?
+    if base.verdict == .Invalid { return 2 }
+    let candidate = check_impact(claim.candidate, rule.changed, rule.allowed_targets)
+    std.sys.Stdio.write_out("candidate ${std.json.encode(candidate)}\n")?
+    if candidate.verdict == .Invalid { 2 } else { 0 }
+}
+
+const MAX_CERTIFICATE_BYTES: u64 = 1048576
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try { run_example()? } catch {
+        Fault { target, field, start, end, reason } => {
+            std.sys.Stdio.eprintln(std.json.encode(Fault { target, field, start, end, reason }))
+            2
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("I/O failure or input exceeds 1 MiB")
+            2
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("expected UTF-8 input")
+            2
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("invalid JSON input")
+            2
+        }
+    }
+}
+
+priv fn run_example() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, Fault } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] != "certificate" && args[0] != "verify" {
+        let input = std.sys.Stdio.read_all_bytes(MAX_CERTIFICATE_BYTES)?.to_str()?
+        if args[0] == "merge" || args[0] == "impact" { return check_command(args, input)? }
+        let out = source_command(args, input)?
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    let text = std.sys.Fs.read_text("examples/diamond.json")?
+    if args.is_empty() { return demo(text)? }
+    if args.len() != 1 || (args[0] != "certificate" && args[0] != "verify") {
+        std.sys.Stdio.eprintln("usage: sangulum-lang [certificate | verify]")
+        return 2
+    }
+    let .Some(claim) = example_claim(text)? else {
+        std.sys.Stdio.eprintln("unsupported example version, operation or target")
+        return 2
+    }
+    if args[0] == "certificate" {
+        match issue_certificate(claim) {
+            .Ok(bytes) => {
+                if bytes.len() > MAX_CERTIFICATE_BYTES {
+                    std.sys.Stdio.eprintln("certificate exceeds 1 MiB")
+                    return 2
+                }
+                std.sys.Stdio.write_out(bytes)?
+                return 0
+            }
+            .Err(reason) => {
+                std.sys.Stdio.eprintln(reason.diagnostic)
+                return 2
+            }
+        }
+    }
+    let supplied = std.sys.Stdio.read_all_bytes(MAX_CERTIFICATE_BYTES)?.to_str()?
+    let result = verify_certificate(claim, supplied)
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    verdict_code(result.verdict)
+}

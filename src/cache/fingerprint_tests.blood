@@ -1,0 +1,170 @@
+namespace sangulum_build.workspace
+
+priv struct Example {
+    action: sangulum_build.graph.Action,
+    files: Map<str, std.bytes.Bytes>,
+    completed: Map<str, sangulum_build.verify.Artifact>,
+    settings: Recipe,
+}
+
+priv fn example() -> Example {
+    let action = sangulum_build.graph.Action {
+        id: "app:build", target: "app", kind: .Build, needs: ["lib:build", "lib:test"],
+        inputs: ["package.blood", "package.lock", "src/app.blood", "src/lib.blood"], outputs: ["build/app"],
+        command: ["blood", "--frozen", "build", "app.main", "--dev", "-o", "build/app"],
+    }
+    let files: Map<str, std.bytes.Bytes> = Map.new()
+    for path in action.inputs { files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str("contents of $path"))) }
+    let completed: Map<str, sangulum_build.verify.Artifact> = Map.new()
+    completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/lib", sha256: sha256("library") })
+    let settings = Recipe {
+        tools: ["blood", "clang", "env", "sh"], platform: ["Linux", "6", "x86_64"],
+        environment: declared_environment(Tools { path: "/tools", compiler: "/tools/clang", env: "/tools/env" }),
+    }
+    Example { action, files, completed, settings }
+}
+
+priv fn fingerprint_of(item: Example) -> Option<Fingerprint> {
+    identify(item.action, item.files, item.completed, item.settings)
+}
+
+priv fn changed(item: Example, reason: str) needs { std.test.Asserts } {
+    let .Some(before) = fingerprint_of(example()) else { assert false; return }
+    let .Some(after) = fingerprint_of(item) else { assert false; return }
+    assert fingerprint_key(after) != fingerprint_key(before)
+    assert difference(after, before) == .Some(reason.clone())
+}
+
+test "fingerprints keep the version one encoding stable" {
+    let .Some(value) = fingerprint_of(example()) else { assert false; return }
+    assert value.version == 1
+    assert fingerprint_key(value) == "4935a5acb640cfdb7d0199dd92448c90aaea06a6cda8b56e2bd5bb73d207d666"
+    assert std.json.decode<Fingerprint>(std.json.encode(value))? == value
+}
+
+test "fingerprints use the paths and raw bytes of each input in the plan" {
+    let item = example()
+    for path in item.action.inputs {
+        let edited = example()
+        edited.files.insert(path.clone(), std.bytes.Bytes.from_vec(b"\xff\x00".to_vec()))
+        changed(edited, "inputs")
+    }
+    item.action.inputs[2] = "src/other.blood"
+    item.files.insert("src/other.blood", std.bytes.Bytes.from_vec(std.bytes.of_str("contents of src/app.blood")))
+    changed(item, "inputs")
+}
+
+test "fingerprints require complete captured inputs and never apply to tests" {
+    let item = example()
+    item.action.inputs.push("missing")
+    assert fingerprint_of(item).is_none()
+    let undeclared = example()
+    undeclared.action.inputs = ["package.blood", "src/app.blood"]
+    assert fingerprint_of(undeclared).is_none()
+    let test_action = example()
+    test_action.action.kind = .Test
+    assert fingerprint_of(test_action).is_none()
+    provide { Machine } {
+        let project = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move project)
+        for path in item.action.inputs { write(project.path(), path, "source")? }
+        let _ = capture(project.path(), [item.action.clone()])?
+        provide { sangulum_build.manifest.Readable(["package.blood", "package.lock"]) } {
+            let .Err(error) = try capture(project.path(), [item.action]) else { assert false; return }
+            assert error.message.contains("Permission denied")
+        }
+    }
+}
+
+test "fingerprints bind the path and digest of every dependency build" {
+    let item = example()
+    item.completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/lib", sha256: sha256("different") })
+    changed(item, "dependencies")
+    item.completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/other", sha256: sha256("library") })
+    changed(item, "dependencies")
+    item.completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/lib", sha256: "truncated" })
+    assert fingerprint_of(item).is_none()
+    item.completed = Map.new()
+    assert fingerprint_of(item).is_none()
+    item.action.needs.append_cloned(["util:build", "util:test"])
+    item.completed = example().completed
+    assert fingerprint_of(item).is_none()
+    item.completed.insert("util:build", sangulum_build.verify.Artifact { path: "build/util", sha256: sha256("utility") })
+    changed(item, "dependencies")
+}
+
+test "fingerprints reject tool paths outside a named store item" {
+    assert !pinned("/usr/bin/blood")
+    assert !pinned("/nix/store/")
+    assert !pinned("/nix/store/not-a-store-item/bin")
+    let path = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-tool/bin"
+    assert pinned(path)
+    assert !pinned("$path/../bin")
+    assert !pinned(path.replace("012", "0e2"))
+}
+
+test "fingerprints include compiler and other tool identities" {
+    for index in 0..4 {
+        let item = example()
+        item.settings.tools[index] = "replacement"
+        changed(item, "tools")
+    }
+}
+
+test "fingerprints preserve argument order and boundaries" {
+    let item = example()
+    item.action.command[3] = "app.other"
+    changed(item, "arguments")
+    item.action.command = ["blood", "a b", "c"]
+    let .Some(first) = fingerprint_of(item) else { assert false; return }
+    for args in [["blood", "a", "b c"], ["blood", "c", "a b"]] {
+        item.action.command = args.to_vec()
+        let .Some(other) = fingerprint_of(item) else { assert false; return }
+        assert fingerprint_key(other) != fingerprint_key(first)
+    }
+}
+
+test "fingerprints include the platform" {
+    for index in 0..3 {
+        let item = example()
+        item.settings.platform[index] = "different"
+        changed(item, "platform")
+    }
+}
+
+test "fingerprints include the declared environment and ignore unrelated files and variables" {
+    let item = example()
+    let .Some(original) = fingerprint_of(item) else { assert false; return }
+    item.files.insert("README.md", std.bytes.Bytes.from_vec(std.bytes.of_str("new documentation")))
+    provide { std.sys.SystemEnv, std.sys.Env.Overlay(std.sys.EnvPatch.new().set("BLOOD_CPU", "native")?.set("UNRELATED", "changed")?) } {
+        item.settings = example().settings
+        assert fingerprint_of(item) == .Some(original.clone())
+    }
+    let .Some(at) = item.settings.environment.find_index { value => value == "generic" } else { assert false; return }
+    item.settings.environment[at] = "native"
+    changed(item, "environment")
+    item.action.command[3] = "app.other"
+    changed(item, "arguments")
+}
+
+test "fingerprints cannot follow a later edit or depend on a working directory" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let item = example()
+        let .Some(original) = fingerprint_of(item) else { assert false; return }
+        for project in [temp.join("one")?, temp.join("two")?] {
+            for path in item.action.inputs { write(project, path, "contents of $path")? }
+            item.files = capture(project, [item.action.clone()])?
+            write(project, "src/app.blood", "edited")?
+            assert fingerprint_of(item) == .Some(original.clone())
+            item.files = capture(project, [item.action.clone()])?
+            changed(item, "inputs")
+        }
+        let previous = original.clone()
+        previous.version = 0
+        assert fingerprint_key(previous) != fingerprint_key(original)
+        assert difference(original, previous) == .Some("version")
+        assert difference(original, original).is_none()
+    }
+}

@@ -1,0 +1,29 @@
+/// Writes an expression in canonical form. It needs only the tokens, not the tree.
+namespace diamond.formatter
+
+/// Puts one space around operators and none inside parentheses.
+pub fn format(source: str) -> str fails { diamond.core.SyntaxError } {
+    let text = ""
+    for token in diamond.core.tokens(source)? {
+        text.push(match token {
+            .Number(value) => "$value",
+            .Plus => " + ",
+            .Star => " * ",
+            .Open => "(",
+            .Close => ")",
+        })
+    }
+    text
+}
+
+/// Prints the canonical form.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, diamond.core.SyntaxError } {
+    let text = format(diamond.core.input())?
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+test "spacing is canonical and stable" {
+    let text = format("2*( 3+4 )")?
+    assert text == "2 * (3 + 4)"
+    assert format(text)? == text
+}

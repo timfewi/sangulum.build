@@ -1,0 +1,49 @@
+namespace sangulum_build.workspace
+
+test "only one request can publish under a shared name" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let home = temp.path()
+        let first = prepare(home, "first", "same")?
+        defer release_outputs(move first)
+        let second = prepare(home, "second", "same")?
+        defer release_outputs(move second)
+        keep(first, "app", "first")?
+        keep(second, "bin/tool", "second")?
+        assert !std.sys.Fs.exists("$home/outputs/same")?
+        publish_outputs(second)?
+        assert (try publish_outputs(first)) is .Err(sangulum_build.Problem { code: "usage", .. })
+        assert std.sys.Fs.read_text("$home/outputs/same/bin/tool")? == "second"
+        assert !std.sys.Fs.exists("$home/outputs/same/app")?
+    }
+}
+
+test "output staging refuses links, path traversal and replacement directories" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let home = temp.path()
+        let parent = "$home/outputs"
+        std.sys.Fs.symlink(home, parent)?
+        let failure = try { release_outputs(prepare(home, "id", "one")?); "" } catch {
+            sangulum_build.Problem { code, .. } => code,
+        }
+        assert failure == "output_failed"
+        std.sys.Fs.remove(parent)?
+        let batch = prepare(home, "id", "one")?
+        defer release_outputs(move batch)
+        let pending = "$parent/.pending-id"
+        std.sys.Fs.symlink(home, "$pending/bin")?
+        for path in ["../other", "$home/other", "bin/other", "bin/sub/app"] {
+            assert (try keep(batch, path, "unexpected")).is_err()
+        }
+        assert !std.sys.Fs.exists("$home/other")? && !std.sys.Fs.exists("$home/sub")? && !std.sys.Fs.exists("$parent/other")?
+        std.sys.Fs.rename(pending, "$parent/moved")?
+        write(pending, "sentinel", "unchanged")?
+        assert (try keep(batch, "app", "unexpected")).is_err()
+        assert (try publish_outputs(batch)).is_err()
+        assert !std.sys.Fs.exists("$parent/one")?
+        assert std.sys.Fs.read_text("$pending/sentinel")? == "unchanged"
+    }
+}

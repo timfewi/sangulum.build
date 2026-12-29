@@ -1,0 +1,1904 @@
+namespace sangulum_build.workspace
+
+/// The real machine, on which only the signals are made up.
+bundle Machine = {
+    std.os.Libc, Handover.Live, std.sys.Clock.Live, std.sys.Signals.Test, std.sys.Stdio.Capture, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess
+}
+
+/// Runs `git` in `dir`, without touching the index on its own, and returns what it prints.
+fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    // Keep Git hook variables such as GIT_INDEX_FILE out of temporary repositories.
+    let env = ["PATH=${std.sys.Env.var("PATH") ?? ""}", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"]
+    command.env = .Some(env.to_vec())
+    std.sys.in_dir(mut command, dir)
+    for arg in ["--no-optional-locks", "-c", "user.name=Test", "-c", "user.email=test@example.org"] { std.sys.arg(mut command, arg) }
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.Process.run(command)?.stdout
+}
+
+fn write(project: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.path.join(project, path)
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    std.sys.Fs.write(file, bytes.to_vec())?
+}
+
+/// Commits everything below the new repository `dir`.
+fn commit(dir: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(dir, ["init", "--quiet"])?
+    let _ = git(dir, ["add", "--all"])?
+    // Detached maintenance can remove its lock after the first checkout
+    // snapshot and change the timestamp of .git/objects during a test.
+    let _ = git(dir, ["-c", "maintenance.auto=false", "commit", "--quiet", "--message", "Add files"])?
+}
+
+priv fn build(inputs: Vec<str>, outputs: Vec<str>) -> sangulum_build.graph.Action {
+    sangulum_build.graph.Action { id: "app:build", target: "app", kind: .Build, needs: [], inputs: inputs.clone(), outputs: outputs.clone(), command: [] }
+}
+
+priv fn target(name: str, outputs: Vec<str>) -> sangulum_build.manifest.Target {
+    sangulum_build.manifest.Target { name: name.clone(), rule: .BloodProgram, entry: "app.main", inputs: [], tests: [], outputs: outputs.clone(), deps: [] }
+}
+
+/// Opens a run for a manifest with one target and one action.
+priv fn begin(project: str, inputs: Vec<str>, outputs: Vec<str>) -> Run
+    needs { Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    open(project, [target("app", outputs)], [build(inputs, outputs)])?
+}
+
+/// The environment of a request whose state directory is `home`.
+fn with_home(home: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    std.sys.EnvPatch.new().set("SANGULUM_BUILD_HOME", home)?
+}
+
+/// One request with one action, from `open` to `close`.
+priv fn perform(project: str, home: str, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
+    needs { Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
+    provide { std.sys.Env.Overlay(with_home(home)?) } {
+        let run = begin(project, inputs, outputs)?
+        defer run.close()?
+        run.execute(command, inputs, outputs)?
+    }
+}
+
+/// The code and message of a request that must be refused.
+priv fn refusal(project: str, home: str, inputs: Vec<str>, outputs: Vec<str>, command: Vec<str> = ["true"]) -> str
+    needs { Machine } {
+    try { "accepted with ${perform(project, home, command, inputs, outputs)?.exit_code}" } catch {
+        sangulum_build.Problem { code, message } => "$code: $message",
+        sangulum_build.engine.Interrupted { signal } => "interrupted by ${signal.number()}",
+        std.Malformed { at } => "malformed state directory at $at",
+    }
+}
+
+/// What is wrong with a linked input or output, and with an output that the commit already has.
+priv const LINKED: str = "is or passes through a symbolic link, declare the real file"
+priv const COMMITTED: str = "conflicts with a file, link or directory of the commit"
+
+/// The names in the directory for runs, which is empty if nothing runs.
+fn list_runs(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(std.path.join(home, "runs"))?.map { entry => entry.name.clone() }
+}
+
+test "a workspace has the declared files as they are in the working tree and nothing else" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let binary = b"\x00\xff\r\n\x80 no newline"
+        for file in ["committed", "staged", "unstaged", "both", "undeclared.blood", "README.md"] { write(project, file, "old")? }
+        write(project, "empty", "not empty")?
+        commit(project)?
+        for file in ["staged", "both", "new/staged"] { write(project, file, "staged $file")? }
+        let _ = git(project, ["add", "--all"])?
+        for file in ["unstaged", "both"] { write(project, file, "edited $file")? }
+        write(project, "new/deep/binary", binary)?
+        write(project, "empty", "")?
+        write(project, "workspace.blood", "Workspace { this is malformed")?
+        let status = git(project, ["status", "--porcelain=v2", "--untracked-files=all"])?
+        let index = std.sys.Fs.read("$project/.git/index")?
+        let files: Vec<str> = ["both", "committed", "empty", "new/deep/binary", "new/staged", "staged", "unstaged"]
+        let copies = files.map { file => "out/$file" }
+        let home = temp.join("state/deep")?
+        let script = "ls -AR && mkdir out && cp -R [!o]* out"
+        let outcome = perform(project, home, ["sh", "-c", script], files, copies)?
+        assert outcome.exit_code == 0
+        assert outcome.stdout.to_str()? == ".:\nboth\ncommitted\nempty\nnew\nstaged\nunstaged\n\n./new:\ndeep\nstaged\n\n./new/deep:\nbinary\n"
+        let expected: Vec<[u8]> = ["edited both", "old", "", binary, "staged new/staged", "staged staged", "edited unstaged"]
+        for i in 0..files.len() { assert outcome.outputs[i].view_of() == expected[i] }
+        assert git(project, ["status", "--porcelain=v2", "--untracked-files=all"])? == status
+        assert std.sys.Fs.read("$project/.git/index")? == index
+        assert std.sys.Fs.read("$project/new/deep/binary")? == binary.to_vec()
+        assert !std.sys.Fs.exists("$project/out")?
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "a project may be the root of its repository or a directory in it" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let repository = temp.join("repository")?
+        for file in ["input", "nested/project/input"] { write(repository, file, "of $file")? }
+        write(repository, "outside", "")?
+        commit(repository)?
+        let home = temp.join("state")?
+        for (project, content) in [(repository.clone(), "of input"), ("$repository/nested/project", "of nested/project/input")] {
+            let outcome = perform(project, home, ["sh", "-c", "ls -A; cat input"], ["input"], [])?
+            assert outcome.stdout.to_str()? == "input\n$content"
+        }
+        write(repository, "added/project/input", "not committed")?
+        let outcome = perform("$repository/added/project", home, ["cat", "input"], ["input"], [])?
+        assert outcome.stdout.to_str()? == "not committed"
+        assert git(repository, ["status", "--porcelain", "--untracked-files=all"])? == "?? added/project/input\n"
+    }
+}
+
+test "the project may be given as a link" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        std.sys.Fs.symlink(project, temp.join("link")?)?
+        assert perform(temp.join("link")?, temp.join("state")?, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+    }
+}
+
+test "a missing, linked or special input is refused and never read from the commit" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        for file in ["dir/deleted", "dir/file", "file", "real/file"] { write(project, file, "committed")? }
+        commit(project)?
+        write(temp.path(), "outside/file", "outside")?
+        std.sys.Fs.remove("$project/dir/deleted")?
+        call("mkfifo", ["$project/pipe"])?
+        std.sys.Fs.symlink("file", "$project/link")?
+        std.sys.Fs.symlink("../outside/file", "$project/leaving")?
+        std.sys.Fs.symlink(temp.join("outside")?, "$project/absolute")?
+        std.sys.Fs.symlink("real", "$project/linked")?
+        for (input, fault) in [
+            ("dir/deleted", "does not exist"), ("dir", "is a directory, list its files instead"), ("link", LINKED),
+            ("leaving", LINKED), ("absolute/file", LINKED), ("linked/file", LINKED),
+            ("pipe", "is not a regular file"),
+        ] {
+            assert refusal(project, temp.join("state")?, ["file", input.clone()], []) == "invalid_manifest: input `$input` $fault"
+        }
+        assert !std.sys.Fs.exists(temp.join("state")?)?
+    }
+}
+
+/// Replaces the directory `dir` by a link to `outside` while a file in it is opened. A look at the
+/// path before or after that finds nothing wrong.
+layer Redirected(move dir: str, move outside: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        std.sys.Fs.rename(dir, "$dir.kept")?
+        std.sys.Fs.symlink(outside, dir)?
+        defer std.sys.Fs.rename("$dir.kept", dir) ?? ()
+        defer std.sys.Fs.remove(dir) ?? ()
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+/// Replaces every file right after it is opened, as an editor does that saves it.
+layer Replaced: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        defer std.sys.write_text(path, "new") ?? ()
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "an input that changes while it is read is refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "dir/file", "inside")?
+        write(temp.path(), "outside/file", "outside")?
+        let changed = sangulum_build.problem("invalid_manifest", "input `dir/file` changed while it was read")
+        assert read_input(project, "dir/file")?.to_str()? == "inside"
+        provide { Redirected("$project/dir", temp.join("outside")?) } {
+            assert (try read_input(project, "dir/file")).err() == .Some(changed.clone())
+        }
+        assert read_input(project, "dir/file")?.to_str()? == "inside"
+        provide { Replaced } { assert (try read_input(project, "dir/file")).err() == .Some(changed) }
+    }
+}
+
+/// Overwrites the file `path` in place with `content` right after its bytes were read.
+layer Edited(move path: str, move content: str): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let count = std.sys.Fs.read_at(fd, at, len, mut into)?
+        let file = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, content)?
+        count
+    }
+    ..
+}
+
+test "an input that is edited in place while it is read is refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        write(temp.path(), "file", "before")?
+        provide { Edited(temp.join("file")?, "edited") } {
+            assert (try read_input(temp.path(), "file")).err() == .Some(sangulum_build.problem("invalid_manifest", "input `file` changed while it was read"))
+        }
+        assert read_input(temp.path(), "file")?.to_str()? == "edited"
+    }
+}
+
+test "a link that was swapped in after a successful check is refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "src/file", "inside")?
+        write(temp.path(), "outside/file", "outside")?
+        commit(project)?
+        assert sangulum_build.manifest.input_fault(project, "src/file") == .None
+        std.sys.Fs.remove_tree("$project/src")?
+        std.sys.Fs.symlink("../outside", "$project/src")?
+        assert refusal(project, temp.join("state")?, ["src/file"], [])
+            == "invalid_manifest: input `src/file` $LINKED"
+    }
+}
+
+test "all actions of a request see the files as they were when it began" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "first")?
+        commit(project)?
+        provide { std.sys.Env.Overlay(with_home(temp.join("state")?)?) } {
+            let run = begin(project, ["input"], [])?
+            defer run.close()?
+            assert run.execute(["sh", "-c", "cat input; echo changed > input"], ["input"], [])?.stdout.to_str()? == "first"
+            write(project, "input", "second")?
+            assert run.execute(["cat", "input"], ["input"], [])?.stdout.to_str()? == "first"
+        }
+    }
+}
+
+test "a link in the commit redirects neither an input nor an output" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "other/file", "other")?
+        for link in ["src", "build"] { std.sys.Fs.symlink("other", "$project/$link")? }
+        commit(project)?
+        for link in ["src", "build"] { std.sys.Fs.remove("$project/$link")? }
+        write(project, "src/file", "real")?
+        let home = temp.join("state")?
+        assert perform(project, home, ["sh", "-c", "ls -A; cat src/file"], ["src/file"], [])?.stdout.to_str()? == "src\nreal"
+        for output in ["src/out", "build/app", "build"] {
+            assert refusal(project, home, ["src/file"], [output.clone()])
+                == "invalid_manifest: output `$output` of target `app` $COMMITTED"
+        }
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "an unsafe output is refused before anything runs" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        for file in ["input", "README.md", "deleted", "docs/page"] { write(project, file, "committed")? }
+        commit(project)?
+        std.sys.Fs.remove("$project/deleted")?
+        write(project, "existing/file", "")?
+        std.sys.Fs.make_dir_all(temp.join("outside")?)?
+        std.sys.Fs.symlink("../outside", "$project/build")?
+        std.sys.Fs.symlink("absent", "$project/dangling")?
+        let home = temp.join("state")?
+        let faults: Vec<(str, Vec<str>)> = [
+            ("lies in Git metadata", [".git/HEAD", ".GIT/x", "lib/.Git"]),
+            ("has a name that Blood reads itself", ["workspace.blood", "src/new.blood", "lib/package.lock", "blood-lint.json"]),
+            ("is or passes through a symbolic link", ["build/app", "dangling"]),
+            ("is a directory", ["existing"]),
+            ("cannot be checked: Not a directory", ["README.md/x"]),
+        ]
+        for (fault, outputs) in faults {
+            for output in outputs {
+                assert refusal(project, home, ["input"], [output.clone()]) == "invalid_manifest: output `$output` of target `app` $fault"
+            }
+        }
+        assert !std.sys.Fs.exists(home)?
+        for output in ["README.md", "deleted", "deleted/x"] {
+            assert refusal(project, home, ["input"], [output.clone()])
+                == "invalid_manifest: output `$output` of target `app` $COMMITTED"
+        }
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "an unsafe output is refused although no action makes it" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        for file in ["input", "README.md"] { write(project, file, "committed")? }
+        commit(project)?
+        write(temp.path(), "outside/kept", "foreign")?
+        std.sys.Fs.symlink("../outside", "$project/link")?
+        let home = temp.join("state")?
+        let swapper = install_swapper(temp)?
+        let files = describe(project)?
+        let outside = describe(temp.join("outside")?)?
+        let status = git(project, ["status", "--porcelain=v2"])?
+        provide { std.sys.Env.Overlay(with_home(home)?.set("SANGULUM_ENGINE", swapper)?) } {
+            for (output, fault) in [
+                (".git/HEAD", "lies in Git metadata"), ("link/other", "is or passes through a symbolic link"), ("README.md", COMMITTED),
+            ] {
+                let answer = try {
+                    let run = open(project, [target("app", ["build/app"]), target("other", [output.clone()])], [build(["input"], ["build/app"])])?
+                    run.close()?
+                    "opened"
+                } catch {
+                    sangulum_build.Problem { code, message } => "$code: $message",
+                    sangulum_build.engine.Interrupted { .. } => "interrupted",
+                }
+                assert answer == "invalid_manifest: output `$output` of target `other` $fault"
+            }
+        }
+        let calls = std.sys.Fs.read_text("$swapper.calls")?
+        assert calls.starts_with("prepare\n") && !calls.contains("fork") && !calls.contains("exec")
+        assert describe(project)? == files
+        assert describe(temp.join("outside")?)? == outside
+        assert git(project, ["status", "--porcelain=v2"])? == status
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "an earlier build in the working tree is no obstacle and stays as it is" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        write(project, "out/app", "earlier")?
+        let outcome = perform(project, temp.join("state")?, ["sh", "-c", "mkdir out; cp input out/app"], ["input"], ["out/app"])?
+        assert outcome.outputs[0].to_str()? == "content"
+        assert std.sys.Fs.read_text("$project/out/app")? == "earlier"
+    }
+}
+
+test "a successful command must write each output as a file" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        for (script, fault) in [
+            ("true", "does not exist"), ("mkdir -p out/app", "is a directory, list its files instead"),
+            ("mkdir out; ln -s ../input out/app", LINKED), ("mkdir real; echo > real/app; ln -s real out", LINKED),
+            ("mkdir out && mkfifo out/app", "is not a regular file"),
+        ] {
+            assert refusal(project, home, ["input"], ["out/app"], ["sh", "-c", script.clone()])
+                == "invalid_manifest: the command succeeded, but its output `out/app` $fault"
+            assert list_runs(home)?.is_empty()
+        }
+    }
+}
+
+test "a failed command is a result, an Engine error is a problem" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        let home = temp.join("state")?
+        assert refusal(project, home, ["input"], []).starts_with("engine_unavailable: the Engine refused `prepare`: tool: git: fatal: not a git repository")
+        assert list_runs(home)?.is_empty()
+        commit(project)?
+        let failures: Vec<(str, i64)> = [("exit 3", 3), ("kill -9 $$$$", 137), ("exec absent", 127)]
+        for (script, code) in failures {
+            let outcome = perform(project, home, ["sh", "-c", "echo out; echo err >&2; $script"], ["input"], ["out/app"])?
+            assert outcome.exit_code == code
+            assert outcome.stdout.to_str()? == "out\n"
+            assert outcome.stderr.to_str()?.starts_with("err\n")
+            assert outcome.outputs.is_empty()
+            assert list_runs(home)?.is_empty()
+        }
+        std.sys.Fs.symlink("../../outside", "$project/leaving")?
+        commit(project)?
+        assert refusal(project, home, ["input"], []).starts_with("engine_unavailable: the Engine refused `prepare`: unsafe_path: absolute or escaping symlink: ")
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "a log or output that is too large is no fault of the state directory" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        for status in [0i64, 3] {
+            let script = "head -c $MAX_LOG_BYTES /dev/zero; head -c ${MAX_LOG_BYTES + 5} /dev/zero >&2; exit $status"
+            let outcome = perform(project, home, ["sh", "-c", script], ["input"], [])?
+            assert outcome.exit_code == status
+            assert outcome.stdout.len() == MAX_LOG_BYTES
+            assert outcome.stderr.view_of()[MAX_LOG_BYTES..outcome.stderr.len()] == std.bytes.of_str("\n[only the first $MAX_LOG_BYTES of ${MAX_LOG_BYTES + 5} bytes]\n").view_of()
+        }
+        assert refusal(project, home, ["input"], ["out"], ["truncate", "--size", "${MAX_FILE_BYTES + 1}", "out"])
+            == "invalid_manifest: the command succeeded, but its output `out` is larger than $MAX_FILE_BYTES bytes"
+    }
+}
+
+/// Fails as a full disk does when something is written that begins with `start`.
+layer Full(move start: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(start)) == 0 { fail std.sys.io_of(std.os.ENOSPC, "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "a full disk is reported with the file that could not be written" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        for (start, file) in [("sangulum-build run", "/owner"), ("content", "/input")] {
+            provide { Full(start.clone()) } {
+                let answer = refusal(project, home, ["input"], [])
+                assert answer.starts_with("usage: cannot use the state directory SANGULUM_BUILD_HOME, see `$home/runs/")
+                assert answer.contains("$file`: ")
+            }
+            assert list_runs(home)?.is_empty()
+        }
+    }
+}
+
+test "a command writes megabytes of output and leaves read-only directories" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let script = "head -c 3000000 /dev/zero; mkdir -p $$HOME/locked made; touch $$HOME/locked/file made/file; chmod 500 $$HOME/locked made; touch $$(seq -f changes-of-the-command-make-a-long-response-%g 8000)"
+        let outcome = perform(project, temp.join("state")?, ["sh", "-c", script], ["input"], [])?
+        assert outcome.stderr.to_str()? == ""
+        assert outcome.stdout.len() == 3000000
+        assert list_runs(temp.join("state")?)?.is_empty()
+    }
+}
+
+test "the state directory and the tools must be given as absolute paths" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        let home = temp.join("state")?
+        assert refusal(project, "", ["input"], []) == "usage: SANGULUM_BUILD_HOME is not set"
+        assert refusal(project, "relative/state", ["input"], []) == "usage: SANGULUM_BUILD_HOME must be an absolute path, got `relative/state`"
+        for (name, value, message) in [
+            ("BLOOD_CC", "", "BLOOD_CC is not set"),
+            ("BLOOD_CC", "clang", "BLOOD_CC must be an absolute path, got `clang`"),
+            ("SANGULUM_BLOOD_V1_PATH", "", "SANGULUM_BLOOD_V1_PATH is not set"),
+            ("SANGULUM_BLOOD_V1_PATH", "/bin:", "every entry of SANGULUM_BLOOD_V1_PATH must be an absolute path, got `/bin:`"),
+            ("SANGULUM_BLOOD_V1_PATH", "/absent", "no entry of SANGULUM_BLOOD_V1_PATH has the program `env`, got `/absent`"),
+        ] {
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(name, value)?) } {
+                assert refusal(project, home, ["input"], []) == "usage: $message"
+            }
+        }
+        assert !std.sys.Fs.exists(home)?
+    }
+}
+
+test "a state directory in the project, its checkout or its Git metadata is refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let repository = temp.join("repository")?
+        let project = "$repository/nested/project"
+        write(project, "input", "content")?
+        commit(repository)?
+        let _ = git(repository, ["worktree", "add", "--quiet", "../worktree"])?
+        let worktree = temp.join("worktree")?
+        std.sys.Fs.symlink(repository, temp.join("link")?)?
+        std.sys.Fs.symlink("$project/not/yet", temp.join("dangling")?)?
+        // Git status cannot see a newly created empty state directory.
+        let original = describe(repository)?
+        let linked = describe(worktree)?
+        let cases: Vec<(str, str, Vec<str>)> = [
+            (project.clone(), project.clone(), [project.clone(), "$project/a/b", temp.join("dangling")?]),
+            (project.clone(), repository.clone(), [
+                repository.clone(), "$repository/nested", "$repository/nested/../state", temp.join("link")?, temp.join("link/state")?,
+            ]),
+            (project.clone(), "$repository/.git", ["$repository/.git", "$repository/.git/state", temp.join("link/.git/state")?]),
+            ("$worktree/nested/project", worktree.clone(), ["$worktree/state"]),
+            ("$worktree/nested/project", "$repository/.git", ["$repository/.git/state", "$repository/.git/worktrees/worktree/state"]),
+        ]
+        for (source, place, homes) in cases {
+            for home in homes {
+                assert refusal(source, home, ["input"], [])
+                    == "usage: SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout, but `$home` leads into `$place`"
+            }
+        }
+        assert describe(repository)? == original
+        assert describe(worktree)? == linked
+        for checkout in [repository.clone(), worktree] {
+            assert git(checkout, ["status", "--porcelain", "--ignored"])? == ""
+        }
+    }
+}
+
+test "the state directory is created with its parents, privately and without a link" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        std.sys.Fs.symlink("real/state", temp.join("link")?)?
+        assert perform(project, temp.join("link")?, ["true"], ["input"], [])?.exit_code == 0
+        for dir in ["real", "real/state", "real/state/runs"] { assert std.sys.Fs.lstat(temp.join(dir)?)?.mode & 0o777 == 0o700 }
+        write(temp.path(), "file", "")?
+        assert refusal(project, temp.join("file")?, ["input"], []).starts_with("usage: cannot use the state directory SANGULUM_BUILD_HOME, see `")
+        std.sys.Fs.make_dir_all(temp.join("linked")?)?
+        std.sys.Fs.symlink(project, temp.join("linked/runs")?)?
+        assert refusal(project, temp.join("linked")?, ["input"], []).starts_with("usage: SANGULUM_BUILD_HOME must not lie below `${temp.join("linked/runs/.git")?}`")
+        assert std.sys.Fs.list(project)?.map { entry => entry.name.clone() } == [".git", "input"]
+        std.sys.Fs.make_dir_all(temp.join("plain")?)?
+        std.sys.Fs.make_dir_all(temp.join("elsewhere")?)?
+        std.sys.Fs.symlink("../elsewhere", temp.join("plain/runs")?)?
+        assert refusal(project, temp.join("plain")?, ["input"], []).starts_with("usage: cannot use the state directory SANGULUM_BUILD_HOME, see `")
+        assert std.sys.Fs.list(temp.join("elsewhere")?)?.is_empty()
+        for mode in ["777", "750", "701"] {
+            write(temp.path(), "open $mode/runs/1-2/kept", "foreign")?
+            let opened = temp.join("open $mode")?
+            call("chmod", [mode.clone(), "$opened/runs"])?
+            let before = describe(opened)?
+            assert refusal(project, opened, ["input"], [])
+                == "usage: SANGULUM_BUILD_HOME must keep its runs private, but `$opened/runs` is open to other users, so remove their access or choose another directory"
+            assert describe(opened)? == before
+        }
+        write(temp.path(), "occupied/runs", "foreign")?
+        assert refusal(project, temp.join("occupied")?, ["input"], []).starts_with("usage: cannot use the state directory SANGULUM_BUILD_HOME, see `")
+        assert std.sys.Fs.read_text(temp.join("occupied/runs")?)? == "foreign"
+    }
+}
+
+/// Everything at and below `path`, one line for each entry. The time of the last change reveals even a
+/// file that was created and removed again.
+fn describe(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines: Vec<str> = []
+    let waiting: Vec<str> = [path.clone()]
+    loop {
+        let next = waiting.pop() catch { NotFound => return lines }
+        let entry = std.sys.Fs.lstat(next)?
+        let content = match entry.kind {
+            .File => std.text.show(std.sys.Fs.read(next)?),
+            .Symlink => std.sys.Fs.read_link(next)?,
+            _ => "",
+        }
+        lines.push("$next ${std.text.show(entry.kind)} ${entry.mode} ${entry.changed.ns} $content")
+        if entry.kind != .Dir { continue }
+        for child in std.sys.Fs.list(next)? { waiting.push(std.path.join(next, child.name)) }
+    }
+}
+
+/// Whether recovery would take over the run `id`. Leaves it as it was.
+priv fn can_claim(runs: str, id: str) -> bool needs { Handover, std.sys.Fs } {
+    let .Some(claim) = claim_run(runs, id) else { return false }
+    leave(move claim)
+    true
+}
+
+/// Writes the program `name` into `dir`.
+fn install(dir: str, name: str, text: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    write(dir, name, text)?
+    let command = std.sys.command("chmod")
+    for arg in ["700", std.path.join(dir, name)] { std.sys.arg(mut command, arg) }
+    let _ = std.sys.Process.run(command)?
+}
+
+/// An Engine that only counts its calls.
+priv fn install_counter(temp: std.test.TempDir) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    install(temp.path(), "counter", "#!/bin/sh\necho >> \"$$0.calls\"\nexit 1\n")?
+    temp.join("counter")?
+}
+
+/// Creates the file `path` with the right record of the run `id`.
+priv fn sign(path: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, describe_owner(id, std.sys.Fs.stat_fd(file)?))?
+}
+
+/// Overwrites the file `path`, which stays the same file.
+priv fn overwrite(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}
+
+/// Runs `program` with `args`.
+priv fn call(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    let _ = std.sys.Process.run(command)?
+}
+
+test "recovery neither changes nor reports what is not proved to be a run" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let runs = create_root(home)?
+        let outside = temp.join("outside")?
+        write(outside, "home/v1/kept", "foreign")?
+        // A right record in the right place. Every case below differs from it in one thing.
+        sign(temp.join("control/1-9/owner")?, "1-9")?
+        assert can_claim(temp.join("control")?, "1-9")
+        let control = std.sys.Fs.lstat(temp.join("control/1-9/owner")?)?
+        assert std.sys.Fs.read_text(temp.join("control/1-9/owner")?)? == "sangulum-build run 1\n1-9\n${control.dev}:${control.inode}\n"
+        for id in [
+            "2-1", "2-2", "2-3", "2-4", "2-6", "2-7", "2-8", "4-1", "4-2", "4-3", "5-2", "5-3", "6-2", "6-3",
+            // Names that no run has.
+            "other", "3-", "+3-1",
+        ] { sign("$runs/$id/owner", id)? }
+        // A record that is empty, cut off, too long, of another run, of another format or of another file.
+        let changes: Vec<(str, str, str)> = [
+            ("2-1", "sangulum-build run 1\n2-1\n", ""), ("2-2", "sangulum", ""), ("2-3", "\n2-3\n", "\n2-3\n\n"), ("2-4", "2-4", "2-5"),
+            ("2-6", "run 1", "run 2"), ("2-7", ":", ":1"), ("2-8", ":", "1:"),
+        ]
+        for (id, right, wrong) in changes {
+            let record = std.sys.Fs.read_text("$runs/$id/owner")?
+            assert record.contains(right)
+            overwrite("$runs/$id/owner", if wrong.is_empty() && id == "2-1" { "" } else { record.replace(right, wrong) })?
+        }
+        for (file, content) in [
+            ("notes", "foreign"), ("9-9", "foreign"),
+            // No record: a name proves nothing, whatever the Engine thinks of the directory.
+            ("1-2/home/kept", "foreign"), ("1-3/home/v1/kept", "foreign"), ("1-4/.home.lock", ""),
+            // A right record beside something that no run holds.
+            ("4-1/notes", "foreign"), ("4-2/home/v1/x", ""), ("4-2/home/notes", "foreign"),
+            // Wrong types.
+            ("5-1/owner/kept", "foreign"), ("5-2/home", "foreign"), ("5-3/home/v1", "foreign"),
+            // Links are added below.
+            ("6-1/home/v1/kept", "foreign"),
+        ] { write(runs, file, content)? }
+        std.sys.Fs.create_dir(std.path.join(runs, "1-1"))?
+        std.sys.Fs.create_dir(std.path.join(runs, "6-3/home"))?
+        sign("$outside/record", "6-1")?
+        // A link to a directory that is a perfect run apart from its place.
+        let forged = temp.join("forged")?
+        sign("$forged/owner", "8-2")?
+        std.sys.Fs.make_dir_all("$forged/home/v1")?
+        for (target, link) in [("$outside/record", "6-1/owner"), ("$outside/home", "6-2/home"), ("$outside/home/v1", "6-3/home/v1"), (outside.clone(), "8-1"), (forged.clone(), "8-2")] {
+            std.sys.Fs.symlink(target, std.path.join(runs, link))?
+        }
+        // A whole run that was copied and then used for other files, and a record with a second name.
+        sign(temp.join("whole/7-2/owner")?, "7-2")?
+        assert can_claim(temp.join("whole")?, "7-2")
+        call("cp", ["-a", temp.join("whole/7-2")?, runs.clone()])?
+        write(runs, "7-2/home/v1/kept", "foreign")?
+        sign("$runs/7-3/owner", "7-3")?
+        call("ln", ["$runs/7-3/owner", temp.join("second name")?])?
+        // Names that are not UTF-8.
+        call("sh", ["-c", "cd \"$$1\" && mkdir \"$$(printf '\\377')\" && touch \"4-3/$$(printf '\\377')\"", "sh", runs.clone()])?
+        write(runs, "7-1/home/kept", "foreign")?
+        call("mkfifo", ["$runs/7-1/owner"])?
+        let names = list_runs(home)?
+        let before = names.map { name => describe(std.path.join(runs, name))? }
+        let foreign = describe(outside)?
+        let imitated = describe(forged)?
+        for name in names { assert !can_claim(runs, name) }
+        let counter = install_counter(temp)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", counter)?) } {
+            let client = sangulum_build.engine.connect()?
+            defer client.close()?
+            recover(client, runs)?
+        }
+        assert !std.sys.Fs.exists("$counter.calls")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert list_runs(home)? == names
+        assert names.map { name => describe(std.path.join(runs, name))? } == before
+        assert describe(outside)? == foreign
+        assert describe(forged)? == imitated
+        for dir in [runs.clone(), "$runs/4-3"] { assert std.sys.Fs.list_lossless(dir)?.invalid.len() == 1 }
+    }
+}
+
+/// Puts a file into a run in use and, if `linked`, a link to `outside` in the place of its `home`.
+priv fn meddle(run: Run, outside: str, linked: bool) -> bool
+    needs { Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.sys.IoError } {
+    let dir = run.claim.dir
+    write(dir, "notes", "foreign")?
+    if linked {
+        run.client.clear("$dir/home", .Close) { true }?
+        std.sys.Fs.remove_tree("$dir/home")?
+        std.sys.Fs.symlink(outside, "$dir/home")?
+    }
+    true
+}
+
+test "a run is removed but not what somebody else put beside it" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let outside = temp.join("outside")?
+        write(outside, "v1/kept", "foreign")?
+        let foreign = describe(outside)?
+        provide { std.sys.Env.Overlay(with_home(temp.join("state")?)?) } {
+            for linked in [false, true] {
+                let run = begin(project, ["input"], [])?
+                let dir = run.claim.dir.clone()
+                let meddled = meddle(run, outside, linked) ?? false
+                let stopped = try { run.close()?; "removed" } catch {
+                    sangulum_build.Problem { code, message } => "$code: $message",
+                    sangulum_build.engine.Interrupted { .. } => "interrupted",
+                }
+                assert meddled
+                assert stopped == "cleanup_failed: the run `$dir` was not removed: cannot use the state directory SANGULUM_BUILD_HOME, see `$dir`: Directory not empty"
+                assert std.sys.Fs.list(dir)?.map { entry => entry.name.clone() } == ["notes"]
+                assert std.sys.Fs.read_text("$dir/notes")? == "foreign"
+            }
+        }
+        assert describe(outside)? == foreign
+    }
+}
+
+/// What can take the place of the run in `dir`, which has been moved to `aside`.
+priv fn replace_run(kind: str, dir: str, aside: str, outside: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if kind == "link to it" { return std.sys.Fs.symlink(aside, dir)? }
+    write(dir, "home/sentinel", "foreign")?
+    write(dir, "home/v1/sentinel", "foreign")?
+    let owner = std.path.join(dir, "owner")
+    match kind {
+        "link" => {
+            std.sys.Fs.remove_tree(std.path.join(dir, "home"))?
+            std.sys.Fs.symlink(outside, std.path.join(dir, "home"))?
+        },
+        "moved owner" => std.sys.Fs.rename(std.path.join(aside, "owner"), owner)?,
+        "new owner" => std.sys.Fs.write(owner, std.sys.Fs.read(std.path.join(aside, "owner"))?)?,
+        "hard link" => {
+            let command = std.sys.command("ln")
+            for arg in [std.path.join(aside, "owner"), owner] { std.sys.arg(mut command, arg) }
+            let _ = std.sys.Process.run(command)?
+        },
+        _ => {},
+    }
+}
+
+/// Moves the run aside, puts something else in its place, runs `close` on it and compares both.
+priv fn assert_kept(kind: str, move claim: Claim, client: sangulum_build.engine.Client, outside: str, aside: str)
+    needs { Machine, std.test.Asserts } fails { std.sys.IoError } {
+    let dir = claim.dir.clone()
+    let before: Vec<Vec<str>> = try {
+        std.sys.Fs.rename(dir, aside)?
+        replace_run(kind, dir, aside, outside)?
+        [describe(dir)?, describe(aside)?, describe(outside)?]
+    } catch {
+        std.sys.IoError { .. } => [],
+        std.sys.Nonzero { .. } => [],
+    }
+    let stopped = try { remove_run(move claim, client, .Close)?; "removed" } catch {
+        sangulum_build.Problem { code, message } => "$code: $message",
+        sangulum_build.engine.Interrupted { .. } => "interrupted",
+    }
+    assert before.len() == 3
+    assert stopped == "cleanup_failed: the run `$dir` was not removed: the state directory SANGULUM_BUILD_HOME was changed: `$dir/home` is not the one that this request made or found"
+    assert [describe(dir)?, describe(aside)?, describe(outside)?] == before
+}
+
+test "a directory that took the place of a run is left alone and so is the run" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let runs = temp.join("runs")?
+        std.sys.Fs.create_dir(runs)?
+        let outside = temp.join("outside")?
+        write(outside, "v1/kept", "foreign")?
+        let counter = install_counter(temp)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", counter)?) } {
+            let client = sangulum_build.engine.connect()?
+            defer client.close()?
+            for kind in ["directory", "link", "link to it", "new owner", "moved owner", "hard link"] {
+                assert_kept(kind, create_run(runs)?, client, outside, temp.join("aside of $kind")?)?
+            }
+        }
+        assert !std.sys.Fs.exists("$counter.calls")?
+    }
+}
+
+/// The real Engine, which writes down its operations. After OP it runs the script `OP` beside it, but
+/// only once, and starts a new list. If OP is `busy`, it does so while it refuses the next `list`.
+priv const SWAPPER: str = r#"#!/bin/sh
+if [ "$2" = list ] && [ -e "$0.busy" ]; then
+    mv "$0.busy" "$0.done"; sh "$0.done"; mv "$0.calls" "$0.before"; echo busy >> "$0.calls"
+    echo '{"schema_version":1,"operation":"list","ok":false,"error":{"code":"busy","message":"in use"}}'
+    exit 1
+fi
+"$(cat "$0.real")" "$@"
+status=$?
+if [ -e "$0.$2" ]; then mv "$0.$2" "$0.done"; sh "$0.done"; mv "$0.calls" "$0.before"; fi
+echo "$2" >> "$0.calls"
+exit $status
+"#
+
+priv fn install_swapper(temp: std.test.TempDir) -> str needs { Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    let path = install_counter(temp)?
+    std.sys.Fs.write(path, std.bytes.of_str(SWAPPER))?
+    std.sys.Fs.write("$path.real", std.bytes.of_str(std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
+    path
+}
+
+test "a swap during the cleanup by the Engine stops the removal" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let swapper = install_swapper(temp)?
+        provide { std.sys.Env.Overlay(with_home(home)?.set("SANGULUM_ENGINE", swapper)?) } {
+            for (operation, recovered) in [("list", false), ("gc", false), ("list", true), ("gc", true), ("busy", false), ("busy", true)] {
+                let name = "$operation $recovered"
+                let foreign = temp.join("foreign of $name")?
+                for file in ["home/sentinel", "home/v1/sentinel", "owner"] { write(foreign, file, "foreign")? }
+                let expected = describe("$foreign/home")?
+                let aside = temp.join("aside of $name")?
+                let run = begin(project, ["input"], [])?
+                let dir = run.claim.dir.clone()
+                let script = "mv '$dir' '$aside' && mv '$foreign' '$dir'\n"
+                let prepared = (try std.sys.Fs.write("$swapper.$operation", std.bytes.of_str(script))).is_ok()
+                if recovered {
+                    abandon(move run)
+                    let client = sangulum_build.engine.connect()?
+                    defer client.close()?
+                    recover(client, std.path.join(home, "runs"))?
+                } else {
+                    let stopped = try { run.close()?; "removed" } catch {
+                        sangulum_build.Problem { code, message } => "$code: $message",
+                        sangulum_build.engine.Interrupted { .. } => "interrupted",
+                    }
+                    assert stopped == "cleanup_failed: the run `$dir` was not removed: the state directory SANGULUM_BUILD_HOME was changed: `$dir/home` is not the one that this request made or found"
+                }
+                assert prepared
+                assert describe("$dir/home")? == expected.map { line => line.replace(foreign, dir) }
+                assert std.sys.Fs.read_text("$dir/owner")? == "foreign"
+                assert std.sys.Fs.read_text("$swapper.calls")? == "$operation\n"
+                assert std.sys.Fs.list(aside)?.map { entry => entry.name.clone() } == ["home", "owner"]
+            }
+        }
+        assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0
+        assert list_runs(home)?.len() == 6
+    }
+}
+
+/// The real Engine. If a file is named after the operation, something else takes the place of the run while it
+/// works. `busy` and `hang` do so instead of the operation: the first is an answer, the second none. `copy`
+/// does so after it and leaves a copy of the whole run. Without another call there is no file `calls`.
+priv const REPLACING: str = r#"#!/bin/sh
+echo "$2" >> "$0.calls"
+if [ ! -e "$0.$2" ]; then exec "$(cat "$0.real")" "$@"; fi
+mode=$(cat "$0.$2")
+rm "$0.$2"
+if [ "$mode" = copy ]; then "$(cat "$0.real")" "$@" > "$0.answer"; fi
+run=$(dirname "$SANGULUM_HOME")
+mv "$run" "$0.aside"
+if [ "$mode" = copy ]; then cp -a "$0.aside" "$run"; else mv "$0.foreign" "$run"; fi
+printf %s "$run" > "$0.run"
+rm "$0.calls"
+sh "$0.show" > "$0.before"
+if [ "$mode" = copy ]; then cat "$0.answer"; exit 0; fi
+if [ "$mode" = hang ]; then echo > "$0.hangs"; exec sleep 60; fi
+echo "{\"schema_version\":1,\"operation\":\"$2\",\"ok\":false,\"error\":{\"code\":\"busy\",\"message\":\"in use\"}}"
+exit 1
+"#
+
+/// Prints everything about the run that was moved aside and about what took its place.
+priv const LISTING: str = r#"find "$(dirname "$0")/wrapper.aside" "$(cat "$(dirname "$0")/wrapper.run")" -printf '%p %y %m %s %n %C@ %l\n' | sort"#
+
+test "a run that is replaced while the Engine works is not used any more" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let wrapper = install_wrapper(temp, REPLACING)?
+        std.sys.Fs.write("$wrapper.show", std.bytes.of_str(LISTING))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", wrapper)?), Raised("$wrapper.hangs", .Term) } {
+            for operation in ["prepare", "fork", "exec", "drop"] {
+                for mode in ["busy", "hang", "copy"] {
+                    let home = temp.join("state of $operation $mode")?
+                    for file in ["home/v1/sentinel", "home/sentinel", "owner"] { write("$wrapper.foreign", file, "foreign")? }
+                    std.sys.Fs.write("$wrapper.$operation", std.bytes.of_str(mode))?
+                    let answer = refusal(project, home, ["input"], [])
+                    let run = std.sys.Fs.read_text("$wrapper.run")?
+                    let changed = "the state directory SANGULUM_BUILD_HOME was changed: `$run/home` is not the one that this request made or found"
+                    let trouble = "the run `$run` was not removed: $changed"
+                    let expected = if mode == "hang" { "interrupted by 15" } else { if "$operation $mode" == "drop copy" { "cleanup_failed: $trouble" } else { "usage: $changed" } }
+                    assert answer == expected
+                    assert std.sys.Stdio.Capture.stderr_text()?.ends_with("$trouble\n")
+                    assert !std.sys.Fs.exists("$wrapper.calls")?
+                    call("sh", ["-c", "sh \"$$1.show\" | cmp - \"$$1.before\"", "sh", wrapper.clone()])?
+                    // The Engine makes its bases read-only.
+                    call("chmod", ["-R", "u+w", temp.path()])?
+                    for file in ["aside", "foreign", "hangs"] { std.sys.Fs.remove_tree("$wrapper.$file")? }
+                }
+            }
+        }
+    }
+}
+
+/// Puts `foreign` in the place of `dir` once: instead of the first attempt to remove `home`, after `home` was
+/// removed, after `owner` was removed or after the environment of a command was made.
+layer Swapping(move step: str, move dir: str, move foreign: str): std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        let due = (step == "attempt" || step == "home") && std.sys.Fs.exists(foreign)?
+        if step != "attempt" || !due { std.sys.Fs.remove_tree(path)? }
+        if due { swap(dir, foreign)? }
+        if step == "attempt" && due { fail std.sys.io(.NotEmpty, path) }
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.remove(path)?
+        if step == "owner" && path.ends_with("/owner") { swap(dir, foreign)? }
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        std.sys.Fs.create_dir_mode(path, mode)?
+        if step == "environment" && path.ends_with("/tmp/home") { swap(dir, foreign)? }
+    }
+    ..
+}
+
+priv fn swap(dir: str, foreign: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(dir, "$dir.aside")?
+    std.sys.Fs.rename(foreign, dir)?
+}
+
+test "nothing is changed in a directory that took the place of a run" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        provide { std.sys.Env.Overlay(with_home(temp.join("state")?)?) } {
+            for step in ["environment", "home"] {
+                let foreign = temp.join("foreign")?
+                write(foreign, "owner", "foreign")?
+                let run = begin(project, ["input"], [])?
+                let dir = run.claim.dir.clone()
+                let stopped = try {
+                    if step == "home" {
+                        swap(dir, foreign)?
+                        let _ = import(run.client, run.claim, project, [])?
+                    } else {
+                        provide { Swapping(step.clone(), dir.clone(), foreign) } { let _ = run.execute(["true"], ["input"], [])? }
+                    }
+                    "accepted"
+                } catch {
+                    sangulum_build.Problem { message, .. } => message,
+                    sangulum_build.engine.Interrupted { .. } => "interrupted",
+                    std.sys.IoError { path, .. } => path,
+                }
+                run.close() ?? ()
+                assert stopped == "the state directory SANGULUM_BUILD_HOME was changed: `$dir/home` is not the one that this request made or found"
+                assert std.sys.Fs.list(dir)?.map { entry => entry.name.clone() } == ["owner"]
+                assert std.sys.Fs.read_text("$dir/owner")? == "foreign"
+                assert std.sys.Fs.exists("$dir.aside/home/v1")?
+            }
+        }
+    }
+}
+
+test "each step of a removal proves again that the run is still there" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let runs = create_root(temp.join("state")?)?
+        let counter = install_counter(temp)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", counter)?) } {
+            let client = sangulum_build.engine.connect()?
+            defer client.close()?
+            for (step, files, kept) in [
+                ("attempt", "home owner", "owner"), ("home", "home owner", "owner"), ("home", "owner", "owner"), ("owner", "", ""),
+            ] {
+                let foreign = temp.join("foreign of $step")?
+                std.sys.Fs.create_dir(foreign)?
+                for file in files.split(" ") { if !file.is_empty() { write(foreign, file, "foreign")? } }
+                let claim = create_run(runs)?
+                let dir = claim.dir.clone()
+                let stopped = "nothing"
+                provide { Swapping(step.clone(), dir.clone(), foreign) } {
+                    stopped = try { remove_run(move claim, client, .Close)?; "removed" } catch {
+                        sangulum_build.Problem { message, .. } => message,
+                        sangulum_build.engine.Interrupted { .. } => "interrupted",
+                    }
+                }
+                assert stopped == "the run `$dir` was not removed: the state directory SANGULUM_BUILD_HOME was changed: `$dir/home` is not the one that this request made or found"
+                let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }
+                assert std.text.join(names, " ") == files
+                for name in names { assert std.sys.Fs.read_text("$dir/$name")? == "foreign" }
+                let left = std.sys.Fs.list("$dir.aside")?.map { entry => entry.name.clone() }
+                assert std.text.join(left, " ") == kept
+            }
+        }
+        assert !std.sys.Fs.exists("$counter.calls")?
+    }
+}
+
+/// Puts a file at `path` in the moment in which a lock is taken.
+layer Meddled(move path: str, move content: str): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        std.sys.Fs.lock(fd, how)?
+        std.sys.Fs.write(path, std.bytes.of_str(content))?
+    }
+    ..
+}
+
+test "the proof is repeated after the lock is held" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let runs = temp.path().clone()
+        for name in ["notes", "owner"] {
+            let claim = create_run(runs)?
+            let id = claim.id.clone()
+            let path = std.path.join(claim.dir, name)
+            assert !can_claim(runs, id)
+            leave(move claim)
+            assert can_claim(runs, id)
+            let record = std.sys.Fs.read_text(std.path.join(runs, "$id/owner"))?
+            provide { Meddled(path, record.clone()) } { assert !can_claim(runs, id) }
+            assert std.sys.Fs.read_text(std.path.join(runs, "$id/$name"))? == record
+        }
+    }
+}
+
+test "runs that would hold the project, its checkout or its Git metadata are refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let home = temp.join("state")?
+        let runs = create_root(home)?
+        write(runs, "input", "content")?
+        write(runs, "1-2/input", "content")?
+        assert runs == std.path.join(home, "runs")
+        sign("$runs/1-2/owner", "1-2")?
+        let repository = std.path.join(runs, "repository")
+        write(repository, "input", "content")?
+        commit(repository)?
+        let worktree = temp.join("worktree")?
+        let _ = git(repository, ["worktree", "add", "--quiet", worktree.clone()])?
+        std.sys.Fs.symlink(home, temp.join("link")?)?
+        let before = describe(home)?
+        for (project, place) in [
+            (runs.clone(), runs.clone()), ("$runs/1-2", "$runs/1-2"), (repository.clone(), repository.clone()), (worktree, "$repository/.git"),
+        ] {
+            for state in [home.clone(), temp.join("link")?] {
+                assert refusal(project, state, ["input"], [])
+                    == "usage: SANGULUM_BUILD_HOME must keep its runs apart from the project and its Git checkout, but `$runs` is or holds `$place`"
+            }
+        }
+        assert describe(home)? == before
+        write(home, "project/input", "content")?
+        commit(std.path.join(home, "project"))?
+        assert perform(std.path.join(home, "project"), home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+    }
+}
+
+test "cache, job and output directories cannot contain a project or its Git metadata" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        for name in ["index", "objects", "jobs", "outputs"] {
+            let home = temp.join("state-$name")?
+            let project = "$home/$name/project"
+            write(project, "input", "source")?
+            commit(project)?
+            let worktree = temp.join("worktree-$name")?
+            let _ = git(project, ["worktree", "add", "--quiet", worktree.clone()])?
+            let before = describe(home)?
+            for dir in [project.clone(), worktree] {
+                assert refusal(dir, home, ["input"], []).starts_with("usage: SANGULUM_BUILD_HOME must keep its $name apart")
+            }
+            assert describe(home)? == before
+        }
+    }
+}
+
+test "job locks refuse links, pipes and directories replaced while waiting" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let store = ObjectStore { home: temp.path(), limit: 32 }
+        let jobs = temp.join("jobs")?
+        let other = temp.join("outside")?
+        std.sys.Fs.create_dir_mode(other, PRIVATE)?
+        std.sys.Fs.symlink(other, jobs)?
+        assert refused_job(store)
+        assert std.sys.Fs.list(other)?.is_empty()
+        std.sys.Fs.remove(jobs)?
+        std.sys.Fs.create_dir_mode(jobs, PRIVATE)?
+        let path = "$jobs/slot-0"
+        std.sys.Fs.symlink(other, path)?
+        assert refused_job(store)
+        std.sys.Fs.remove(path)?
+        call("mkfifo", [path.clone()])?
+        assert refused_job(store)
+        std.sys.Fs.remove(path)?
+        let owner = open_job(store, "slot-0")?
+        defer std.sys.Fs.close_quiet(move owner)
+        assert acquired(store, "slot-0", owner)?
+        let waiter = open_job(store, "slot-0")?
+        defer std.sys.Fs.close_quiet(move waiter)
+        assert !acquired(store, "slot-0", waiter)?
+        std.sys.Fs.rename(path, "$path.old")?
+        std.sys.Fs.create_dir_mode(path, PRIVATE)?
+        std.sys.Fs.lock(owner, .Unlock)?
+        assert (try acquired(store, "slot-0", waiter)).is_err()
+        let replacement = open_job(store, "slot-0")?
+        defer std.sys.Fs.close_quiet(move replacement)
+        assert acquired(store, "slot-0", replacement)?
+    }
+}
+
+priv fn refused_job(store: ObjectStore) -> bool needs { std.sys.Fs } {
+    let file = open_job(store, "slot-0") catch { std.sys.IoError { .. } => return true }
+    std.sys.Fs.close_quiet(move file)
+    false
+}
+
+test "a state directory below something that Blood applies to its actions is refused" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let cases: Vec<(str, str, str)> = [
+            ("workspace.blood", "workspace.blood", "Workspace {"), ("workspace.blood", "workspace.blood", "Workspace { members: [\"a\"] }\n"),
+            (".git", ".git/config", "[core]\n"), (".git", ".git", "gitdir: elsewhere\n"), (".git", ".git", "anything"),
+        ]
+        let number: u64 = 0
+        for (name, file, content) in cases {
+            for place in ["", "nested", "nested/state", "nested/state/runs"] {
+                number += 1
+                let above = std.path.normalize(temp.join("above-$number/$place")?)
+                write(above, file, content)?
+                let home = temp.join("above-$number/nested/state")?
+                let before = describe(temp.join("above-$number")?)?
+                let found = refusal(project, home, ["input"], [])
+                assert found == "usage: SANGULUM_BUILD_HOME must not lie below `$above/$name`, which Blood would apply to every action, so choose another directory"
+                assert describe(temp.join("above-$number")?)? == before
+            }
+        }
+        std.sys.Fs.symlink("nowhere", temp.join(".git")?)?
+        assert refusal(project, temp.join("state")?, ["input"], []).starts_with("usage: SANGULUM_BUILD_HOME must not lie below `${temp.join(".git")?}`")
+        assert !std.sys.Fs.exists(temp.join("state")?)?
+        std.sys.Fs.remove(temp.join(".git")?)?
+        write(temp.path(), "beside/.git/HEAD", "")?
+        write(temp.path(), "beside/workspace.blood", "Workspace {")?
+        assert perform(project, temp.join("state")?, ["true"], ["input"], [])?.exit_code == 0
+    }
+}
+
+/// The real Engine, whose answer to the operation OP is changed by the `sed` script `OP` beside it.
+priv const LIAR: str = r#"#!/bin/sh
+"$(cat "$0.real")" "$@" > "$0.answer"
+status=$?
+if [ -e "$0.$2" ]; then sed -E -f "$0.$2" "$0.answer"; else cat "$0.answer"; fi
+exit $status
+"#
+
+test "a wrong answer of the Engine is refused before a workspace is emptied" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        for file in ["input", "nested/committed"] { write(project, file, "content")? }
+        commit(project)?
+        let outside = temp.join("outside")?
+        write(outside, "sub/kept", "foreign")?
+        let liar = install_counter(temp)?
+        std.sys.Fs.write(liar, std.bytes.of_str(LIAR))?
+        std.sys.Fs.write("$liar.real", std.bytes.of_str(std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
+        let patch = with_home(temp.join("state")?)?.set("SANGULUM_ENGINE", liar)?
+        provide { std.sys.Env.Overlay(patch) } {
+            let run = begin(project, ["input"], [])?
+            defer run.close()?
+            let home = find_state(run)
+            let base = run.base.workspace.clone()
+            let object = std.path.parent(std.path.parent(base)?)?
+            write(home, "v1/file", "")?
+            for (target, link) in [(outside.clone(), "outside"), (base.clone(), "base")] { std.sys.Fs.symlink(target, "$home/v1/$link")? }
+            let before = describe(object)?
+            let foreign = describe(outside)?
+            let unreal = "which is not a real path in the state directory"
+            let cases: Vec<(str, str, str, str)> = [
+                ("fork", "name", "other", "`name` is `other`, expected `${run.claim.id}.1`"),
+                ("fork", "kind", "base", "`kind` is `base`, expected `branch`"),
+                ("fork", "state", "dropped", "`state` is `dropped`, expected `ready`"),
+                ("fork", "backend", "kvm", "`backend` is `kvm`, expected `directory`"),
+                ("fork", "parent_id", "other", "`parent_id` is `other`, expected `"),
+                ("fork", "id", "", "`id` is ``, which names no new object"),
+                ("fork", "workspace_path", base.clone(), "`$base` of the branch is not apart from `$base` of its base"),
+                ("fork", "workspace_path", "$base/nested", "`$base/nested` of the branch is not apart from `$base` of its base"),
+                ("fork", "workspace_path", "$object/data/db", "`$object/data/db` of the branch is not apart from `$object/data/db` of its base"),
+                ("fork", "workspace_path", object.clone(), "`$object` of the branch is not apart from `$base` of its base"),
+                ("fork", "workspace_path", "$home/v1", "`$home/v1` of the branch is not apart from `$base` of its base"),
+                ("fork", "workspace_path", "$home/v1/file", "`workspace_path` is `$home/v1/file`, which is not a directory"),
+                ("fork", "workspace_path", "$home/v1/absent", "`workspace_path` is `$home/v1/absent`, which is not a directory"),
+                ("fork", "BLOOD_DB", "$object/data/db", "`$object/data/db` of the branch is not apart from `$object/data/db` of its base"),
+                ("exec", "name", "other", "`name` is `other`, expected `"),
+                ("exec", "id", "other", "`id` is `other`, expected `"),
+                ("exec", "parent_id", "other", "`parent_id` is `other`, expected `"),
+                ("exec", "workspace_path", outside.clone(), "`workspace_path` is `$outside`, expected `$home/v1/"),
+                ("exec", "stdout_path", "$outside/sub/kept", "`stdout_path` is `$outside/sub/kept`, $unreal"),
+                ("exec", "stderr_path", "$home/v1/outside/sub/kept", "`stderr_path` is `$home/v1/outside/sub/kept`, $unreal"),
+                ("drop", "id", "other", "`id` is `other`, expected `"),
+                ("drop", "state", "ready", "`state` is `ready`, expected `dropped`"),
+            ]
+            for path in [outside.clone(), "$outside/sub", home.clone(), "$home/v1/outside", "$home/v1/outside/sub", "$home/v1/base", "$home/v1/../../../../outside", "$home/v1/", "v1", "/", ""] {
+                cases.push(("fork", "workspace_path", path.clone(), "`workspace_path` is `$path`, $unreal"))
+                cases.push(("fork", "TMPDIR", path.clone(), "`TMPDIR` is `$path`, $unreal"))
+            }
+            for (operation, key, value, message) in cases {
+                std.sys.Fs.write("$liar.$operation", std.bytes.of_str("s|\"$key\":\"[^\"]*\"|\"$key\":\"$value\"|g\n"))?
+                let answer = try { "exit ${run.execute(["true"], ["input"], [])?.exit_code}" } catch {
+                    sangulum_build.Problem { code, message } => "$code: $message",
+                    sangulum_build.engine.Interrupted { .. } => "interrupted",
+                }
+                std.sys.Fs.remove("$liar.$operation")?
+                assert answer.starts_with("engine_invalid_response: invalid Engine response: $message")
+                assert describe(object)? == before
+                assert describe(outside)? == foreign
+            }
+            std.sys.Fs.write("$liar.fork", std.bytes.of_str("s|^\\{|{\"added\":{\"id\":1},|\n"))?
+            assert run.execute(["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+        }
+        assert list_runs(temp.join("state")?)?.is_empty()
+    }
+}
+
+/// The private `SANGULUM_HOME` of `run`.
+priv fn find_state(run: Run) -> str { std.path.join(run.claim.dir, "home") }
+
+/// What the Engine lists in the state `home`, as it stands in the JSON of the response.
+priv fn list_objects(home: str) -> str needs { Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(std.sys.Env.var("SANGULUM_ENGINE") ?? "")
+    for arg in ["list", "--json"] { std.sys.arg(mut command, arg) }
+    let env = ["SANGULUM_HOME=$home", "PATH=${std.sys.Env.var("PATH") ?? ""}"]
+    command.env = .Some(env.to_vec())
+    let listed = std.sys.Process.run(command)?.stdout
+    listed[listed.find("\"objects\":") ?? 0..listed.find(",\"candidates\":") ?? 0].clone()
+}
+
+test "the Engine has nothing left after success and after failure" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            for code in ["0", "3"] {
+                let run = begin(project, ["input"], [])?
+                defer run.close()?
+                assert run.execute(["sh", "-c", "exit $code"], ["input"], [])?.exit_code == std.num.parse_i64(code)?
+                let state = find_state(run)
+                assert list_objects(state)?.contains("\"name\":\"${run.claim.id}\"")
+                run.client.clear(state, .Close) { true }?
+                assert list_objects(state)? == "\"objects\":[]"
+            }
+        }
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "two runs at the same time have their own names and do not disturb each other" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let home = temp.join("state")?
+        for name in ["first", "second"] {
+            write(temp.path(), "$name/input", name)?
+            commit(temp.join(name)?)?
+        }
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            let first = begin(temp.join("first")?, ["input"], [])?
+            defer first.close()?
+            if true {
+                let second = begin(temp.join("second")?, ["input"], [])?
+                defer second.close()?
+                assert first.claim.id != second.claim.id
+                assert list_runs(home)?.len() == 2
+                assert second.execute(["cat", "input"], ["input"], [])?.stdout.to_str()? == "second"
+            }
+            assert list_runs(home)? == [first.claim.id.clone()]
+            assert first.execute(["cat", "input"], ["input"], [])?.stdout.to_str()? == "first"
+        }
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+/// Raises `signal` as soon as the file `marker` exists, which a command creates.
+layer Raised(move marker: str, signal: std.sys.Signal): std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl, std.sys.Fs } {
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if std.sys.Fs.exists(marker)? { std.sys.Signals.Test.inject(signal) }
+        std.sys.Signals.try_recv(w)?
+    }
+    ..
+}
+
+/// Waits until `done`, which another process brings about.
+fn await(done: () -> bool) needs { std.sys.Clock, std.test.Asserts } {
+    let deadline = std.sys.Clock.now() + 5000000000
+    while !done() {
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+/// Whether the process whose ID is in the file `marker` has ended.
+fn has_ended(marker: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.num.parse_u64((std.sys.Fs.read_text(marker) ?? "").trim()) ?? 0
+    pid > 0 && (try std.sys.Process.kill(pid, 0)).is_err()
+}
+
+test "a signal stops the command, removes the run and is reported" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        for signal in [std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup] {
+            let marker = temp.join("started-${signal.number()}")?
+            provide { Raised(marker.clone(), signal) } {
+                let script = "sleep 60 & echo $$! > $marker.new; mv $marker.new $marker; wait"
+                assert refusal(project, home, ["input"], [], ["sh", "-c", script]) == "interrupted by ${signal.number()}"
+                assert list_runs(home)?.is_empty()
+                await() { has_ended(marker) }
+                assert refusal(project, home, ["input"], [], ["true"]) == "interrupted by ${signal.number()}"
+                assert list_runs(home)?.is_empty()
+            }
+        }
+    }
+}
+
+/// The real Engine. If a file is named after the operation, the client first starts a helper that works
+/// for about ten seconds. It adds files to the state and counts on in `beat`. If the file says `hang`, the client does nothing else.
+priv const HELPED: str = r#"#!/bin/sh
+if [ -e "$0.$2" ]; then
+    mode=$(cat "$0.$2")
+    rm "$0.$2"
+    mkdir -m 700 -p "$SANGULUM_HOME/v1" || exit 1
+    # A signal between truncation and write must not erase the last heartbeat.
+    ( i=0; while [ $i -lt 4000 ]; do i=$((i + 1)); echo > "$SANGULUM_HOME/v1/added.$i"; echo $i >> "$0.beat"; sleep 0.002; done ) > /dev/null 2>&1 &
+    while [ ! -s "$0.beat" ]; do sleep 0.002; done
+    if [ "$mode" = hang ]; then echo > "$0.hangs"; exec sleep 60; fi
+fi
+exec "$(cat "$0.real")" "$@"
+"#
+
+/// Installs `script`, which finds the path of the real Engine in the file `real` beside it.
+priv fn install_wrapper(temp: std.test.TempDir, script: str) -> str needs { Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    install(temp.path(), "wrapper", script)?
+    let path = temp.join("wrapper")?
+    std.sys.Fs.write("$path.real", std.bytes.of_str(std.sys.Env.var("SANGULUM_ENGINE") ?? ""))?
+    path
+}
+
+/// Whether nobody writes the file `beat` any more, which a live helper does every few milliseconds.
+priv fn has_stopped(beat: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let before = std.sys.Fs.read(beat)?
+    std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    !before.is_empty() && std.sys.Fs.read(beat)? == before
+}
+
+test "a helper of the Engine ends with its client and nothing of the run remains" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let wrapper = install_wrapper(temp, HELPED)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", wrapper)?) } {
+            for (operation, mode) in [("prepare", "hang"), ("fork", "hang"), ("exec", "hang"), ("drop", "hang"), ("list", "go on"), ("gc", "go on")] {
+                std.sys.Fs.write("$wrapper.$operation", std.bytes.of_str(mode))?
+                provide { Raised("$wrapper.hangs", .Term) } {
+                    let expected = if mode == "hang" { "interrupted by 15" } else { "accepted with 0" }
+                    assert refusal(project, home, ["input"], [], ["true"]) == expected
+                }
+                assert list_runs(home)?.is_empty()
+                assert has_stopped("$wrapper.beat")?
+                assert list_runs(home)?.is_empty()
+                std.sys.Fs.remove_tree("$wrapper.hangs")?
+                std.sys.Fs.remove("$wrapper.beat")?
+            }
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+/// The real Engine, which refuses the operation OP once if a file `OP` exists beside it. Notes each
+/// operation whose client leads a process group of its own.
+priv const REFUSING: str = r#"#!/bin/sh
+kill -0 -- -$$ && echo "$2" >> "$0.led"
+if [ -e "$0.$2" ]; then
+    rm "$0.$2"
+    echo "{\"schema_version\":1,\"operation\":\"$2\",\"ok\":false,\"error\":{\"code\":\"tool\",\"message\":\"no\"}}"
+    exit 1
+fi
+exec "$(cat "$0.real")" "$@"
+"#
+
+test "the result of a command stands if its workspace is not dropped" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let wrapper = install_wrapper(temp, REFUSING)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", wrapper)?) } {
+            for status in [0i64, 3] {
+                write(temp.path(), "wrapper.drop", "")?
+                let outcome = perform(project, home, ["sh", "-c", "cat input; cp input out; exit $status"], ["input"], ["out"])?
+                assert outcome.exit_code == status && outcome.stdout.to_str()? == "content"
+                assert outcome.outputs.len() == (if status == 0 { 1 } else { 0 })
+                assert !std.sys.Fs.exists("$wrapper.drop")?
+                assert list_runs(home)?.is_empty()
+            }
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let operations = "prepare\nfork\nexec\ndrop\nlist\ndrop\ngc\ngc\nlist\n"
+        assert std.sys.Fs.read_text("$wrapper.led")? == "$operations$operations"
+    }
+}
+
+/// Finds a new file in every state that is removed, as long as `marker` exists. If it happens only `once`,
+/// that ends with the first time.
+layer Crowded(move marker: str, once: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if path.ends_with("/home") && std.sys.Fs.exists(marker)? {
+            if once { std.sys.Fs.remove(marker)? }
+            fail std.sys.io(.NotEmpty, path)
+        }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
+}
+
+test "a removal is repeated while files appear and reported if it fails for good" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let marker = temp.join("marker")?
+        write(temp.path(), "marker", "")?
+        provide { Crowded(marker.clone(), true) } { assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0 }
+        assert list_runs(home)?.is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        write(temp.path(), "marker", "")?
+        provide { Crowded(marker.clone(), false), Hurried } {
+            let answer = refusal(project, home, ["input"], [], ["true"])
+            let run = "$home/runs/${list_runs(home)?[0]}"
+            let trouble = "the run `$run` was not removed: cannot use the state directory SANGULUM_BUILD_HOME, see `$run/home`: Directory not empty; a later request removes it"
+            assert answer == "cleanup_failed: $trouble"
+            assert std.sys.Stdio.Capture.stderr_text()? == "$trouble\n"
+        }
+        std.sys.Fs.remove(marker)?
+        assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0
+        assert list_runs(home)?.is_empty()
+        write(temp.path(), "marker", "")?
+        provide { Crowded(marker.clone(), false), Hurried, Raised(marker, .Hup) } {
+            assert refusal(project, home, ["input"], [], ["true"]) == "interrupted by 1"
+        }
+    }
+}
+
+/// Leaves a run as a process does that is killed: its lock is free, everything else is as it was.
+priv fn leave(move claim: Claim) needs { std.sys.Fs } {
+    let Claim { owner, lease, .. } = move claim
+    std.sys.Fs.lock(owner, .Unlock) ?? ()
+    std.sys.Fs.close_quiet(move owner)
+    std.sys.Fs.close_quiet(move lease)
+}
+
+priv fn abandon(move run: Run) needs { std.sys.Fs, std.sys.Signals } {
+    let Run { client, claim, .. } = move run
+    client.close() ?? ()
+    leave(move claim)
+}
+
+/// Opens a run, starts `command` in it as a client that nobody waits for and abandons the run.
+priv fn start(project: str, command: Vec<str>) -> std.sys.IoChild
+    needs { Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.sys.IoError } {
+    let run = begin(project, ["input"], [])?
+    defer abandon(move run)
+    let _ = run.client.fork(run.base, "started") { true }?
+    let client = std.sys.command(std.sys.Env.var("SANGULUM_ENGINE") ?? "")
+    for arg in ["exec", "started", "--json", "--"] { std.sys.arg(mut client, arg) }
+    for arg in command { std.sys.arg(mut client, arg) }
+    let env = ["SANGULUM_HOME=${find_state(run)}", "PATH=${std.sys.Env.var("PATH") ?? ""}"]
+    client.env = .Some(env.to_vec())
+    std.sys.spawn_io(client, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+/// Makes the time pass 40 times as fast, so that nobody waits for the end of a timeout.
+layer Hurried: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() * 40 }
+    ..
+}
+
+test "the next request removes the run of a killed process as soon as its command has ended" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let marker = temp.join("started")?
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            let client = start(project, ["sh", "-c", "echo $$$$ > $marker.new; mv $marker.new $marker; exec sleep 60"])?
+            defer client.abort()
+            await() { std.sys.Fs.exists(marker) ?? false }
+            let abandoned = list_runs(home)?
+            assert abandoned.len() == 1
+            provide { Hurried } { assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content" }
+            assert list_runs(home)? == abandoned
+            std.sys.Process.kill(client.pid().to_u64(), 9)?
+            assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+            assert list_runs(home)?.is_empty()
+            await() { has_ended(marker) }
+        }
+    }
+}
+
+test "a run that is still in use holds up no other one" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let marker = temp.join("started")?
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            let used = start(project, ["sh", "-c", "echo $$$$ > $marker.new; mv $marker.new $marker; exec sleep 60"])?
+            defer used.abort()
+            await() { std.sys.Fs.exists(marker) ?? false }
+            let kept = list_runs(home)?
+            provide { Hurried } { abandon(move begin(project, ["input"], [])?) }
+            assert list_runs(home)?.len() == 2
+            let client = sangulum_build.engine.connect()?
+            defer client.close()?
+            provide { Hurried } { recover(client, std.path.join(home, "runs"))? }
+            assert list_runs(home)? == kept
+            let run = "$home/runs/${kept[0]}"
+            let line = "the run `$run` was not removed: the state `$run/home` is still in use; a later request removes it\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "$line$line"
+        }
+    }
+}
+
+/// Counts its calls and never answers.
+priv const SILENT: str = r#"#!/bin/sh
+echo "$2" >> "$0.calls"
+exec sleep 60
+"#
+
+test "an Engine that hangs costs a recovery no more than its limit for all runs" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let runs = create_root(home)?
+        for _ in 0..3 {
+            let claim = create_run(runs)?
+            defer leave(move claim)
+            write(claim.dir, "home/v1/file", "")?
+        }
+        let before = describe(home)?
+        let wrapper = install_wrapper(temp, SILENT)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_ENGINE", wrapper)?), Hurried } {
+            let client = sangulum_build.engine.connect()?
+            defer client.close()?
+            let start = std.sys.Clock.now()
+            recover(client, runs)?
+            assert std.sys.Clock.now() - start < 2 * RECOVERY_TIMEOUT_NS
+        }
+        assert std.sys.Fs.read_text("$wrapper.calls")? == "list\n"
+        let lines: Vec<str> = []
+        for name in list_runs(home)? {
+            let reason = if lines.is_empty() { "`$wrapper` did not answer `list` in time" } else { "no time was left for it" }
+            lines.push("the run `$runs/$name` was not removed: $reason; a later request removes it\n")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == std.text.join(lines, "")
+        assert describe(home)? == before
+    }
+}
+
+/// Signal entry into prepare, then wait for the test to release or interrupt the client.
+priv const WAITING: str = r#"#!/bin/sh
+echo "$2" > "$0.started"
+while [ ! -e "$0.go" ]; do sleep 0.01; done
+exec "$(cat "$0.real")" "$@"
+"#
+
+/// Lets `wrapper` import `project` into a new run in `runs`, whose process is then gone.
+priv fn import_late(wrapper: str, project: str, runs: str) -> std.sys.IoChild
+    needs { Machine } fails { std.sys.IoError } {
+    let claim = create_run(runs)?
+    defer leave(move claim)
+    let home = "${claim.dir}/home"
+    std.sys.Fs.create_dir_mode(home, PRIVATE)?
+    let client = std.sys.command(wrapper)
+    for arg in ["--json", "prepare", "--source", project.clone(), "--rev", "HEAD", "--name", "late"] { std.sys.arg(mut client, arg) }
+    let env = ["SANGULUM_HOME=$home", "PATH=${std.sys.Env.var("PATH") ?? ""}"]
+    client.env = .Some(env.to_vec())
+    std.sys.spawn_io(client, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+test "a client that has not touched anything yet holds the run of its killed process" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let client = import_late(install_wrapper(temp, WAITING)?, project, create_root(home)?)?
+        defer client.abort()
+        let run = "$home/runs/${list_runs(home)?[0]}"
+        let before = describe(run)?
+        provide { Hurried } { assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content" }
+        assert std.sys.Stdio.Capture.stderr_text()? == "the run `$run` was not removed: the state `$run/home` is still in use; a later request removes it\n"
+        assert describe(run)? == before
+        write(temp.path(), "wrapper.go", "")?
+        assert client.wait_within(20000000000)? == .Some(.Code(0))
+        assert std.sys.Fs.exists("$run/home/v1")?
+        assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+test "recovery retries a busy prepare and removes only idle owned runs after interruption" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let runs = create_root(home)?
+        let wrapper = install_wrapper(temp, WAITING)?
+        let foreign = provide { std.sys.Stdio.Capture } {
+            let client = import_late(wrapper, project, runs)?
+            defer client.abort()
+            await() { (std.sys.Fs.read_text("$wrapper.started") ?? "") == "prepare\n" }
+            let busy = "$runs/${list_runs(home)?[0]}"
+            let before = describe(busy)?
+            // A copy of the owner's record in another directory is not proof of ownership.
+            write(runs, "1-2/owner", std.sys.Fs.read("$busy/owner")?)?
+            write(runs, "1-2/home/v1/keep", "foreign")?
+            let foreign = describe("$runs/1-2")?
+            let warning = "the run `$busy` was not removed: the state `$busy/home` is still in use; a later request removes it\n"
+            for _ in 0..2 {
+                let idle = create_run(runs)?
+                let dir = idle.dir.clone()
+                leave(move idle)
+                provide { Hurried } { assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content" }
+                assert !std.sys.Fs.exists(dir)?
+                assert describe(busy)? == before && describe("$runs/1-2")? == foreign
+            }
+            assert std.sys.Stdio.Capture.stderr_text()? == "$warning$warning"
+            foreign
+        }
+        assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert list_runs(home)? == ["1-2"]
+        assert describe("$runs/1-2")? == foreign
+    }
+}
+
+test "a command inherits the lease of its own run and nothing from outside of it" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        // The same request also takes the lease of this run, but gives it back before its own run begins.
+        leave(move create_run(create_root(home)?)?)
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            let run = begin(project, ["input"], [])?
+            defer run.close()?
+            let dir = run.claim.dir.clone()
+            assert list_runs(home)? == [run.claim.id.clone()]
+            let listing = run.execute(["ls", "-l", "/proc/self/fd"], ["input"], [])?.stdout.to_str()?
+            let places: Vec<str> = []
+            for line in listing.lines() {
+                if line.contains(" -> ") { places.push(line.split(" -> ")[1].clone()) }
+            }
+            assert places.contains(dir) && !places.contains("$dir/owner")
+            for place in places {
+                assert place == dir || place == "/dev/null" || ["$dir/home/", "/proc/", "pipe:"].any { start => place.starts_with(start) }
+            }
+        }
+    }
+}
+
+test "the next request removes a run in whatever state its process was killed" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        let runs = create_root(home)?
+        let stages: Vec<Vec<str>> = [[], ["home"], ["home", "home/v1"]]
+        for dirs in stages {
+            let claim = create_run(runs)?
+            defer leave(move claim)
+            for dir in dirs { std.sys.Fs.create_dir_mode(std.path.join(claim.dir, dir), PRIVATE)? }
+        }
+        assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0
+        assert list_runs(home)?.is_empty()
+        provide { std.sys.Env.Overlay(with_home(home)?) } {
+            let run = begin(project, ["input"], [])?
+            defer abandon(move run)
+            assert run.execute(["false"], ["input"], [])?.exit_code == 1
+        }
+        assert list_runs(home)?.len() == 1
+        assert perform(project, home, ["true"], ["input"], [])?.exit_code == 0
+        assert list_runs(home)?.is_empty()
+    }
+}
+
+/// Settings of a caller that change what Blood builds or skip its tests if they reach it.
+priv fn hostile_settings(temp: std.test.TempDir) -> std.sys.EnvPatch fails { std.Malformed, std.sys.IoError } {
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in [
+        ("BLOOD_CPU", "native"), ("BLOOD_NO_VERDICT_CACHE", "0"), ("BLOOD_JOBS", "1"), ("BLOOD_TOOLCHAIN_AUTO", "1"),
+        ("LC_ALL", "C.UTF-8"), ("SOURCE_DATE_EPOCH", "2"), ("BLOOD_TOOLCHAIN", "0.0.1"), ("CPATH", "/absent"), ("SANGULUM_HOME", "relative"),
+    ] { patch = patch.set(name, value)? }
+    for name in ["HOME", "TMPDIR", "BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "XDG_CACHE_HOME", "SANGULUM_OUTPUT_DIR"] {
+        patch = patch.set(name, temp.join("hostile/$name")?)?
+    }
+    patch
+}
+
+test "a command has exactly the environment of the recipe" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write(project, "input", "content")?
+        commit(project)?
+        let home = temp.join("state")?
+        provide { std.sys.Env.Overlay(hostile_settings(temp)?) } {
+            let printed = perform(project, home, ["env"], ["input"], [])?.stdout.to_str()?.trim().split("\n")
+            assert printed.len() == RECIPE.len()
+            for line in [
+                "BLOOD_CPU=generic", "BLOOD_JOBS=2", "BLOOD_OFFLINE=1", "BLOOD_NO_VERDICT_CACHE=1", "SOURCE_DATE_EPOCH=1", "BLOOD_TOOLCHAIN_AUTO=0", "LC_ALL=C",
+            ] { assert printed.contains(line) }
+            for i in 0..printed.len() {
+                let (name, source) = RECIPE[i]
+                assert printed[i].starts_with("$name=")
+                let value = printed[i][name.len() + 1..]
+                match source {
+                    .ToolPath => assert Option.Some(value.clone()) == std.sys.Env.var("SANGULUM_BLOOD_V1_PATH"),
+                    .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
+                    .Home | .Engine => assert value.starts_with("$home/runs/"),
+                    .Fixed(fixed) => assert value == fixed,
+                }
+            }
+            assert perform(project, home, ["sh", "-c", "ls -A $$HOME; ls -A $$TMPDIR"], ["input"], [])?.stdout.to_str()? == "home\n"
+        }
+        assert !std.sys.Fs.exists(temp.join("hostile")?)?
+    }
+}
+
+/// What `script` prints and writes to `build/core` with the files of the diamond fixture's `core`.
+priv fn build_core(project: str, home: str, script: str) -> (Vec<u8>, str)
+    needs { Machine, std.test.Asserts } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
+    let outcome = perform(project, home, ["sh", "-c", script.clone()], ["package.blood", "package.lock", "src/core.blood"], ["build/core"])?
+    assert outcome.exit_code == 0
+    (outcome.outputs[0].view_of().to_vec(), outcome.stdout.to_str()?)
+}
+
+test "settings of the caller change neither a program nor the tests that run" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        for file in ["package.blood", "package.lock", "src/core.blood"] { write(project, file, std.sys.Fs.read("fixtures/diamond/$file")?)? }
+        commit(project)?
+        let script = "blood --frozen build diamond.core.main --dev -o build/core >&2 && blood --frozen test --json src/core.blood"
+        let (program, report) = build_core(project, temp.join("state")?, script)?
+        let counters = "\"executed\":2,\"cached\":0,\"passed\":2,\"failed\":0,"
+        assert report.contains(counters)
+        provide { std.sys.Env.Overlay(hostile_settings(temp)?) } {
+            let (other_program, other_report) = build_core(project, temp.join("other")?, script)?
+            assert other_program == program
+            assert other_report.contains(counters)
+        }
+    }
+}
+
+test "fingerprints use the actual pinned tools of a workspace or decline reuse" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+        let plan = sangulum_build.graph.expand(graph, "core")?
+        let completed: Map<str, sangulum_build.verify.Artifact> = Map.new()
+        provide { std.sys.Env.Overlay(with_home(project.home)?) } {
+            let run = open(project.dir, graph.manifest.targets, plan)?
+            defer run.close()?
+            assert plan[0].kind == .Build && plan[1].kind == .Test
+            assert fingerprint(run, plan[1], completed).is_none()
+            let key = fingerprint(run, plan[0], completed)
+            let store_path = run.tools.path.split(":").all { dir => dir.starts_with("/nix/store/") }
+            if run.tools.compiler.starts_with("/nix/store/") && store_path {
+                assert key.is_some()
+                write(project.dir, "src/core.blood", "later edit")?
+                provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("BLOOD_CPU", "native")?.set("OS", "Windows_NT")?) } {
+                    assert fingerprint(run, plan[0], completed) == key
+                }
+            } else {
+                assert key.is_none()
+            }
+        }
+        // The test fixture prepends a writable directory containing a fake Blood.
+        provide { std.sys.Env.Overlay(sangulum_build.verify.environment(project)?) } {
+            let run = open(project.dir, graph.manifest.targets, plan)?
+            defer run.close()?
+            assert fingerprint(run, plan[0], completed).is_none()
+        }
+    }
+}

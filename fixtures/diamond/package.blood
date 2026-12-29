@@ -1,0 +1,6 @@
+Package {
+    name: "diamond"
+    toolchain: "0.0.26"
+    src: "src"
+    caps: [.Env, .Stdio]
+}

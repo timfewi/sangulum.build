@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "targets": {
+    "first": {
+      "rule": "blood-program",
+      "entry": "example.first.main",
+      "inputs": ["package.blood", "package.lock", "src/first.blood"],
+      "tests": ["src/first.blood"],
+      "outputs": ["build/first"],
+      "deps": ["second"]
+    },
+    "second": {
+      "rule": "blood-program",
+      "entry": "example.second.main",
+      "inputs": ["package.blood", "package.lock", "src/second.blood"],
+      "tests": ["src/second.blood"],
+      "outputs": ["build/second"],
+      "deps": ["first"]
+    }
+  }
+}

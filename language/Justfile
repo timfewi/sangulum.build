@@ -1,0 +1,50 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
+
+import? '.githooks/local.just'
+
+[private]
+default:
+    @printf '%s  ·  just <recipe>\n' "${PWD##*/}"
+    @just --list --unsorted --list-heading ''
+
+# ── Development ───────────────────────────────────────────────────────────────
+
+# Run the program; forwards arguments to it.
+[group('Development')]
+start *args:
+    @blood --frozen run -- "$@"
+
+# Run Blood tests; accepts targets and filters such as -k TEXT.
+[group('Development')]
+test *args:
+    @blood --frozen test "$@"
+
+# Build the native program at build/sangulum-lang.
+[group('Development')]
+build *args:
+    @mkdir -p build
+    @blood --frozen build -o build/sangulum-lang "$@"
+
+# ── Checks ────────────────────────────────────────────────────────────────────
+
+# Run the local fast profile when installed, otherwise check the Blood package.
+[group('Checks')]
+check *args:
+    @if test -f .githooks/checks/config.json; then \
+        checkflow fast "$@"; \
+    else \
+        blood --frozen check && blood --frozen lint && blood --frozen test "$@"; \
+    fi
+
+# Run the same offline checks as CI, independent of local hooks.
+[group('Checks')]
+ci:
+    @biome format biome.json examples benchmarks
+    @blood --frozen check
+    @blood --frozen lint
+    @BLOOD_NO_VERDICT_CACHE=1 blood --frozen test
+    @just build
+    @python3 -B tools/test_cli.py -v
+    @python3 -B tools/test_benchmark.py -v
+    @python3 -B tools/benchmark.py summary

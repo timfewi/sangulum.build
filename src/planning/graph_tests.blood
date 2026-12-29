@@ -1,0 +1,235 @@
+namespace sangulum_build.graph
+
+/// A target with the package files and its own source as inputs and one output.
+priv fn target(name: str, deps: Vec<str>, output: str) -> sangulum_build.manifest.Target {
+    sangulum_build.manifest.Target {
+        name: name.clone(),
+        rule: .BloodProgram,
+        entry: "demo.main",
+        inputs: ["package.blood", "package.lock", "src/$name.blood"],
+        tests: ["src/$name.blood"],
+        outputs: [output.clone()],
+        deps: deps.clone(),
+    }
+}
+
+/// Why the graph of `targets` is refused, if it is.
+priv fn refusal(targets: Vec<sangulum_build.manifest.Target>) -> Option<sangulum_build.Problem> {
+    (try resolve(sangulum_build.manifest.Manifest { targets: targets.clone() })).err()
+}
+
+/// Resolves targets given by name and dependencies. Names and dependencies must be sorted.
+fn graph_of(targets: Vec<(str, Vec<str>)>) -> Graph fails { sangulum_build.Problem } {
+    resolve(sangulum_build.manifest.Manifest { targets: targets.map { it => target(it.0, it.1, "build/${it.0}") } })?
+}
+
+/// Requires that the graph is refused with exactly this problem.
+priv fn assert_refused(targets: Vec<(str, Vec<str>)>, code: str, message: str) needs { std.test.Asserts } {
+    assert (try graph_of(targets)).err() == .Some(sangulum_build.problem(code, message))
+}
+
+priv fn assert_missing(targets: Vec<(str, Vec<str>)>, user: str, absent: str) needs { std.test.Asserts } {
+    assert_refused(targets, "missing_dependency", "target `$user` depends on `$absent`, but the manifest has no such target")
+}
+
+priv fn assert_cycle(targets: Vec<(str, Vec<str>)>, cycle: str) needs { std.test.Asserts } {
+    assert_refused(targets, "cycle", "dependencies form a cycle: $cycle")
+}
+
+/// What `resolve` says about independent targets `a`, `b` and so on with these outputs.
+priv fn collision(outputs: Vec<str>) -> Option<sangulum_build.Problem> {
+    let targets: Vec<sangulum_build.manifest.Target> = []
+    for i in 0..outputs.len() { targets.push(target(["a", "b", "c", "d"][i], [], outputs[i])) }
+    refusal(targets)
+}
+
+priv fn assert_collision(outputs: Vec<str>, message: str) needs { std.test.Asserts } {
+    assert collision(outputs) == .Some(sangulum_build.problem("output_collision", message))
+}
+
+priv fn ids(actions: Vec<Action>) -> Vec<str> { actions.map { action => action.id.clone() } }
+
+/// Requires that no action repeats and that each comes after all that it needs.
+priv fn assert_ordered(actions: Vec<Action>) needs { std.test.Asserts } {
+    let seen = Set.new<str>()
+    for action in actions {
+        for need in action.needs { assert seen.contains(need) }
+        assert seen.insert(action.id.clone())
+    }
+}
+
+test "a missing dependency names both targets" {
+    assert_missing([("app", ["absent"])], "app", "absent")
+    assert_missing([("a", []), ("b", ["a", "c"]), ("d", ["b"])], "b", "c")
+    assert_missing([("Lib", []), ("app", ["lib"])], "app", "lib")
+}
+
+test "the first of several missing dependencies in name order is reported" {
+    assert_missing([("a", ["x", "y"]), ("b", ["w"])], "a", "x")
+}
+
+test "a cycle is reported in dependency order from its smallest target" {
+    assert_cycle([("a", ["a"])], "a -> a")
+    assert_cycle([("a", ["b"]), ("b", ["a"])], "a -> b -> a")
+    assert_cycle([("a", ["d"]), ("b", ["a"]), ("c", ["b"]), ("d", ["c"])], "a -> d -> c -> b -> a")
+}
+
+test "a cycle is reported without the targets that lead to it or follow it" {
+    assert_cycle([("a", ["d"]), ("b", ["c", "e"]), ("c", ["d"]), ("d", ["b"]), ("e", [])], "b -> c -> d -> b")
+    assert_cycle([("a", ["c"]), ("b", []), ("c", ["b", "c"])], "c -> c")
+}
+
+test "one of several cycles is reported" {
+    assert_cycle([("a", ["b"]), ("b", ["a"]), ("c", ["d"]), ("d", ["c"])], "a -> b -> a")
+    assert_cycle([("a", ["b", "c"]), ("b", ["a"]), ("c", ["a"])], "a -> b -> a")
+}
+
+test "equal and nested outputs collide" {
+    assert_collision(["build/x", "build/x"], "output `build/x` of target `a` collides with output `build/x` of target `b`")
+    assert_collision(["build/x", "build/x/y/z"], "output `build/x` of target `a` collides with output `build/x/y/z` of target `b`")
+    assert_collision(["build/x/y", "build/x"], "output `build/x` of target `b` collides with output `build/x/y` of target `a`")
+    assert_collision(["build", "out", "build/x"], "output `build` of target `a` collides with output `build/x` of target `c`")
+}
+
+test "a name that sorts between nested outputs does not hide their collision" {
+    let message = "output `build/x` of target `a` collides with output `build/x/y` of target `d`"
+    assert_collision(["build/x", "build/x-1", "build/x.1", "build/x/y"], message)
+}
+
+test "outputs that only share a prefix do not collide" {
+    assert collision(["build/a", "build/ab", "build/a-b", "build/b/a"]) == .None
+    assert collision(["build/a/x", "build/a/y", "build/A/x", "a"]) == .None
+}
+
+test "missing dependencies come before cycles and cycles before collisions" {
+    let first = target("a", [], "build/x")
+    let looped = target("b", ["b"], "build/x")
+    let absent = target("c", ["absent"], "build/x")
+    let refusals = [
+        refusal([first.clone(), looped.clone(), absent]),
+        refusal([first.clone(), looped]),
+        refusal([first, target("b", [], "build/x")]),
+    ]
+    let codes: Vec<str> = []
+    for reason in refusals {
+        if reason is .Some(problem) { codes.push(problem.code.clone()) }
+    }
+    assert codes == ["missing_dependency", "cycle", "output_collision"]
+}
+
+test "an action has the commands, files and needs of its target" {
+    let lib = target("lib", [], "build/lib")
+    let app = sangulum_build.manifest.Target {
+        entry: "demo.app.main",
+        inputs: ["data.txt", "package.blood", "package.lock", "src/app.blood", "src/more.blood"],
+        tests: ["src/app.blood", "src/more.blood"],
+        ..target("app", ["lib"], "out/bin/app")
+    }
+    let actions = expand(resolve(sangulum_build.manifest.Manifest { targets: [app, lib] })?, "app")?
+    let inputs: Vec<str> = ["data.txt", "package.blood", "package.lock", "src/app.blood", "src/lib.blood", "src/more.blood"]
+    assert ids(actions) == ["app:test", "lib:build", "lib:test", "app:build"]
+    assert actions[0] == Action {
+        id: "app:test",
+        target: "app",
+        kind: .Test,
+        needs: [],
+        inputs: inputs.clone(),
+        outputs: [],
+        command: ["blood", "--frozen", "test", "src/app.blood", "src/more.blood"],
+    }
+    assert actions[3] == Action {
+        id: "app:build",
+        target: "app",
+        kind: .Build,
+        needs: ["lib:build", "lib:test"],
+        inputs,
+        outputs: ["out/bin/app"],
+        command: ["blood", "--frozen", "build", "demo.app.main", "--dev", "-o", "out/bin/app"],
+    }
+}
+
+/// `-` sorts before `:`, so the actions of `a-b` come before those of `a`.
+test "ties are broken by ID and not by target name" {
+    let actions = expand(graph_of([("a", []), ("a-b", []), ("top", ["a", "a-b"])])?, "top")?
+    assert ids(actions) == ["a-b:build", "a-b:test", "a:build", "a:test", "top:build", "top:test"]
+    assert actions[4].needs == ["a-b:build", "a-b:test", "a:build", "a:test"]
+    assert actions[4].inputs == ["package.blood", "package.lock", "src/a-b.blood", "src/a.blood", "src/top.blood"]
+}
+
+test "needs come before the smallest ID" {
+    let actions = expand(graph_of([("a", ["z"]), ("m", ["z"]), ("top", ["a", "m"]), ("z", [])])?, "top")?
+    assert ids(actions) == ["a:test", "m:test", "top:test", "z:build", "z:test", "a:build", "m:build", "top:build"]
+    assert_ordered(actions)
+    assert actions[7].needs == ["a:build", "a:test", "m:build", "m:test"]
+    assert actions[7].inputs == ["package.blood", "package.lock", "src/a.blood", "src/m.blood", "src/top.blood", "src/z.blood"]
+}
+
+test "a plan has only the closure of its target" {
+    let graph = graph_of([("a", []), ("b", ["a"]), ("c", ["a"]), ("d", ["b"])])?
+    assert ids(expand(graph, "a")?) == ["a:build", "a:test"]
+    assert ids(expand(graph, "c")?) == ["a:build", "a:test", "c:build", "c:test"]
+    assert ids(expand(graph, "d")?) == ["a:build", "a:test", "b:build", "b:test", "d:build", "d:test"]
+}
+
+test "an unknown target is refused" {
+    let graph = graph_of([("app", [])])?
+    for case in [("App", "`App`"), ("", "``"), ("app:build", "`app:build`"), ("a\u{1b}", "\"a\\u001b\"")] {
+        let message = "the manifest has no target ${case.1}"
+        assert (try expand(graph, case.0)).err() == .Some(sangulum_build.problem("unknown_target", message))
+    }
+}
+
+/// A chain of targets that own the same files. The last one is the end of all dependencies.
+priv fn chain(length: u64, end: Vec<str>) -> sangulum_build.manifest.Manifest {
+    let targets = Vec.from_fn(length) { i =>
+        let deps: Vec<str> = if i + 1 < length { ["t${100_001 + i}"] } else { end.clone() }
+        sangulum_build.manifest.Target { inputs: ["src/all.blood"], ..target("t${100_000 + i}", deps, "build/$i") }
+    }
+    sangulum_build.manifest.Manifest { targets }
+}
+
+test "a deep chain does not exhaust the stack" {
+    let actions = expand(resolve(chain(5000, []))?, "t100000")?
+    assert actions.len() == 10_000
+    assert_ordered(actions)
+    assert actions[9999].id == "t100000:build"
+    let .Some(problem) = (try resolve(chain(5000, ["t100000"]))).err() else { return assert false }
+    assert problem.code == "cycle"
+    assert problem.message.split(" -> ").len() == 5001
+    assert problem.message.ends_with("t104999 -> t100000")
+}
+
+test "a target may have thousands of dependencies" {
+    let targets: Vec<(str, Vec<str>)> = []
+    let names: Vec<str> = []
+    for i in 100_000..103_000 {
+        names.push("t$i")
+        targets.push(("t$i", []))
+    }
+    targets.push(("top", names))
+    let actions = expand(graph_of(targets)?, "top")?
+    assert actions.len() == 6002
+    assert_ordered(actions)
+    assert actions[6000].id == "top:build"
+    assert actions[6000].needs.len() == 6000
+    assert actions[6000].inputs.len() == 3003
+}
+
+/// Each layer depends on both targets of the next one, so there are 2^40 paths through the graph.
+test "shared dependencies are expanded once" {
+    let targets: Vec<(str, Vec<str>)> = []
+    for i in 10..50 {
+        let deps: Vec<str> = if i < 49 { ["l${i + 1}-a", "l${i + 1}-b"] } else { [] }
+        targets.push(("l$i-a", deps.clone()))
+        targets.push(("l$i-b", deps))
+    }
+    let actions = expand(graph_of(targets)?, "l10-a")?
+    assert actions.len() == 158
+    assert_ordered(actions)
+    assert actions[157].inputs.len() == 81
+}
+
+test "users are the direct dependents of each target in name order" {
+    let graph = graph_of([("a", ["d"]), ("b", ["a", "d"]), ("c", ["d"]), ("d", []), ("e", [])])?
+    assert users(graph) == [[1], [], [], [0, 1, 2], []]
+}

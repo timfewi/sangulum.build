@@ -1,0 +1,239 @@
+namespace sangulum_lang
+
+@derive(std.Json)
+priv struct Replay {
+    side: str,
+    base: Impact,
+    branch: Impact,
+    merged: Impact,
+    branch_added: Vec<Edit>,
+    branch_removed: Vec<Edit>,
+    added: Vec<Edit>,
+    removed: Vec<Edit>,
+}
+
+@derive(std.Json)
+priv struct MergeReport {
+    verdict: Verdict,
+    reason: str,
+    checks: Vec<Replay>,
+}
+
+priv fn stop_merge(verdict: Verdict, move reason: str) -> MergeReport {
+    MergeReport { verdict, reason, checks: [] }
+}
+
+priv fn sorted_rules(move nodes: Vec<Declaration>) -> Vec<Declaration> {
+    nodes.sort_by_key { node => node.name.clone() }
+    for n in mut nodes {
+        n.rule.inputs.sort()
+        n.rule.tests.sort()
+        n.rule.deps.sort()
+    }
+    nodes
+}
+
+priv fn same_rule(a: Rule, b: Rule) -> bool {
+    a.rule == b.rule && a.entry == b.entry && a.tests == b.tests && a.outputs == b.outputs
+}
+
+// Compare consumer paths with the other snapshot in manifest direction.
+priv fn changed_edges(path: Vec<str>, other: Graph, op: str) -> Vec<Edit> {
+    let changes: Vec<Edit> = []
+    let ids = Map.new<str, u64>()
+    for i in 0..other.targets.len() { ids.insert(other.targets[i].name.clone(), i) }
+    for i in 1..path.len() {
+        let .Some(index) = ids.lookup(path[i]) else { continue }
+        if !other.targets[index].deps.contains(path[i - 1]) {
+            changes.push(Edit { op: op.clone(), target: path[i].clone(), dependency: path[i - 1].clone() })
+        }
+    }
+    changes
+}
+
+priv fn replay(side: str, rule: Obligation, base: Graph, branch: Graph, merged: Graph) -> Replay {
+    let before = check_impact(base, rule.changed, rule.allowed_targets)
+    let own = check_impact(branch, rule.changed, rule.allowed_targets)
+    let after = check_impact(merged, rule.changed, rule.allowed_targets)
+    let branch_added = changed_edges(own.path, base, "add_dependency")
+    let branch_removed = changed_edges(before.path, branch, "remove_dependency")
+    let added = changed_edges(after.path, base, "add_dependency")
+    let removed = changed_edges(before.path, merged, "remove_dependency")
+    Replay { side: side.clone(), base: before, branch: own, merged: after, branch_added, branch_removed, added, removed }
+}
+
+priv fn merge_verdict(checks: Vec<Replay>) -> Verdict {
+    let verdict: Verdict = .Proved
+    for check in checks {
+        for v in [check.base.verdict, check.branch.verdict, check.merged.verdict] {
+            if v == .Invalid { return .Invalid }
+            if v == .Unknown { verdict = .Unknown }
+            if v == .Refuted && verdict == .Proved { verdict = .Refuted }
+        }
+    }
+    verdict
+}
+
+// All four snapshots have been validated and sorted by name. Source changes
+// are complete, independently supplied path lists for the two branches.
+priv fn merge_check(base: Vec<Declaration>, left: Vec<Declaration>, right: Vec<Declaration>, merged: Vec<Declaration>,
+    first: Obligation, second: Obligation) -> MergeReport {
+    for file in first.changed {
+        if second.changed.contains(file) { return stop_merge(.Invalid, "both edits change '$file'") }
+    }
+    if base.len() != left.len() || base.len() != right.len() || base.len() != merged.len() {
+        return stop_merge(.Unknown, "target membership changed")
+    }
+    for i in 0..base.len() {
+        let name = base[i].name
+        if name != left[i].name || name != right[i].name || name != merged[i].name {
+            return stop_merge(.Unknown, "target membership changed near '$name'")
+        }
+        let b = base[i].rule
+        let l = left[i].rule
+        let r = right[i].rule
+        let m = merged[i].rule
+        if b.inputs != l.inputs || b.inputs != r.inputs || b.inputs != m.inputs {
+            return stop_merge(.Unknown, "input ownership changed on '$name'")
+        }
+        if !same_rule(b, l) && !same_rule(b, r) && !same_rule(l, r) {
+            return stop_merge(.Invalid, "conflicting rules on '$name'")
+        }
+        if !same_rule(b, l) || !same_rule(b, r) || !same_rule(b, m) {
+            return stop_merge(.Unknown, "unmodeled rule change on '$name'")
+        }
+        // Three-way set merge. A removed edge stays removed, and new edges
+        // from either branch must be present in the candidate.
+        let expected = Set.new<str>()
+        for dep in l.deps {
+            if !b.deps.contains(dep) || r.deps.contains(dep) { let _ = expected.insert(dep.clone()) }
+        }
+        for dep in r.deps {
+            if !b.deps.contains(dep) { let _ = expected.insert(dep.clone()) }
+        }
+        for dep in m.deps {
+            if !expected.contains(dep) { return stop_merge(.Invalid, "unexpected edge '$name' -> '$dep'") }
+        }
+        for dep in expected.items_view() {
+            if !m.deps.contains(dep) { return stop_merge(.Invalid, "missing edge '$name' -> '$dep'") }
+        }
+    }
+    let original = as_graph(base)
+    let candidate = as_graph(merged)
+    let checks: Vec<Replay> = [
+        replay("left", first, original, as_graph(left), candidate),
+        replay("right", second, original, as_graph(right), candidate),
+    ]
+    MergeReport { verdict: merge_verdict(checks), reason: "", checks }
+}
+
+priv fn read_policy(text: str, mut r: Reader) -> Obligation fails { Fault } {
+    expect(text, mut r, '{', "{")?
+    let rule = Obligation { changed: [], allowed_targets: [] }
+    let seen = Set.new<str>()
+    loop {
+        r.field = quoted(text, mut r)?
+        if !seen.insert(r.field.clone()) { fail problem(r, text, "duplicate policy field") }
+        expect(text, mut r, ':', ":")?
+        if r.field == "changed" { rule.changed = strings(text, mut r)? }
+        else if r.field == "allowed_targets" { rule.allowed_targets = strings(text, mut r)? }
+        else { fail problem(r, text, "unknown policy field") }
+        if take_byte(text, mut r, '}') { break }
+        expect(text, mut r, ',', ",")?
+    }
+    if seen.len() != 2 { fail problem(r, text, "incomplete policy") }
+    rule
+}
+
+priv fn snapshot(path: str) -> Vec<Declaration> needs { std.sys.Fs } fails { Fault, std.sys.IoError, std.Malformed } {
+    sorted_rules(read_manifest(std.sys.Fs.read_text(path)?)?)
+}
+
+// A cycle prevents both obligation checks. After validation has established
+// resolved edges, follow one residual dependency per node until a repeat.
+// Drop the tail so every reported edge belongs to the same closed walk.
+priv fn cycle_reason(base: Vec<Declaration>, nodes: Vec<Declaration>) -> str {
+    let reason = "merged graph violates acyclicity for both obligations"
+    let ids = Map.new<str, u64>()
+    let original = Map.new<str, u64>()
+    for i in 0..nodes.len() { ids.insert(nodes[i].name.clone(), i) }
+    for i in 0..base.len() { original.insert(base[i].name.clone(), i) }
+    let users: Vec<Vec<u64>> = Vec.filled(nodes.len(), [])
+    for i in 0..nodes.len() {
+        for dep in nodes[i].rule.deps {
+            let .Some(id) = ids.lookup(dep) else { return reason }
+            users[id].push(i)
+        }
+    }
+    let counts = cycle_residue(users, nodes.map { n => n.rule.deps.len() })
+    let at: u64 = 0
+    while at < counts.len() && counts[at] == 0 { at += 1 }
+    if at == counts.len() { return reason }
+    let seen = Vec.filled(nodes.len(), nodes.len())
+    let walk: Vec<u64> = []
+    while seen[at] == nodes.len() {
+        seen[at] = walk.len()
+        walk.push(at)
+        for dep in nodes[at].rule.deps {
+            let .Some(next) = ids.lookup(dep) else { return reason }
+            if counts[next] > 0 { at = next; break }
+        }
+    }
+    let start = seen[at]
+    walk.push(at)
+    let edges: Vec<str> = []
+    for i in start..(walk.len() - 1) {
+        let target = nodes[walk[i]].name
+        let dep = nodes[walk[i + 1]].name
+        let added = match original.lookup(target) {
+            .Some(index) => !base[index].rule.deps.contains(dep)
+            .None => true
+        }
+        let label = if added { "added " } else { "" }
+        edges.push("${label}${target} -> $dep")
+    }
+    "$reason (${std.text.join(edges, ", ")})"
+}
+
+priv fn check_candidate(base: Vec<Declaration>, left: Vec<Declaration>, right: Vec<Declaration>,
+    text: str, first: Obligation, second: Obligation) -> MergeReport fails { Fault } {
+    let nodes = sorted_rules(decode_manifest(text)?)
+    if (try validate_rules(nodes)) is .Err(issue) {
+        if issue.field == "graph" && issue.reason == "dependency cycle" {
+            return stop_merge(.Invalid, cycle_reason(base, nodes))
+        }
+        fail issue
+    }
+    merge_check(base, left, right, nodes, first, second)
+}
+
+priv fn check_command(args: Vec<str>, text: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError, std.Malformed } {
+    let r = Reader {}
+    if args[0] == "impact" && args.len() == 2 {
+        let policy = read_policy(text, mut r)?
+        space(text, mut r)
+        if r.at != text.len() { fail problem(r, text, "trailing input") }
+        let result = check_impact(as_graph(snapshot(args[1])?), policy.changed, policy.allowed_targets)
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        return verdict_code(result.verdict)
+    }
+    if args[0] != "merge" || args.len() != 5 { fail fault("", "command", 0, "expected impact FILE or merge BASE LEFT RIGHT MERGED") }
+    expect(text, mut r, '[', "[")?
+    let left = read_policy(text, mut r)?
+    expect(text, mut r, ',', ",")?
+    let right = read_policy(text, mut r)?
+    expect(text, mut r, ']', "]")?
+    space(text, mut r)
+    if r.at != text.len() { fail problem(r, text, "trailing input") }
+    let result = check_candidate(snapshot(args[1])?, snapshot(args[2])?, snapshot(args[3])?, std.sys.Fs.read_text(args[4])?, left, right)?
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    verdict_code(result.verdict)
+}
+
+priv fn verdict_code(verdict: Verdict) -> u8 {
+    match verdict {
+        .Proved => 0
+        .Refuted => 1
+        _ => 2
+    }
+}

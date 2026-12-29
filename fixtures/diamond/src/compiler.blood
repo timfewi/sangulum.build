@@ -1,0 +1,22 @@
+/// Compiles an expression into instructions for a stack machine.
+namespace diamond.compiler
+
+/// Lists one instruction per line. The operands of an operator come before it.
+pub fn compile(tree: diamond.parser.Tree) -> str {
+    match tree {
+        .Number(value) => "push $value\n",
+        .Sum { left, right } => "${compile(left.view())}${compile(right.view())}add\n",
+        .Product { left, right } => "${compile(left.view())}${compile(right.view())}multiply\n",
+    }
+}
+
+/// Prints the compiled program.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, diamond.core.SyntaxError } {
+    let tree = diamond.parser.parse(diamond.core.input())?
+    std.sys.Stdio.write_out(compile(tree))?
+}
+
+test "operands come before their operator" {
+    let tree = diamond.parser.parse("2 * (3 + 4)")?
+    assert compile(tree) == "push 2\npush 3\npush 4\nadd\nmultiply\n"
+}

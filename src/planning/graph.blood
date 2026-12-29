@@ -1,0 +1,268 @@
+/// The action graph of a manifest: resolves dependencies, refuses graphs that cannot be built and
+/// expands a target into ordered actions. Nothing here touches the file system.
+namespace sangulum_build.graph
+
+/// A manifest whose dependencies exist and form no cycle and whose outputs do not collide.
+/// The lists refer to a target by its position in `manifest.targets`.
+pub struct Graph {
+    pub manifest: sangulum_build.manifest.Manifest,
+    /// The direct dependencies of each target.
+    priv deps: Vec<Vec<u64>>,
+    /// All targets, each after its dependencies.
+    priv order: Vec<u64>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind {
+    Build
+    Test
+}
+
+/// One command of a plan. Every list except `command` is sorted bytewise.
+@derive(Eq, Show, std.Json)
+pub struct Action {
+    pub id: str,
+    pub target: str,
+    pub kind: Kind,
+    /// IDs of the actions that must succeed first.
+    pub needs: Vec<str>,
+    /// Every file that the command may read: those of the target and of all that it depends on.
+    pub inputs: Vec<str>,
+    pub outputs: Vec<str>,
+    /// The literal arguments, starting with the program.
+    pub command: Vec<str>,
+}
+
+/// An action that is not written out yet. `target` is a position in the manifest.
+priv struct Step {
+    id: str,
+    target: u64,
+    kind: Kind,
+}
+
+/// What the targets of a closure may read. `sets` holds for each target positions in `files`, which
+/// is sorted.
+priv struct Inputs {
+    files: Vec<str>,
+    sets: Vec<std.BitSet>,
+}
+
+/// Checks the graph of the whole manifest: first that every dependency exists, then that there is
+/// no cycle, then that no outputs collide. The manifest is sorted, so the order in which its author
+/// declared things does not decide which one of several faults is reported.
+pub fn resolve(move manifest: sangulum_build.manifest.Manifest) -> Graph fails { sangulum_build.Problem } {
+    let deps = find_deps(manifest.targets)?
+    let order = sort_by_needs(deps)
+    if order.len() < deps.len() {
+        let names = find_cycle(deps, order).map { at => manifest.targets[at].name.clone() }
+        names.push(names[0].clone())
+        fail sangulum_build.problem("cycle", "dependencies form a cycle: ${std.text.join(names, " -> ")}")
+    }
+    check_collisions(manifest.targets)?
+    Graph { manifest, deps, order }
+}
+
+/// The actions that build and test the target `name` and everything that it depends on. Each comes
+/// after its needs. Among those that could come next, the one with the smallest ID does.
+pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Problem } {
+    let targets = graph.manifest.targets
+    let root = find_target(graph, name)?
+    let closure = find_closure(graph, root)
+    let inputs = find_inputs(graph, closure)
+    let steps = list_steps(targets, closure)
+    let needs = find_needs(graph, steps)
+    let actions: Vec<Action> = []
+    for at in sort_by_needs(needs) {
+        let step = steps[at]
+        let target = targets[step.target]
+        actions.push(Action {
+            id: step.id.clone(),
+            target: target.name.clone(),
+            kind: step.kind,
+            needs: needs[at].map { need => steps[need].id.clone() },
+            inputs: inputs.sets[step.target].to_vec().map { file => inputs.files[file].clone() },
+            outputs: if step.kind == .Build { target.outputs.clone() } else { [] },
+            command: command(target, step.kind),
+        })
+    }
+    actions
+}
+
+/// The position of the target that a caller asks for by name.
+pub fn find_target(graph: Graph, name: str) -> u64 fails { sangulum_build.Problem } {
+    find(graph.manifest.targets, name) catch {
+        NotFound => fail sangulum_build.problem("unknown_target", "the manifest has no target ${sangulum_build.manifest.quote(name)}"),
+    }
+}
+
+/// For each target of `graph` those that depend on it directly, sorted.
+pub fn users(graph: Graph) -> Vec<Vec<u64>> { find_users(graph.deps) }
+
+/// The fixed commands of each rule.
+priv fn command(target: sangulum_build.manifest.Target, kind: Kind) -> Vec<str> {
+    match (target.rule, kind) {
+        (.BloodProgram, .Build) => ["blood", "--frozen", "build", target.entry.clone(), "--dev", "-o", target.outputs[0].clone()],
+        (.BloodProgram, .Test) => {
+            let words: Vec<str> = ["blood", "--frozen", "test"]
+            words.append_cloned(target.tests)
+            words
+        },
+    }
+}
+
+priv fn find(targets: Vec<sangulum_build.manifest.Target>, name: str) -> u64 fails { NotFound } {
+    std.slice.binary_search_by(targets) { target => target.name.cmp(name) }?
+}
+
+/// Resolves the dependencies of each target to positions.
+priv fn find_deps(targets: Vec<sangulum_build.manifest.Target>) -> Vec<Vec<u64>> fails { sangulum_build.Problem } {
+    let deps: Vec<Vec<u64>> = []
+    for target in targets {
+        let found: Vec<u64> = []
+        for dep in target.deps {
+            found.push(find(targets, dep) catch {
+                NotFound => fail sangulum_build.problem("missing_dependency", "target `${target.name}` depends on `$dep`, but the manifest has no such target"),
+            })
+        }
+        deps.push(found)
+    }
+    deps
+}
+
+/// Reverses `needs`: lists for each position those that need it, sorted.
+priv fn find_users(needs: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let users: Vec<Vec<u64>> = Vec.filled(needs.len(), [])
+    for at in 0..needs.len() {
+        for need in needs[at] { users[need].push(at) }
+    }
+    users
+}
+
+/// Orders the positions of `needs` so that each comes after those that it needs, always taking the
+/// smallest one that is possible. Leaves out what is on a cycle or needs something on one.
+priv fn sort_by_needs(needs: Vec<Vec<u64>>) -> Vec<u64> {
+    let users = find_users(needs)
+    let missing: Vec<u64> = []
+    let ready = std.BinaryHeap.new<std.Reverse<u64>>()
+    for at in 0..needs.len() {
+        missing.push(needs[at].len())
+        if needs[at].is_empty() { ready.push(std.Reverse.new(at)) }
+    }
+    let order: Vec<u64> = []
+    while ready.pop() is .Some(next) {
+        let at = next.into_inner()
+        order.push(at)
+        for user in users[at] {
+            missing[user] -= 1
+            if missing[user] == 0 { ready.push(std.Reverse.new(user)) }
+        }
+    }
+    order
+}
+
+/// One cycle in dependency order, starting at its smallest target. `order` lacks the targets that
+/// are on a cycle or lead to one. Each of them depends on another one of them, so following these
+/// dependencies for as many steps as there are targets ends on a cycle.
+priv fn find_cycle(deps: Vec<Vec<u64>>, order: Vec<u64>) -> Vec<u64> {
+    let sorted = Vec.filled(deps.len(), false)
+    for at in order { sorted[at] = true }
+    let next = deps.map { list => list.filter { dep => !sorted[dep] }.get_cloned(0) ?? 0 }
+    let at = sorted.find_index { done => !done } ?? 0
+    for _ in deps { at = next[at] }
+    let smallest = at
+    for _ in deps {
+        at = next[at]
+        smallest = std.num.min(smallest, at)
+    }
+    let cycle = [smallest]
+    while next[cycle[cycle.len() - 1]] != smallest { cycle.push(next[cycle[cycle.len() - 1]]) }
+    cycle
+}
+
+/// Refuses two outputs that are equal or of which one lies below the other. Sorted by its parts, an
+/// output comes right before everything below it, so if any outputs collide, two neighbors do.
+priv fn check_collisions(targets: Vec<sangulum_build.manifest.Target>) fails { sangulum_build.Problem } {
+    let outputs: Vec<(str, str)> = []
+    for target in targets {
+        for output in target.outputs { outputs.push((output.clone(), target.name.clone())) }
+    }
+    outputs.sort_by_key { output => output.0.split("/") }
+    for i in 1..outputs.len() {
+        let (path, owner) = outputs[i - 1]
+        let (other_path, other_owner) = outputs[i]
+        if sangulum_build.manifest.overlaps(path, other_path) {
+            let first = "output ${sangulum_build.manifest.quote(path)} of target `$owner`"
+            let second = "output ${sangulum_build.manifest.quote(other_path)} of target `$other_owner`"
+            fail sangulum_build.problem("output_collision", "$first collides with $second")
+        }
+    }
+}
+
+/// The target `root` and all that it depends on, each after its dependencies.
+priv fn find_closure(graph: Graph, root: u64) -> Vec<u64> {
+    let wanted = Vec.filled(graph.deps.len(), false)
+    wanted[root] = true
+    let closure: Vec<u64> = []
+    for i in 1..=graph.order.len() {
+        let at = graph.order[graph.order.len() - i]
+        if wanted[at] {
+            closure.push(at)
+            for dep in graph.deps[at] { wanted[dep] = true }
+        }
+    }
+    closure.reverse()
+    closure
+}
+
+/// Collects what each target of `closure` may read. A dependency of many targets costs each of them
+/// one union of sets instead of a comparison of every path.
+priv fn find_inputs(graph: Graph, closure: Vec<u64>) -> Inputs {
+    let declared: Vec<(str, u64)> = []
+    for at in closure {
+        for input in graph.manifest.targets[at].inputs { declared.push((input.clone(), at)) }
+    }
+    declared.sort()
+    let files: Vec<str> = []
+    let own = Vec.filled(graph.deps.len(), std.BitSet.new())
+    for (file, at) in declared {
+        if files.is_empty() || files[files.len() - 1] != file { files.push(file.clone()) }
+        own[at].set(files.len() - 1)
+    }
+    let sets = Vec.filled(graph.deps.len(), std.BitSet.new())
+    for at in closure {
+        let set = own[at].clone()
+        for dep in graph.deps[at] { set.union_with(sets[dep]) }
+        sets[at] = set
+    }
+    Inputs { files, sets }
+}
+
+/// The build and the test of each target of `closure`, sorted by ID.
+priv fn list_steps(targets: Vec<sangulum_build.manifest.Target>, closure: Vec<u64>) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for at in closure {
+        steps.push(Step { id: "${targets[at].name}:build", target: at, kind: .Build })
+        steps.push(Step { id: "${targets[at].name}:test", target: at, kind: .Test })
+    }
+    steps.sort_by { a, b => a.id.cmp(b.id) }
+    steps
+}
+
+/// The positions in `steps` that each step needs, sorted. A build needs the build and the test of
+/// each direct dependency, so that a failed test can stop every build after it. A test needs
+/// nothing: it compiles its own sources and must run even if something else failed.
+priv fn find_needs(graph: Graph, steps: Vec<Step>) -> Vec<Vec<u64>> {
+    let owned: Vec<Vec<u64>> = Vec.filled(graph.deps.len(), [])
+    for at in 0..steps.len() { owned[steps[at].target].push(at) }
+    let needs: Vec<Vec<u64>> = []
+    for step in steps {
+        let found: Vec<u64> = []
+        if step.kind == .Build {
+            for dep in graph.deps[step.target] { found.append_copy(owned[dep]) }
+        }
+        found.sort()
+        needs.push(found)
+    }
+    needs
+}
