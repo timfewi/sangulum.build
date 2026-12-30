@@ -1,0 +1,5 @@
+Package {
+    name: "letters"
+    src: "src"
+    ffi: Ffi { symbols: ["toupper"] }
+}

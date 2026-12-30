@@ -55,6 +55,19 @@ test "fingerprints use the paths and raw bytes of each input in the plan" {
     changed(item, "inputs")
 }
 
+test "fingerprints tell a release build from a development build" {
+    let item = example()
+    item.action.command[4] = "--release"
+    changed(item, "arguments")
+}
+
+test "fingerprints do not cover a workspace, so it is always built" {
+    let item = example()
+    item.action.inputs = ["lib/package.blood", "lib/src/lib.blood", "workspace.blood"]
+    for path in item.action.inputs { item.files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(path))) }
+    assert fingerprint_of(item).is_none()
+}
+
 test "fingerprints require complete captured inputs and never apply to tests" {
     let item = example()
     item.action.inputs.push("missing")

@@ -18,6 +18,7 @@ pub fn format(source: Source) -> str {
         push_comments(mut out, target.name.comments, "")
         out.push("target ${target.name.value} {\n")
         push_text(mut out, "rule", target.rule)
+        if target.profile is .Some(profile) { push_text(mut out, "profile", profile) }
         push_text(mut out, "entry", target.entry)
         push_list(mut out, "inputs", target.inputs, INDENT) { item => std.json.encode(item) }
         push_list(mut out, "tests", target.tests, INDENT) { item => std.json.encode(item) }

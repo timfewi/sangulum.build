@@ -21,6 +21,19 @@ pub fn name(rule: sangulum_build.manifest.Rule) -> str {
     }
 }
 
+/// The profile that a target asks for.
+pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration) -> sangulum_build.manifest.Profile
+    fails { sangulum_build.language.Fault } {
+    let .Some(text) = declared.profile else { return .Dev }
+    if rule != .BloodProgram {
+        fail sangulum_build.manifest.fault(declared, "profile", text.start, "the rule `${name(rule)}` has no profiles, remove the field")
+    }
+    if text.value == "dev" { return .Dev }
+    if text.value == "release" { return .Release }
+    let reason = "unknown profile ${sangulum_build.language.quote(text.value)}, expected `dev` or `release`"
+    fail sangulum_build.manifest.fault(declared, "profile", text.start, reason)
+}
+
 /// Checks what only `rule` knows about `target`, which is `declared` as a well-formed value.
 pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {

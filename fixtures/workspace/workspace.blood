@@ -1,0 +1,4 @@
+Workspace {
+    members: ["app", "words", "letters"]
+    toolchain: "0.0.26"
+}

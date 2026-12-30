@@ -1,0 +1,10 @@
+namespace words
+
+test "every word has one initial" {
+    assert initials("build  system") == [98, 115]
+}
+
+test "a text without words has no initials" {
+    assert initials("").is_empty()
+    assert initials("  ").is_empty()
+}
