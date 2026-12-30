@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.2] - 2026-12-30
+
 ### Added
 
 - `blood-program` builds and tests [workspaces](docs/cli.md#blood-workspaces) with several
