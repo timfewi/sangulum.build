@@ -4,7 +4,7 @@ namespace sangulum_build.verify
 /// can see to its output, or fails if its last one starts with `broken`. A test fails if its source
 /// starts with `failing` and prints the rest of the first line as its report if that is `report`.
 priv const BLOOD: str = r#"#!/bin/sh
-echo "$*" >> "LOG"
+printf '%s\n' "$*" >> "LOG"
 if [ "$2" = build ]; then
     read -r first < "src/${6#build/}.blood"
     if [ "$first" = broken ]; then printf 'cannot build %s\n\033[31mred\n' "$6" >&2; exit 4; fi
@@ -14,11 +14,11 @@ fi
 read -r first rest < "$4"
 if [ "$4" = src/parser.blood ] && [ -f "$0.fail" ]; then first=failing; fi
 case "$first" in
-    failing) echo '{"listing":false,"ok":false,"exit_code":1,"picked":2,"executed":2,"passed":1,"failed":1,"cached":0,"skipped":0,"refused":0,"omitted":0,"choices":[{"name":"good","observation":{"detail":""}},{"name":"bad","observation":{"detail":"assert failed\n"}}]}'; exit 1;;
-    refused) echo '{"listing":false,"ok":false,"exit_code":2,"picked":0,"executed":0,"passed":0,"failed":0,"cached":0,"skipped":0,"refused":1,"omitted":0,"refusals":[{"name":"typo","why":"unknown name"}]}'; exit 2;;
+    failing) printf '%s\n' '{"listing":false,"ok":false,"exit_code":1,"picked":2,"executed":2,"passed":1,"failed":1,"cached":0,"skipped":0,"refused":0,"omitted":0,"choices":[{"name":"good","observation":{"detail":""}},{"name":"bad","observation":{"detail":"assert failed\n"}}]}'; exit 1;;
+    refused) printf '%s\n' '{"listing":false,"ok":false,"exit_code":2,"picked":0,"executed":0,"passed":0,"failed":0,"cached":0,"skipped":0,"refused":1,"omitted":0,"refusals":[{"name":"typo","why":"unknown name"}]}'; exit 2;;
     crashing) echo 'no report'; exit 3;;
-    report) echo "$rest";;
-    *) echo '{"listing":false,"ok":true,"exit_code":0,"picked":2,"executed":2,"passed":2,"failed":0,"cached":0,"skipped":0,"refused":0,"omitted":0,"added":[1]}';;
+    report) printf '%s\n' "$rest";;
+    *) printf '%s\n' '{"listing":false,"ok":true,"exit_code":0,"picked":2,"executed":2,"passed":2,"failed":0,"cached":0,"skipped":0,"refused":0,"omitted":0,"added":[1]}';;
 esac
 "#
 

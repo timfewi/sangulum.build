@@ -997,7 +997,7 @@ test "a helper of the Engine ends with its client and nothing of the run remains
 /// The real Engine, which refuses the operation OP once if a file `OP` exists beside it. Notes each
 /// operation whose client leads a process group of its own.
 priv const REFUSING: str = r#"#!/bin/sh
-kill -0 -- -$$ && echo "$2" >> "$0.led"
+kill -0 "-$$" && echo "$2" >> "$0.led"
 if [ -e "$0.$2" ]; then
     rm "$0.$2"
     echo "{\"schema_version\":1,\"operation\":\"$2\",\"ok\":false,\"error\":{\"code\":\"tool\",\"message\":\"no\"}}"
