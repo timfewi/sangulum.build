@@ -15,6 +15,19 @@ priv fn go_step(events: Vec<str>, exit_code: i64 = 0, packages: Vec<str> = ["."]
     judge(.GoProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] })?
 }
 
+test "Go compiler diagnostics can precede fresh tests but never prove a test or hide a build failure" {
+    provide { std.sys.Stdio.Capture } {
+        let warning = r#"{"ImportPath":"example.org/hello.test","Action":"build-output","Output":"compiler warning\n"}"#
+        let fresh = [event("start"), event("run", "TestA"), event("pass", "TestA"), event("pass")].to_vec()
+        let report = [warning.clone()].to_vec()
+        report.append_cloned(fresh)
+        assert go_step(report)?.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+        assert (try go_step([warning.clone()])).is_err()
+        report.push(warning.replace("build-output", "build-fail"))
+        assert (try go_step(report)).is_err()
+    }
+}
+
 test "Go reports count interleaved runs and subtests but no package verdicts" {
     provide { std.sys.Stdio.Capture } {
         let lib = "example.org/hello/lib"

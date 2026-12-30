@@ -7,6 +7,10 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Added
 
+- `cgo-program` builds and tests Go with a C compiler and SQLite. Eligible
+  requests share Go packages, C objects and verified executables across workspaces.
+  Headers, libraries, embedded data and linker options affect reuse. Tests
+  still run on every request.
 - Build and test Go programs with `go-program`. Blood and Go targets can
   share a manifest. Go builds reuse eligible executables and compiler
   results. Editing a Go test alone reruns tests without rebuilding the program.

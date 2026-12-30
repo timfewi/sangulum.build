@@ -179,7 +179,7 @@ priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.A
     let evidence = if is_test {
         match rule {
             .BloodProgram => blood_evidence(outcome),
-            .GoProgram => go_evidence(action, outcome),
+            .GoProgram | .CgoProgram => go_evidence(action, outcome),
         }
     } else { Evidence {} }
     if !succeeded {

@@ -27,7 +27,7 @@ blood --frozen build sangulum_build.lang.main -o "$language"
 biome format biome.json examples benchmarks/diamond.json
 
 echo "== manifests"
-for manifest in BUILD.sangulum examples/hello-go/BUILD.sangulum fixtures/diamond/BUILD.sangulum; do
+for manifest in BUILD.sangulum examples/hello-{go,cgo}/BUILD.sangulum fixtures/diamond/BUILD.sangulum; do
     "$language" fmt < "$manifest" | cmp - "$manifest"
 done
 

@@ -18,6 +18,8 @@ target sangulum {
         "src/cli/main_tests.blood",
         "src/cli/verify_tests.blood",
         "src/execution/blood_report.blood",
+        "src/execution/cgo.blood",
+        "src/execution/cgo_tests.blood",
         "src/execution/engine.blood",
         "src/execution/engine_tests.blood",
         "src/execution/go_report.blood",
@@ -71,6 +73,7 @@ target sangulum {
         "src/cache/reuse_tests.blood",
         "src/cli/main_tests.blood",
         "src/cli/verify_tests.blood",
+        "src/execution/cgo_tests.blood",
         "src/execution/engine_tests.blood",
         "src/execution/go_report_tests.blood",
         "src/execution/outputs_tests.blood",
@@ -130,6 +133,7 @@ target sangulum-lang {
 // The tests that start an Engine. A build runs inside of one and cannot start another.
 excluded [
     "src/cli/verify_engine_tests.blood",
+    "src/execution/cgo_engine_tests.blood",
     "src/execution/go_engine_tests.blood",
     "src/execution/jobs_engine_tests.blood",
     "src/execution/verify_engine_tests.blood",

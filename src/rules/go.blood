@@ -19,9 +19,15 @@ priv fn go_package(path: str) -> str {
     if dir.is_empty() || dir == "." { "." } else { "./$dir" }
 }
 
-priv fn go_source(path: str) -> bool {
+/// Native package inputs that a CGo build can pick up alongside Go files.
+pub fn native_source_name(name: str) -> bool {
+    name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".s") || name.ends_with(".S") || name.ends_with(".syso")
+}
+
+priv fn go_source(path: str, native: bool = false) -> bool {
     let file = std.path.file_name(path) ?? ""
-    file.ends_with(".go") && !file.starts_with(".") && !file.starts_with("_")
+    if file.starts_with(".") || file.starts_with("_") { return false }
+    file.ends_with(".go") || (native && native_source_name(file))
 }
 
 priv fn check_go_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
@@ -57,6 +63,7 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
 
 priv fn go_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     let words: Vec<str> = ["go", if kind == .Build { "build" } else { "test" }, "-mod=vendor", "-trimpath", "-buildvcs=false"]
+    if target.rule == .CgoProgram { words.push("-tags=libsqlite3") }
     if kind == .Build {
         words.append_cloned(["-buildmode=exe", "-o", target.outputs[0].clone(), target.entry.clone()])
     } else {

@@ -31,6 +31,7 @@ pub linear struct Run {
     priv tools: Map<sangulum_build.manifest.Rule, Tools>,
     priv store: ObjectStore,
     priv files: Map<str, std.bytes.Bytes>,
+    priv hashes: Map<str, str>,
     priv base: sangulum_build.engine.Tree,
     priv forks: u64,
 }
@@ -96,6 +97,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     let tools: Map<sangulum_build.manifest.Rule, Tools> = Map.new()
     for rule in selected.items_view() { tools.insert(rule, find_tools(rule)?) }
     let files = capture(source, actions)?
+    let hashes = file_digests(files)
     let runs = create_root(root)?
     let client = sangulum_build.engine.connect()?
     try { recover(client, runs)? } catch {
@@ -113,7 +115,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, rules, tools, store, files, base, forks: 0 }
+    Run { client, claim, rules, tools, store, files, hashes, base, forks: 0 }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -141,7 +143,7 @@ pub fn Run.execute(mut run: Run, rule: sangulum_build.manifest.Rule, command: Ve
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
     run.claim.prove()?
     let .Some(tools) = run.tools.get_view(rule) else { fail invalid("no tools for the requested rule") }
-    let words = close_environment(tools, branch, run.store.home, inputs)?
+    let words = close_environment(tools, branch, run.store.home, inputs, run.hashes)?
     words.append_cloned(command)
     try {
         run.claim.prove()?
@@ -301,8 +303,11 @@ priv fn check_output(project: str, target: str, rule: sangulum_build.manifest.Ru
         if rule == .BloodProgram && (part.ends_with(".blood") || part is "package.lock" | "blood-lint.json") {
             fail unsafe_output(target, output, "has a name that Blood reads itself")
         }
-        if rule == .GoProgram && (part.ends_with(".go") || part is "go.mod" | "go.sum" | "go.work" | "go.work.sum") {
+        if (rule is .GoProgram | .CgoProgram) && (part.ends_with(".go") || part is "go.mod" | "go.sum" | "go.work" | "go.work.sum") {
             fail unsafe_output(target, output, "has a name that Go reads itself")
+        }
+        if rule == .CgoProgram && native_input_name(part) {
+            fail unsafe_output(target, output, "has a name that the C toolchain reads itself")
         }
     }
     let kind = sangulum_build.manifest.kind_at(project, output) catch {
@@ -331,10 +336,11 @@ priv fn read_path(name: str) -> str needs { std.sys.Env } fails { sangulum_build
     path
 }
 
-priv fn private_directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn private_directory(path: str, writable: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     if (try std.sys.Fs.create_dir_mode(path, PRIVATE)) is .Err(error) && error.kind != .Exists { fail error }
     let entry = std.sys.Fs.lstat(path)?
-    if entry.kind != .Dir || entry.mode & 0o077 != 0 || std.sys.Fs.resolve(path)? != path {
+    if entry.kind != .Dir || entry.mode & 0o077 != 0 || (writable && entry.mode & 0o700 != 0o700)
+        || std.sys.Fs.resolve(path)? != path {
         fail std.sys.io(.Invalid, path)
     }
 }

@@ -35,6 +35,15 @@ def toolchain(programs):
         path = os.environ["SANGULUM_GO_V1_PATH"]
         tools["go"] = shutil.which("go", path=path)
         tools["go_env"] = shutil.which("env", path=path)
+    if "cgo" in programs:
+        path = os.environ["SANGULUM_CGO_V1_PATH"]
+        for name in ("go", "env", "setpriv"):
+            tools[f"cgo_{name}"] = shutil.which(name, path=path)
+        if driver := shutil.which("sangulum-cc", path=path):
+            tools["cgo_cached_compiler"] = driver
+        tools["SANGULUM_CGO_CC"] = os.environ["SANGULUM_CGO_CC"]
+        tools["sqlite_header"] = os.path.join(os.environ["SANGULUM_CGO_SQLITE_INCLUDE"], "sqlite3.h")
+        tools["sqlite_library"] = os.path.join(os.environ["SANGULUM_CGO_SQLITE_LIB"], "libsqlite3.so")
     if any(not tool or not Path(tool).is_absolute() for tool in tools.values()):
         raise ValueError("use absolute tool paths")
     return {key: {"path": tool, "sha256": file_id(tool)} for key, tool in tools.items()}
@@ -81,14 +90,20 @@ def review(project, target):
     for name in inputs:
         if Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("invalid input path")
-    programs = {action["command"][0] for action in plan["actions"]}
-    if not programs <= {"blood", "go"}:
-        raise ValueError("unsupported toolchain in plan")
+    programs = set()
+    for action in plan["actions"]:
+        command = action["command"]
+        if command[0] not in ("blood", "go"):
+            raise ValueError("unsupported toolchain in plan")
+        native = command[0] == "go" and "-tags=libsqlite3" in command
+        programs.add("cgo" if native else command[0])
     keys = ["SANGULUM_BUILD_HOME"]
     if "blood" in programs:
         keys.extend(["SANGULUM_BLOOD_V1_PATH", "BLOOD_STD_STORE", "BLOOD_TOOLCHAIN_AUTO", "BLOOD_CPU"])
     if "go" in programs:
         keys.append("SANGULUM_GO_V1_PATH")
+    if "cgo" in programs:
+        keys.extend(["SANGULUM_CGO_V1_PATH", "SANGULUM_CGO_SQLITE_INCLUDE", "SANGULUM_CGO_SQLITE_LIB"])
     environment = {key: os.environ.get(key) for key in keys}
     return {
         "version": 1,

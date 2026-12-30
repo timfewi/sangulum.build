@@ -84,14 +84,14 @@ target parser {
 The file holds one or more targets. Each has exactly these fields. All of them are
 required, once each:
 
-| Field     | Value                                                                            |
-| --------- | -------------------------------------------------------------------------------- |
-| `rule`    | How to build and test the program, either `blood-program` or `go-program`.       |
-| `entry`   | A Blood function such as `app.main` or a Go main package such as `./cmd/app`.    |
-| `inputs`  | The files that the target itself owns, including package files and test sources. |
-| `tests`   | One or more of the target's inputs that contain tests.                           |
-| `outputs` | Exactly one path for the executable.                                             |
-| `needs`   | Other targets whose files this one needs, possibly none.                         |
+| Field     | Value                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------- |
+| `rule`    | How to build and test the program. Choose `blood-program`, `go-program` or `cgo-program`. |
+| `entry`   | A Blood function such as `app.main` or a Go main package such as `./cmd/app`.             |
+| `inputs`  | The files that the target itself owns, including package files and test sources.          |
+| `tests`   | One or more of the target's inputs that contain tests.                                    |
+| `outputs` | Exactly one path for the executable.                                                      |
+| `needs`   | Other targets whose files this one needs, possibly none.                                  |
 
 The order of targets, fields and list entries has no meaning. No list may name the
 same entry twice. Beside the targets the file can hold one list of
@@ -169,6 +169,34 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   selected package. Skips, cached results and missing verdicts cannot prove
   success. The counts describe named runs, including subtests.
 
+### CGo and SQLite
+
+Use `cgo-program` to compile Go with C and link SQLite. The rules for
+Go package paths, vendoring, test selection and fresh results still apply.
+The [example](../examples/hello-cgo/BUILD.sangulum) declares the header
+and the file read by `//go:embed` alongside its Go sources.
+
+```text
+target hello {
+    rule "cgo-program"
+    entry "."
+    inputs ["go.mod", "include/name.h", "main.go", "main_test.go", "message.txt"]
+    tests ["main_test.go"]
+    outputs ["build/hello"]
+    needs []
+}
+```
+
+Both planned commands include `-tags=libsqlite3`. Execution sets
+`CGO_ENABLED=1`, uses the compiler in `SANGULUM_CGO_CC` and supplies the SQLite
+include directory, library directory, runtime search path and `-lsqlite3`.
+The development shell uses Clang. A compatible GCC driver can also be
+selected with `export SANGULUM_CGO_CC="$(command -v gcc)"` when GCC is
+available. Ambient `CC`, `CGO_*`, `NIX_LDFLAGS` and
+`GOFLAGS` are ignored. Keep project-specific C and linker directives in
+declared sources. Declare all native sources, included headers, archives,
+embedded resources and vendored files that the build or tests read.
+
 ### Inputs and dependencies
 
 `inputs` lists only what the target owns. Files of another target are reached by
@@ -232,10 +260,10 @@ excluded [
 - An entry is a file or a directory with everything below it, including files that are
   added later. It must not be an input, lie below one or hold one. It need not exist,
   so that it can name generated files.
-- Sources are all `.blood` files if the manifest has a `blood-program`, and all `.go`
-  files if it has a `go-program`. A language without a target is not checked. Files that
-  Git ignores count too, because the tools read them as well. Other files, such as
-  embedded data, are not checked.
+- A `blood-program` checks `.blood` files. Both `go-program` and `cgo-program` check
+  `.go` files. A `cgo-program` also checks `.c`, `.h`, `.s`, `.S` and `.syso` files.
+  The search includes files that Git ignores. Declare linked libraries and embedded
+  data explicitly, as the search cannot infer them from their names.
 - Hidden directories are skipped. For Go this also holds for names that start with `.`
   or `_` and for directories called `testdata` or `vendor`.
 - A directory with its own `BUILD.sangulum` is another project and is skipped. One with
@@ -612,13 +640,17 @@ The Engine uses Git and `tar` to prepare a workspace. Both must be on the
 and `SANGULUM_BUILD_HOME`. Only the languages in the selected plan need their
 own tool settings. A Go-only request works without Blood and Clang.
 
-| Variable                 | Value                                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `SANGULUM_ENGINE`        | Absolute path to the Sangulum Engine executable                                                          |
-| `BLOOD_CC`               | Absolute path to Clang for Blood                                                                         |
-| `SANGULUM_BLOOD_V1_PATH` | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
-| `SANGULUM_GO_V1_PATH`    | Colon-separated absolute directories for Go and `env`                                                    |
-| `SANGULUM_BUILD_HOME`    | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
+| Variable                      | Value                                                                                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `SANGULUM_ENGINE`             | Absolute path to the Sangulum Engine executable                                                          |
+| `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
+| `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
+| `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
+| `SANGULUM_CGO_V1_PATH`        | CGo search path for Go, `env`, the compiler tools and util-linux `setpriv`                               |
+| `SANGULUM_CGO_CC`             | Absolute path to the C compiler driver                                                                   |
+| `SANGULUM_CGO_SQLITE_INCLUDE` | Absolute directory containing `sqlite3.h`                                                                |
+| `SANGULUM_CGO_SQLITE_LIB`     | Absolute directory containing `libsqlite3.so`                                                            |
+| `SANGULUM_BUILD_HOME`         | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
 
 The [development shell](../flake.nix) sets all of them except `SANGULUM_BUILD_HOME`.
 In a shell of your own, note that Blood takes the newest versioned linker it finds, such as
@@ -674,12 +706,59 @@ Go manages its own compilation cache in the private `go-cache/` directory,
 separate from the artifact budget. Mutable tools, other input types or an
 unavailable private cache directory give the command a temporary cache.
 
+For `cgo-program`, the executable key covers every staged path and byte,
+the compiler and Go toolchain, the resolved SQLite header and shared library
+in the immutable Nix store, the build tag and the exact compile and link
+settings. Go's own cache lives in the private `cgo-cache/` directory, separate
+from `go-cache/` and the object budget. An input digest in `CGO_CFLAGS`
+also invalidates native compilation when a header outside a package or a
+linked archive changes.
+
+The Nix shell includes a `sangulum-cc` driver that invokes `ccache` with
+the selected compiler. Its private `ccache/` directory holds up to 512 MiB
+of C objects across workspaces. Preprocessing runs before each lookup so
+changes in included files affect the result. Without the driver, Go invokes
+the selected compiler directly. An unavailable private cache falls back to
+the fork's temporary directory. Unverified toolchains get fresh builds and
+temporary compiler state.
+
+On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
+before Go runs. The compiler and tests can read the staged workspace, the
+Nix store, their private temporary and cache directories, `/dev/null` and
+`/dev/urandom`. A host header outside these locations cannot supply an
+undeclared input. A kernel that refuses the restriction makes the command
+fail. Use trusted projects only. This check covers file reads and leaves
+other effects such as writes and network access outside its scope.
+
 The `index/` directory keeps the latest record per build ID. A matching
 record covers captured paths and bytes, dependency outputs, tools, arguments,
 platform and the closed environment. Build reads and verifies the object
 again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
 be evicted between requests. Keep the entire state directory private.
+
+### Local Ichnora benchmark
+
+Pass a trusted local Ichnora checkout with its Go dependencies already
+available in the local module cache. Run from the Sangulum Build checkout
+after `just build` in the development shell.
+
+```sh
+python3 -B tools/benchmark_ichnora.py /path/to/ichnora --check-ccache
+```
+
+The benchmark copies sources from the local commit into a temporary project,
+vendors offline, builds `./cmd/ichnora` and runs the real `internal/store`
+tests with temporary databases. It leaves the checkout and live service
+alone. Each timed JSON record covers one `verify` request, including tests
+and output publication. Setup and the independent digest check run outside
+the timer. The benchmark checks a cold build, a warm hit, a test-only edit,
+an embedded SQL edit and a rebuild after removing the temporary cached
+executable. Every run checks the executable digest and fresh test counts.
+
+The optional `--check-ccache` repeats the rebuild with an empty Go cache.
+It requires the same executable bytes and reports how many C objects
+`ccache` served during this last request.
 
 ### Keeping executables
 

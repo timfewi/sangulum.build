@@ -29,6 +29,23 @@ class Plans(unittest.TestCase):
                     self.assertTrue(plan["ok"], plan)
                     self.assertTrue(plan["actions"])
 
+    def test_native_review_covers_compiler_sqlite_and_embedded_inputs(self):
+        with tempfile.TemporaryDirectory() as state, patch.dict(
+            os.environ, SANGULUM_BUILD=str(PROGRAMS / "sangulum"),
+            SANGULUM_ENGINE=str(PROGRAMS / "sangulum"), SANGULUM_BUILD_HOME=state,
+        ):
+            review = evidence.review(Path("examples/hello-cgo"), "hello")
+        tools = review["toolchain"]
+        self.assertIn("SANGULUM_CGO_CC", tools)
+        self.assertIn("cgo_setpriv", tools)
+        if driver := shutil.which("sangulum-cc", path=os.environ["SANGULUM_CGO_V1_PATH"]):
+            self.assertEqual(tools["cgo_cached_compiler"]["path"], driver)
+        self.assertIn("sqlite_header", tools)
+        self.assertIn("sqlite_library", tools)
+        self.assertNotIn("go", tools)
+        self.assertIn("include/name.h", review["inputs"])
+        self.assertIn("message.txt", review["inputs"])
+
 
 class Workflow(unittest.TestCase):
     def setUp(self):

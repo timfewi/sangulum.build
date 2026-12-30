@@ -7,7 +7,8 @@ pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manif
     let name = target.rule
     if name.value == "blood-program" { return .BloodProgram }
     if name.value == "go-program" { return .GoProgram }
-    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, expected `blood-program` or `go-program`"
+    if name.value == "cgo-program" { return .CgoProgram }
+    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, expected `blood-program`, `go-program` or `cgo-program`"
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
@@ -16,6 +17,7 @@ pub fn name(rule: sangulum_build.manifest.Rule) -> str {
     match rule {
         .BloodProgram => "blood-program",
         .GoProgram => "go-program",
+        .CgoProgram => "cgo-program",
     }
 }
 
@@ -24,7 +26,7 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
     fails { sangulum_build.language.Fault } {
     match rule {
         .BloodProgram => check_blood_program(declared, target)?,
-        .GoProgram => check_go_program(declared, target)?,
+        .GoProgram | .CgoProgram => check_go_program(declared, target)?,
     }
     let count = target.outputs.len()
     if count != 1 {
@@ -37,7 +39,7 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
 pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     match target.rule {
         .BloodProgram => blood_command(target, kind),
-        .GoProgram => go_command(target, kind),
+        .GoProgram | .CgoProgram => go_command(target, kind),
     }
 }
 
@@ -46,6 +48,7 @@ pub fn is_source(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     match rule {
         .BloodProgram => path.ends_with(".blood"),
         .GoProgram => go_source(path),
+        .CgoProgram => go_source(path, true),
     }
 }
 
@@ -54,7 +57,7 @@ pub fn is_source(rule: sangulum_build.manifest.Rule, path: str) -> bool {
 pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     match rule {
         .BloodProgram => path.ends_with("_tests.blood"),
-        .GoProgram => path.ends_with("_test.go"),
+        .GoProgram | .CgoProgram => path.ends_with("_test.go"),
     }
 }
 
@@ -62,7 +65,7 @@ pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
 pub fn accepts_test(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     match rule {
         .BloodProgram => true,
-        .GoProgram => go_entry(go_package(path)),
+        .GoProgram | .CgoProgram => go_entry(go_package(path)),
     }
 }
 
@@ -72,7 +75,7 @@ pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     if name.starts_with(".") { return false }
     match rule {
         .BloodProgram => true,
-        .GoProgram => !name.starts_with("_") && !(name is "testdata" | "vendor"),
+        .GoProgram | .CgoProgram => !name.starts_with("_") && !(name is "testdata" | "vendor"),
     }
 }
 
@@ -80,7 +83,7 @@ pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
 pub fn root_file(rule: sangulum_build.manifest.Rule) -> str {
     match rule {
         .BloodProgram => "package.blood",
-        .GoProgram => "go.mod",
+        .GoProgram | .CgoProgram => "go.mod",
     }
 }
 
@@ -88,6 +91,6 @@ pub fn root_file(rule: sangulum_build.manifest.Rule) -> str {
 pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>) -> Vec<str> {
     match target.rule {
         .BloodProgram => files,
-        .GoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && target.tests.contains(file) },
+        .GoProgram | .CgoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && target.tests.contains(file) },
     }
 }

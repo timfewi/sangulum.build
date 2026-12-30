@@ -10,6 +10,8 @@ priv struct GoEvent {
     time: str = "",
     @std.Json(rename: "Package")
     package: str = "",
+    @std.Json(rename: "ImportPath")
+    import_path: str = "",
     @std.Json(rename: "Test")
     name: str = "",
     @std.Json(rename: "Output")
@@ -32,6 +34,13 @@ priv fn go_evidence(action: sangulum_build.graph.Action, outcome: sangulum_build
     let log = ""
     for line in text.lines() {
         let .Some(event) = (try std.json.decode<GoEvent>(line)).ok() else { return unproved("invalid Go test event") }
+        // Go may emit compiler warnings before a package starts. They carry
+        // an import path instead of a test timestamp and cannot prove a run.
+        if event.action == "build-output" && !event.import_path.is_empty() && !event.output.is_empty()
+            && event.package.is_empty() && event.name.is_empty() && event.time.is_empty() {
+            if outcome.exit_code != 0 { log.push(event.output) }
+            continue
+        }
         let pkg = event.package
         if pkg.is_empty() || finished.contains(pkg) { return unproved("missing or already finished Go package") }
         if (try std.time.parse_rfc3339(event.time)).is_err() || (event.name.is_empty() && event.output.contains("\t(cached)")) {

@@ -121,6 +121,11 @@
         let
           blood = mkBlood pkgs release "0.0.26" release.blood;
           linker = mkLinker pkgs;
+          # Go's linker probes CC by its first word alone. Present the same
+          # compiler to feature probes, C compilation and the final link.
+          cachedCC = pkgs.writeShellScriptBin "sangulum-cc" ''
+            exec ${pkgs.ccache}/bin/ccache "$SANGULUM_CGO_CC" "$@"
+          '';
         in
         pkgs.mkShell {
           packages = [
@@ -131,6 +136,7 @@
             pkgs.coreutils
             pkgs.git
             pkgs.go
+            pkgs.ccache
             pkgs.nixVersions.latest
             pkgs.just
             pkgs.python3
@@ -151,6 +157,17 @@
             pkgs.go
             pkgs.coreutils
           ];
+          SANGULUM_CGO_V1_PATH = pkgs.lib.makeBinPath [
+            pkgs.go
+            pkgs.coreutils
+            cachedCC
+            pkgs.clang
+            pkgs.bash
+            pkgs.util-linux
+          ];
+          SANGULUM_CGO_CC = "${pkgs.clang}/bin/clang";
+          SANGULUM_CGO_SQLITE_INCLUDE = "${pkgs.sqlite.dev}/include";
+          SANGULUM_CGO_SQLITE_LIB = "${pkgs.lib.getLib pkgs.sqlite}/lib";
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
             blood
             linker
