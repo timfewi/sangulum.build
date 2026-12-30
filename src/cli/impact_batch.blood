@@ -1,0 +1,18 @@
+/// Development adapter for differential tests. Each line is a reduced claim.
+namespace sangulum_build.impact_batch
+
+@derive(std.Json)
+priv struct Request {
+    graph: sangulum_build.proof.Graph,
+    changed: Vec<str>,
+    allowed_targets: Vec<str>,
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    for line in input.lines() {
+        let r = std.json.decode<Request>(line)?
+        let result = sangulum_build.proof.check_impact(r.graph, r.changed, r.allowed_targets)
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    }
+}

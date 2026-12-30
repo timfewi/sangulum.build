@@ -113,6 +113,19 @@ workflow on a larger project with vendored dependencies.
 | `verify` | Build and test a target | Yes |
 | `engine` | Check the installed Engine | Yes |
 
+## Checking exact-file impact
+
+The [optional Lean reference](proof/README.md) checks the declared impact of
+exact file changes. The planner also matches overlapping paths. Use
+`nix develop .#proof`, then `just proof-test` and `just differential`.
+Normal builds and both production executables need no Lean installation.
+
+Lean verifies the reference algorithm against its mathematical
+specification. Differential testing compares the Blood implementation
+against that verified reference. The Blood implementation itself is
+not formally verified unless a separate refinement proof establishes
+that connection.
+
 ## Documentation
 
 - [Command line and manifest](docs/cli.md)

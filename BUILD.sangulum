@@ -132,6 +132,8 @@ target sangulum-lang {
 
 // The tests that start an Engine. A build runs inside of one and cannot start another.
 excluded [
+    // Development adapter for the Lean comparison, absent from production builds.
+    "src/cli/impact_batch.blood",
     "src/cli/verify_engine_tests.blood",
     "src/execution/cgo_engine_tests.blood",
     "src/execution/go_engine_tests.blood",

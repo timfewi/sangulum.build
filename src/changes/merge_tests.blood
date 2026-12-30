@@ -144,3 +144,34 @@ test "a snapshot with a fault is refused" {
         }
     }
 }
+
+test "two safe additions carry a formatter change to the compiler only after merge" {
+    provide { std.sys.SystemFs } {
+        // Drop core and all three original dependencies.
+        let empty = diamond([("parser", ""), ("formatter", ""), ("compiler", "")])?
+        let rows = empty.trim().split("\n\n")
+        assert rows.len() == 4 && rows[0].starts_with("target core ")
+        let base = "${std.text.join(rows.slice(1, 4), "\n\n")}\n"
+        let parser = "outputs [\"build/parser\"]\n    needs "
+        let compiler = "outputs [\"build/compiler\"]\n    needs "
+        let left = base.replace("${parser}[]", "${parser}[formatter]")
+        let right = base.replace("${compiler}[]", "${compiler}[parser]")
+        let both = left.replace("${compiler}[]", "${compiler}[parser]")
+        let rule = only_formatter()
+        rule.allowed_targets.push("parser")
+        let files = snapshots(base, left, right, both)
+        // The same file cannot belong to both obligations in one replay.
+        let first = merge(files, rule, no_edit())?
+        let second = merge(files, no_edit(), rule)?
+        assert first.verdict == .Refuted && second.verdict == .Refuted
+        let a = first.checks[0]
+        let b = second.checks[1]
+        assert a.base.verdict == .Proved && a.base.affected == ["formatter"]
+        assert b.base == a.base && b.branch == a.base
+        assert a.branch.verdict == .Proved && a.branch.affected == ["formatter", "parser"]
+        assert a.merged == b.merged && a.merged.verdict == .Refuted
+        assert a.merged.affected == ["compiler", "formatter", "parser"]
+        assert a.merged.path == ["formatter", "parser", "compiler"]
+        assert a.added == [change("add_dependency", "parser", "formatter"), change("add_dependency", "compiler", "parser")]
+    }
+}
