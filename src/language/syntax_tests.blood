@@ -58,8 +58,8 @@ test "fields may have any order and any white space" {
 }
 
 test "a file without a target is well-formed" {
-    assert parse("")? == Source { targets: [], trailing: [] }
-    assert parse(" \n\t\r\n")? == Source { targets: [], trailing: [] }
+    assert parse("")? == Source { targets: [], excluded: .None, trailing: [] }
+    assert parse(" \n\t\r\n")? == Source { targets: [], excluded: .None, trailing: [] }
     assert parse("// Only a note.")?.trailing == ["// Only a note."]
 }
 
@@ -96,14 +96,14 @@ test "unknown and misplaced words are refused" {
     assert_fault("target a {", "{", "", "expected a field or `}`, found the end of the file")
     assert_fault("target a { rule", "rule", "rule", "expected a string in double quotes, found the end of the file")
     assert_fault("target a { rule blood-program }", "rule ", "rule", "expected a string in double quotes, found `blood-program`")
-    assert_fault("goal a {}", "", "", "expected `target`, found `goal`")
-    assert_fault("{\"schema_version\": 1}", "", "", "expected `target`, found `{`")
+    assert_fault("goal a {}", "", "", "expected `target` or `excluded`, found `goal`")
+    assert_fault("{\"schema_version\": 1}", "", "", "expected `target` or `excluded`, found `{`")
     assert_fault("target {}", "target ", "", "expected the name of a target, found `{`")
     assert_fault("target \"a\" {}", "target ", "", "a target name has no quotes")
     assert_fault("target é {}", "target ", "", "expected the name of a target, found `é`")
     assert_fault("target a b {}", "target a ", "", "expected `{`, found `b`")
     assert_fault("target a/b {}", "target a", "", "expected `{`, found `/`")
-    assert_fault("$VALID}", VALID, "", "expected `target`, found `}`")
+    assert_fault("$VALID}", VALID, "", "expected `target` or `excluded`, found `}`")
 }
 
 test "lists are separated by commas" {
@@ -175,6 +175,41 @@ test "a comment cannot hide a separator" {
     let reason = "the comma belongs right behind its entry"
     assert_edit("core, util", "core\n// x\n, util", "// x\n", "needs", reason)
     assert_edit("app {", "app\n// x\n{", "app\n", "", "expected `{`, found `/`")
+}
+
+/// `excluded` with a comment at every place that allows one.
+priv const EXCLUDED: str = r#"// Needs a device.
+excluded [
+    // Runs by hand.
+    "src/manual_tests.blood",
+    "tools",
+    // Add more files.
+]
+"#
+
+test "excluded keeps its place between the targets, its order and its comments" {
+    let tool = VALID.replace("target app", "target tool")
+    for text in ["$EXCLUDED\n$VALID\n$tool", "$VALID\n$EXCLUDED\n$tool", "$VALID\n$tool\n$EXCLUDED", "$VALID\n$EXCLUDED\n// The end.\n"] {
+        assert format(parse(text)?) == text
+        assert format(parse(text.replace("\n", "\r\n"))?) == text
+    }
+    let .Some(found) = parse("$VALID\n$EXCLUDED\n$tool")?.excluded else { assert false; return }
+    assert found.above == 1
+    assert values(found.list) == ["src/manual_tests.blood", "tools"]
+    assert found.list.comments == ["// Needs a device."]
+    assert found.list.trailing == ["// Add more files."]
+    assert format(parse("excluded[\"b\",\"a\",]target app {${VALID["target app {".len()..]}")?) == "excluded [\"b\", \"a\"]\n\n$VALID"
+}
+
+test "excluded stands once and outside of the targets" {
+    let twice = "excluded [\"a\"]\nexcluded [\"b\"]\n"
+    assert_fault(twice, "excluded [\"a\"]\n", "excluded", "the field appears twice")
+    assert_edit("    needs [", "    excluded []\n    needs [", "outputs [\"build/app\"]\n    ", "", "`excluded` belongs to the whole file, move it out of the target")
+    assert_fault("excluded \"a\"", "excluded ", "excluded", "expected `[`, found `\"`")
+    assert_fault("excluded [a]", "excluded [", "excluded", "expected a string in double quotes, found `a`")
+    // A target may still have this name, and a fault behind the list does not name it.
+    assert parse("excluded []\n${VALID.replace("target app", "target excluded")}")?.targets[0].name.value == "excluded"
+    assert_fault("excluded []\ngoal", "excluded []\n", "", "expected `target` or `excluded`, found `goal`")
 }
 
 test "a long list has a line for each entry" {

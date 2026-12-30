@@ -17,6 +17,8 @@ targets a file change affects, explains why, and plans or runs their builds and 
 
 - **Know what changed.** `affected` lists the targets an edit can change and
   `explain` shows the dependency path that leads there.
+- **No forgotten sources.** For each language with a target, `plan` and `verify` refuse
+  sources that are neither declared nor excluded, and suggest where they belong.
 - **Deterministic answers.** The same manifest gives the same plan, byte for byte,
   in every directory and in any declaration order.
 - **Made for machines.** `--json` prints one JSON object for an agent to read.

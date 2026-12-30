@@ -11,6 +11,14 @@ pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manif
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
+/// The name of `rule` in a manifest.
+pub fn name(rule: sangulum_build.manifest.Rule) -> str {
+    match rule {
+        .BloodProgram => "blood-program",
+        .GoProgram => "go-program",
+    }
+}
+
 /// Checks what only `rule` knows about `target`, which is `declared` as a well-formed value.
 pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
@@ -30,6 +38,49 @@ pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.grap
     match target.rule {
         .BloodProgram => blood_command(target, kind),
         .GoProgram => go_command(target, kind),
+    }
+}
+
+/// Whether the tools of `rule` take the file `path` for a source, whatever the manifest says.
+pub fn is_source(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    match rule {
+        .BloodProgram => path.ends_with(".blood"),
+        .GoProgram => go_source(path),
+    }
+}
+
+/// Whether the name of the source `path` says that it holds tests. Go decides by the name. Blood does not, but
+/// its projects follow the same habit.
+pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    match rule {
+        .BloodProgram => path.ends_with("_tests.blood"),
+        .GoProgram => path.ends_with("_test.go"),
+    }
+}
+
+/// Whether a target of `rule` accepts the test source `path`. The command for Go tests names its directory.
+pub fn accepts_test(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    match rule {
+        .BloodProgram => true,
+        .GoProgram => go_entry(go_package(path)),
+    }
+}
+
+/// Whether the directory `path` can hold sources of `rule`. The tools use hidden ones for their own data.
+pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    if name.starts_with(".") { return false }
+    match rule {
+        .BloodProgram => true,
+        .GoProgram => !name.starts_with("_") && !(name is "testdata" | "vendor"),
+    }
+}
+
+/// The file that makes the directory around it a package or module of its own.
+pub fn root_file(rule: sangulum_build.manifest.Rule) -> str {
+    match rule {
+        .BloodProgram => "package.blood",
+        .GoProgram => "go.mod",
     }
 }
 

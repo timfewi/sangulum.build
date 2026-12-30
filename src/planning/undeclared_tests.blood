@@ -1,0 +1,317 @@
+namespace sangulum_build.undeclared
+
+/// A Go target beside the Blood targets of `VALID`.
+priv const GO: str = r#"target tool {
+    rule "go-program"
+    entry "."
+    inputs ["go.mod", "main.go", "main_test.go"]
+    tests ["main_test.go"]
+    outputs ["build/tool"]
+    needs []
+}
+"#
+
+/// Writes a project with `manifest`, the files that `VALID` and `GO` declare and empty `files`.
+priv fn create(project: str, manifest: str, files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    sangulum_build.manifest.write_project(project, manifest)?
+    let all = files.clone()
+    all.append_cloned(["go.mod", "main.go", "main_test.go"])
+    for file in all {
+        let path = std.path.join(project, file)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.write_text(path, "")?
+    }
+}
+
+/// What `find` says about a project in memory with `manifest` and `files`.
+priv fn find_in(manifest: str, files: Vec<str>) -> Vec<str> fails { sangulum_build.Problem, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        create("/work", manifest, files)?
+        find("/work", sangulum_build.manifest.parse(manifest)?)?
+    }
+}
+
+/// The message about `files`, each with its hint.
+priv fn refused(files: str) -> Option<sangulum_build.Problem> {
+    let remedy = "declare these sources or list them in `excluded`, no command sees them"
+    .Some(sangulum_build.problem("undeclared_source", "BUILD.sangulum: $remedy: $files"))
+}
+
+test "sources of the languages in use must be declared" {
+    let blood = sangulum_build.manifest.VALID
+    let files: Vec<str> = ["src/new_tests.blood", "lib/new.go", "lib/new_test.go", "README.md", "src/data.json", "blood", "go"]
+    assert find_in(GO, files)? == ["lib/new.go", "lib/new_test.go"]
+    assert find_in(blood, files)? == ["src/new_tests.blood"]
+    let both = "$blood\n$GO"
+    assert find_in(both, files)? == ["lib/new.go", "lib/new_test.go", "src/new_tests.blood"]
+    assert find_in(both, [])?.is_empty()
+}
+
+test "an excluded file or directory may hold sources and need not exist" {
+    let files: Vec<str> = ["a_test.go", "tools/gen.go", "tools/deep/gen.go", "toolset/x.go"]
+    assert find_in("${GO}excluded [\"tools\", \"absent\"]", files)? == ["a_test.go", "toolset/x.go"]
+    assert find_in("${GO}excluded [\"a_test.go\", \"tools/gen.go\", \"toolset\"]", files)? == ["tools/deep/gen.go"]
+}
+
+test "directories that the tools skip hold no sources" {
+    let both = "${sangulum_build.manifest.VALID}\n$GO"
+    let hidden: Vec<str> = [".cache/a.go", ".cache/a.blood", "src/.old/a.go", "src/.old/a.blood"]
+    assert find_in(both, hidden)?.is_empty()
+    let go: Vec<str> = ["vendor/a/a.go", "testdata/a.go", "lib/testdata/a.go", "_old/a.go", "_a.go", ".a.go"]
+    assert find_in(both, go)?.is_empty()
+    // Blood does not know these names.
+    assert find_in(both, ["vendor/a.blood", "testdata/a.blood", "_old/a.blood"])? == ["_old/a.blood", "testdata/a.blood", "vendor/a.blood"]
+}
+
+test "another project, module or package looks after its own sources" {
+    let both = "${sangulum_build.manifest.VALID}\n$GO"
+    assert find_in(both, ["sub/BUILD.sangulum", "sub/a.go", "sub/a.blood", "sub/deep/a.go"])?.is_empty()
+    assert find_in(both, ["sub/go.mod", "sub/a.go", "sub/deep/a.go", "sub/a.blood"])? == ["sub/a.blood"]
+    assert find_in(both, ["sub/package.blood", "sub/a.blood", "sub/deep/a.blood", "sub/a.go"])? == ["sub/a.go"]
+    // Only a file marks another project.
+    let named: Vec<str> = ["a/BUILD.sangulum/x", "a/a.go", "b/go.mod/x", "b/b.go", "c/package.blood/x", "c/c.blood"]
+    assert find_in(both, named)? == ["a/a.go", "b/b.go", "c/c.blood"]
+    // A test may use another package or module as data.
+    let data = both.replace("\"src/app.blood\"]\n    tests", "\"src/app.blood\", \"sub/package.blood\", \"sub/go.mod\"]\n    tests")
+    assert data != both
+    assert find_in(data, ["sub/package.blood", "sub/go.mod", "sub/a.blood", "sub/a.go"])?.is_empty()
+}
+
+test "the message names every file up to a limit" {
+    provide { std.sys.MemFs } {
+        let manifest = sangulum_build.manifest.parse(GO)?
+        create("/work", GO, [])?
+        check("/work", manifest)?
+        create("/work", GO, ["b_test.go", "a.go"])?
+        assert (try check("/work", manifest)).err() == refused("`a.go` (add to `inputs` of `tool`), `b_test.go` (add to `inputs` and `tests` of `tool`)")
+        let many: Vec<str> = []
+        for i in 10..33 { many.push("m$i.go") }
+        create("/many", GO, many)?
+        let shown = std.text.join(many.slice(0, 20).map { file => "`$file` (add to `inputs` of `tool`)" }, ", ")
+        assert (try check("/many", manifest)).err() == refused("$shown and 3 more")
+        let some = many.slice(0, 20)
+        create("/some", GO, some)?
+        assert (try check("/some", manifest)).err() == refused(shown)
+    }
+}
+
+/// The manifest `source` with `path` in `inputs` of `target` and, if it is a test, in `tests`.
+priv fn declare(source: str, target: str, path: str) -> str {
+    let text = std.json.encode(path)
+    let is_test = path.ends_with("_test.go") || path.ends_with("_tests.blood")
+    let parts = source.split("target ").map { part =>
+        if !part.starts_with("$target {") { return part.clone() }
+        let declared = part.replace("inputs [", "inputs [$text, ")
+        if is_test { declared.replace("tests [", "tests [$text, ") } else { declared }
+    }
+    std.text.join(parts, "target ")
+}
+
+/// Whether `plan` accepts the manifest `source` for the files in `/work`.
+priv fn passes(source: str) -> bool needs { std.sys.Fs } {
+    let result = try {
+        let manifest = sangulum_build.manifest.parse(source)?
+        sangulum_build.manifest.check_inputs("/work", manifest)?
+        check("/work", manifest)?
+    }
+    result.is_ok()
+}
+
+test "the hint names the targets that own a source in the same directory" {
+    let source = "${sangulum_build.manifest.VALID}\n$GO"
+    let manifest = sangulum_build.manifest.parse(source)?
+    for (file, hint, targets) in [
+        ("src/new.blood", "add to `inputs` of `app` or `lib`", "app lib"),
+        ("src/new_tests.blood", "add to `inputs` and `tests` of `app` or `lib`", "app lib"),
+        // Only sources count as neighbors, and only those of the same language.
+        ("new.go", "add to `inputs` of `tool`", "tool"),
+        ("src/new_test.go", "add to `inputs` and `tests` of a `go-program` target", "tool"),
+        ("src/deep/new.blood", "add to `inputs` of a `blood-program` target", "app lib"),
+        ("src/deep/new_tests.blood", "add to `inputs` and `tests` of a `blood-program` target", "app lib"),
+    ] {
+        provide { std.sys.MemFs } {
+            create("/work", source, [file.clone()])?
+            assert suggest("/work", manifest, file) == hint
+            assert !passes(source)
+            for target in targets.split(" ") { assert passes(declare(source, target, file)) }
+        }
+    }
+}
+
+/// Follows every hint, so that none of them leads to the next error.
+test "the manifest accepts what a hint suggests" {
+    let output = "it overlaps the output `build/tool` of target `tool`, so move it or exclude it"
+    let directory = "no target accepts the name of its directory, so rename that or exclude it"
+    for (path, hint) in [
+        ("new.go", "add to `inputs` of `tool`"),
+        ("new_test.go", "add to `inputs` and `tests` of `tool`"),
+        ("lib/é b.go", "add to `inputs` of a `go-program` target"),
+        ("lib b/new.go", "add to `inputs` of a `go-program` target"),
+        ("lib/é b_test.go", "add to `inputs` and `tests` of a `go-program` target"),
+        ("build/new_test.go", "add to `inputs` and `tests` of a `go-program` target"),
+        ("build/tool/new.go", output.clone()),
+        ("build/tool/new_test.go", output.clone()),
+        ("lib b/new_test.go", directory.clone()),
+        ("é/new_test.go", directory.clone()),
+        ("lib.go/new_test.go", directory.clone()),
+    ] {
+        provide { std.sys.MemFs } {
+            create("/work", GO, [path.clone()])?
+            assert !passes(GO)
+            assert suggest("/work", sangulum_build.manifest.parse(GO)?, path) == hint
+            assert passes(declare(GO, "tool", path)) == hint.starts_with("add to")
+            // Every one of them can be excluded.
+            assert passes("${GO}excluded [${std.json.encode(path)}]")
+        }
+    }
+    // An output or an excluded path can also lie below the file, because neither has to exist.
+    provide { std.sys.MemFs } {
+        create("/work", GO, ["gen.go"])?
+        let above = GO.replace("build/tool", "gen.go/tool")
+        assert suggest("/work", sangulum_build.manifest.parse(above)?, "gen.go") == "it overlaps the output `gen.go/tool` of target `tool`, so move it or exclude it"
+        assert !passes(declare(above, "tool", "gen.go"))
+        assert passes("${above}excluded [\"gen.go\"]")
+        let entries = "\"gen.go/a\", \"gen.go/b\""
+        let excluded = "${GO}excluded [$entries]"
+        assert suggest("/work", sangulum_build.manifest.parse(excluded)?, "gen.go") == "exclude it too or remove all paths below it from `excluded` first"
+        assert !passes(declare(excluded, "tool", "gen.go"))
+        assert passes(declare(GO, "tool", "gen.go"))
+        assert passes("${GO}excluded [\"gen.go\", $entries]")
+        // With more than one obstacle the hint is about the one that stays.
+        let both = "${above}excluded [$entries]"
+        assert suggest("/work", sangulum_build.manifest.parse(both)?, "gen.go") == "it overlaps the output `gen.go/tool` of target `tool`, so move it or exclude it"
+        assert passes("${above}excluded [\"gen.go\", $entries]")
+    }
+}
+
+test "the message names a long path in full" {
+    let name = "${"n".repeat(250)}.go"
+    provide { std.sys.MemFs } {
+        create("/work", GO, [name.clone()])?
+        assert (try check("/work", sangulum_build.manifest.parse(GO)?)).err() == refused("`$name` (add to `inputs` of `tool`)")
+        assert passes(declare(GO, "tool", name))
+    }
+}
+
+test "a path that no manifest can hold must be renamed" {
+    let manifest = sangulum_build.manifest.parse(GO)?
+    for (path, reason) in [
+        ("-a_test.go", "starts with `-`"),
+        ("-lib/a.go", "starts with `-`"),
+        ("a\\b.go", "contains a backslash, separate directories with `/`"),
+        ("lib/a\u{1}.go", "contains a control character"),
+    ] {
+        provide { std.sys.MemFs } { assert suggest("/work", manifest, path) == "rename it, its path $reason" }
+        assert (try sangulum_build.manifest.parse(declare(GO, "tool", path))).is_err()
+        assert (try sangulum_build.manifest.parse("${GO}excluded [${std.json.encode(path)}]")).is_err()
+    }
+    provide { std.sys.MemFs, Unlisted("-data", .Denied) } {
+        create("/work", GO, ["-data/a.txt"])?
+        let message = "BUILD.sangulum: cannot look for sources in `-data`: Permission denied, make it readable"
+        assert (try check("/work", manifest)).err() == .Some(sangulum_build.problem("undeclared_source", message))
+    }
+}
+
+/// Refuses to open the files whose path ends with `suffix`.
+layer Unopened(suffix: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(suffix) { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "a source that cannot be opened must be fixed or excluded" {
+    provide { std.sys.MemFs, Unopened("new.go") } {
+        create("/work", GO, ["new.go"])?
+        assert suggest("/work", sangulum_build.manifest.parse(GO)?, "new.go") == "fix or exclude it, it cannot be opened: Permission denied"
+        assert !passes(declare(GO, "tool", "new.go"))
+        assert passes("${GO}excluded [\"new.go\"]")
+    }
+}
+
+/// Go reads a linked file, but no manifest can declare it. A linked directory is not followed.
+test "a linked source counts and a linked directory does not" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        create(project, GO, ["real/a.txt"])?
+        create(temp.join("outside")?, GO, ["x.go"])?
+        std.sys.Fs.symlink("../outside", "$project/linked")?
+        std.sys.Fs.symlink(".", "$project/real/loop")?
+        std.sys.Fs.symlink("../outside/x.go", "$project/link.go")?
+        assert (try check(project, sangulum_build.manifest.parse(GO)?)).err() == refused("`link.go` (replace the link with a regular file or exclude it)")
+    }
+}
+
+/// Cannot list a directory whose path ends in `suffix`.
+layer Unlisted(suffix: str, kind: std.sys.IoKind): std.sys.Fs needs { std.sys.Fs } {
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } {
+        if dir.ends_with(suffix) { fail std.sys.io(kind, dir) }
+        std.sys.Fs.list_lossless(dir)?
+    }
+    ..
+}
+
+test "a directory that cannot be read is refused unless it is excluded or gone" {
+    let source = "${GO}excluded [\"other\"]"
+    let manifest = sangulum_build.manifest.parse(source)?
+    provide { std.sys.MemFs, Unlisted("data", .Denied) } {
+        create("/work", source, ["data/a.txt"])?
+        let message = "BUILD.sangulum: cannot look for sources in `data`: Permission denied, make it readable or list it in `excluded`"
+        assert (try check("/work", manifest)).err() == .Some(sangulum_build.problem("undeclared_source", message))
+    }
+    // A directory with an input cannot be excluded, and neither can the project.
+    let valid = sangulum_build.manifest.VALID
+    for (suffix, place) in [("src", "`src`"), ("", "the project")] {
+        provide { std.sys.MemFs, Unlisted(suffix.clone(), .Denied) } {
+            create("/work", valid, [])?
+            let message = "BUILD.sangulum: cannot look for sources in $place: Permission denied, make it readable"
+            assert (try check("/work", sangulum_build.manifest.parse(valid)?)).err() == .Some(sangulum_build.problem("undeclared_source", message))
+        }
+    }
+    provide { std.sys.MemFs, Unlisted("other", .Denied) } {
+        create("/work", source, ["other/a.go"])?
+        check("/work", manifest)?
+    }
+    provide { std.sys.MemFs, Unlisted("data", .NotFound) } {
+        create("/work", source, ["data/a.txt"])?
+        check("/work", manifest)?
+    }
+}
+
+/// What `check` says about a project with the file or directory `name` in its directory `dir`.
+priv fn check_name(dir: str, name: [u8], is_dir: bool, manifest: str) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem, std.sys.IoError } {
+    let temp = std.test.TempDir.with_prefix("sangulum-build")?
+    defer std.test.TempDir.close_quiet(move temp)
+    create(temp.path(), manifest, ["lib/a.txt"])?
+    let path = std.path.OsPath.from_str(std.path.join(temp.path(), dir)).join(name)
+    if is_dir { std.sys.Fs.create_dir_os(path)? } else { std.sys.Fs.write_durable_os(path, b"", .Ordered)? }
+    let refusal = (try check(temp.path(), sangulum_build.manifest.parse(manifest)?)).err()
+    let .Some(problem) = refusal else { return .None }
+    assert problem.code == "undeclared_source"
+    .Some(problem.message.clone())
+}
+
+/// The readable form of such a name can be the name of another file, which the manifest may well mention.
+test "a name that is not UTF-8 is refused whatever it stands for and the manifest says" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let reason = "is not valid UTF-8, so nothing can declare it, rename it"
+        let twin = "${GO}excluded [\"\u{fffd}_test.go\", \"\u{fffd}\", \"lib/\u{fffd}\"]"
+        for manifest in [GO.clone(), twin] {
+            assert check_name("", b"\xff_test.go", false, manifest)? == .Some("BUILD.sangulum: the name of `\u{fffd}_test.go` $reason")
+            assert check_name("", b"\xff", true, manifest)? == .Some("BUILD.sangulum: the name of `\u{fffd}` $reason")
+            assert check_name("lib", b"\xff", true, manifest)? == .Some("BUILD.sangulum: the name of `lib/\u{fffd}` $reason or list `lib` in `excluded`")
+            assert check_name("", b"\xff.txt", false, manifest)? == .Some("BUILD.sangulum: the name of `\u{fffd}.txt` $reason")
+            // Go skips these names.
+            for (name, is_dir) in [(b"._\xff.go".to_vec(), false), (b".\xff".to_vec(), true), (b"_\xff".to_vec(), true)] {
+                assert check_name("lib", name, is_dir, manifest)?.is_none()
+            }
+        }
+        assert check_name("lib", b"\xff.go", false, "${GO}excluded [\"lib\"]")?.is_none()
+        let valid = sangulum_build.manifest.VALID
+        assert check_name("src", b"\xff.blood", false, valid)? == .Some("BUILD.sangulum: the name of `src/\u{fffd}.blood` $reason")
+    }
+}

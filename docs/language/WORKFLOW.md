@@ -29,7 +29,8 @@ The manifest is checked by the same code as for `plan`, including paths, output
 collisions and cycles. Several targets may own the same exact input. An input
 strictly above another one would let an edit of the lower file miss the owner
 of the upper one, so these operations refuse such a manifest with `inexact_inputs`.
-Only `plan` and `verify` look at the declared files themselves.
+Only `plan` and `verify` look at the files themselves and refuse
+[undeclared sources](../cli.md#excluded-files).
 
 ## Format a manifest
 
@@ -39,7 +40,7 @@ Only `plan` and `verify` look at the declared files themselves.
 ```
 
 `fmt` prints the standard layout. Fields follow the order of the
-[CLI reference](../cli.md#manifest). Targets, list entries and comments keep theirs.
+[CLI reference](../cli.md#manifest). Targets, `excluded`, list entries and comments keep theirs.
 A list stands on one line if it fits into 100 bytes and has no comment, otherwise
 each entry has its own. `graph` prints names, inputs and dependencies as JSON.
 

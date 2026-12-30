@@ -30,13 +30,6 @@ echo "== manifests"
 for manifest in BUILD.sangulum examples/hello-go/BUILD.sangulum fixtures/diamond/BUILD.sangulum; do
     "$language" fmt < "$manifest" | cmp - "$manifest"
 done
-sources=$(find src -name '*.blood' | LC_ALL=C sort)
-changed=()
-while IFS= read -r file; do changed+=(--changed "$file"); done <<< "$sources"
-affected=$("$planner" affected "${changed[@]}")
-undeclared=$(sed -n 's/^undeclared: //p' <<< "$affected")
-engine_tests=$(grep '_engine_tests\.blood$' <<< "$sources")
-expect "sources that no target lists" "$undeclared" "$engine_tests"
 
 echo "== tests"
 plan=$("$planner" plan sangulum-lang --json)

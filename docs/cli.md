@@ -94,17 +94,18 @@ required, once each:
 | `needs`   | Other targets whose files this one needs, possibly none.                         |
 
 The order of targets, fields and list entries has no meaning. No list may name the
-same entry twice.
+same entry twice. Beside the targets the file can hold one list of
+[excluded files](#excluded-files).
 
 The manifest of [Sangulum Build itself](../BUILD.sangulum) is a larger example.
 
 ### Syntax
 
 - `rule` and `entry` take a string, `needs` a list of bare target names and the other
-  fields a list of strings. A string follows the rules of JSON.
+  fields and `excluded` a list of strings. A string follows the rules of JSON.
 - Entries of a list are separated by commas. A comma may follow the last one.
 - A comment starts with `//` and has a line of its own. It stands above a target, a
-  field, an entry of a list or a closing bracket. A comment behind code is an error,
+  field, `excluded`, an entry of a list or a closing bracket. A comment behind code is an error,
   so it is always clear what a comment describes.
 - White space has no meaning. There are no variables, conditions, patterns or commands.
 
@@ -189,14 +190,65 @@ edit of it cannot affect `compiler`. In a full checkout it can: Blood loads ever
 file of a package, so a syntax error in `src/formatter.blood` also breaks the build
 and the test of `compiler`.
 
-Declare every file that a command reads. Nothing is guessed from file names,
-sources or commands, and there are no patterns such as `src/*.blood`.
+Declare every file that a command reads. Nothing is added for you, and there are no
+patterns such as `src/*.blood`. Build reports a [forgotten source](#excluded-files), but
+no other undeclared file.
 
 Every Blood target lists `package.blood` and `package.lock` of the project directory,
 because every Blood command reads them. Blood needs the first one. It also runs
 without the second one, but reads it as soon as it exists and fails if it is
 malformed. A lock that is not listed would change results unnoticed. A project
 without packages has the lock `Lock { deps: [] }`.
+
+### Excluded files
+
+A command never sees an undeclared file. A forgotten test would simply not run, and
+everything else could still succeed. `plan` and `verify` therefore compare the project
+directory with the manifest and fail with `undeclared_source` if no target declares a
+source file that counts by the rules below:
+
+```text
+BUILD.sangulum: declare these sources or list them in `excluded`, no command sees them: `broken_test.go` (add to `inputs` and `tests` of `hello`)
+```
+
+The hint names the fields and every target that owns a source in the same directory, or
+else the rule of the targets that can take the file. A name like `*_test.go` or
+`*_tests.blood` counts as a test. It is a guess that you should check. If no target can
+declare the file as it is, such as a link, the hint says what to do first. The message
+names at most 20 files. A Blood test that is in `inputs` but not in `tests` still does
+not run and is not reported.
+
+If no target should use a file, name it in `excluded` and say why. The list stands
+outside of the targets, at most once:
+
+```text
+// Starts a database, so it runs by hand.
+excluded [
+    "store_manual_test.go",
+    "tools",
+]
+```
+
+- An entry is a file or a directory with everything below it, including files that are
+  added later. It must not be an input, lie below one or hold one. It need not exist,
+  so that it can name generated files.
+- Sources are all `.blood` files if the manifest has a `blood-program`, and all `.go`
+  files if it has a `go-program`. A language without a target is not checked. Files that
+  Git ignores count too, because the tools read them as well. Other files, such as
+  embedded data, are not checked.
+- Hidden directories are skipped. For Go this also holds for names that start with `.`
+  or `_` and for directories called `testdata` or `vendor`.
+- A directory with its own `BUILD.sangulum` is another project and is skipped. One with
+  its own `go.mod` or `package.blood` is skipped for that language, even if a target
+  declares files in it.
+- Links to directories are not followed. A linked source file counts. The search assumes
+  that nobody replaces a directory while it runs.
+- A directory that cannot be read is an error too, unless it is excluded. So is any
+  name in a searched directory that is not valid UTF-8, because no manifest can spell it.
+  Only names that the tools skip may be like that.
+
+`affected` and `explain` only read the manifest. They report an excluded path as
+[undeclared](#undeclared-paths).
 
 ### Names and paths
 
@@ -247,9 +299,9 @@ colliding outputs have [codes of their own](#errors-of-a-plan).
 ## Plan
 
 `plan TARGET` prints the actions that build and test a target and everything that
-it depends on. It only reads the manifest and looks at the declared files. It runs
-nothing, writes nothing and needs neither the Engine nor a state directory. Without
-`--json` it prints one action ID per line:
+it depends on. It reads the manifest, looks at the declared files and searches the project
+for [undeclared sources](#excluded-files). It runs nothing, writes nothing and needs neither
+the Engine nor a state directory. Without `--json` it prints one action ID per line:
 
 ```console
 $ sangulum plan compiler --project fixtures/diamond
@@ -343,7 +395,7 @@ pick up tests from another target.
 
 ### Errors of a plan
 
-The whole manifest and all its input files are checked first, in the order of this
+The whole manifest and the files of the project are checked first, in the order of this
 table. A fault in any target fails the plan of every other target as well.
 
 | Error code           | Cause                                                                                                     |
@@ -353,6 +405,7 @@ table. A fault in any target fails the plan of every other target as well.
 | `cycle`              | Targets depend on each other in a circle, or one depends on itself.                                       |
 | `output_collision`   | Two outputs are equal, or one lies below the other.                                                       |
 | `invalid_manifest`   | A declared input is missing, cannot be read, is not a regular file or is reached through a symbolic link. |
+| `undeclared_source`  | A [source file](#excluded-files) that counts is neither an input of a target nor excluded.                |
 | `unknown_target`     | The manifest does not have the requested target.                                                          |
 
 The message names the targets. An arrow leads from a target to its dependency. The

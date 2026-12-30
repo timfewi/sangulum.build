@@ -31,8 +31,9 @@ Keep each `*_tests.blood` file beside the module it exercises.
 
 `src/cli/main.blood` is the program `sangulum` and `src/cli/lang.blood` is
 `sangulum-lang`. List each new file in [`BUILD.sangulum`](BUILD.sangulum). A test
-file belongs into `tests` too. Only tests that start the Engine stay out of the manifest,
-in files with the suffix `_engine_tests.blood`. `just check` compares it with `src/`.
+file belongs into `tests` too. Only tests that start the Engine belong to no target. Give
+their files the suffix `_engine_tests.blood` and list them in `excluded`. `just check`
+refuses a file that the manifest does not mention.
 
 ## Local checks
 

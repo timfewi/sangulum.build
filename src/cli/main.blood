@@ -248,12 +248,14 @@ priv fn check_operands(request: Request, names: [str]) fails { Problem } {
     }
 }
 
-/// The graph of the project, whose inputs all exist, and the actions of the requested target.
+/// The graph of the project, whose inputs all exist and which has no undeclared source, and the actions
+/// of the requested target.
 priv fn read_plan(request: Request) -> (sangulum_build.graph.Graph, Vec<sangulum_build.graph.Action>)
     needs { std.sys.Fs } fails { Problem } {
     expect_operands(request, ["TARGET"])?
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
     sangulum_build.manifest.check_inputs(request.project, graph.manifest)?
+    sangulum_build.undeclared.check(request.project, graph.manifest)?
     let actions = sangulum_build.graph.expand(graph, request.operands[0])?
     (graph, actions)
 }

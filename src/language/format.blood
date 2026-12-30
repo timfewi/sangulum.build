@@ -1,5 +1,6 @@
-/// The one layout of `BUILD.sangulum`. Formatting keeps the order of targets and list entries and every
-/// comment. It puts the fields into the order of `FIELDS`, so formatting a second time changes nothing.
+/// The one layout of `BUILD.sangulum`. Formatting keeps every comment, the order of targets and list entries
+/// and the place of `excluded` between the targets. It puts the fields into the order of `FIELDS`, so
+/// formatting a second time changes nothing.
 namespace sangulum_build.language
 
 /// A list that would make its line longer than this gets a line for each entry.
@@ -10,24 +11,35 @@ priv const INDENT: str = "    "
 /// Writes `source` in the standard layout.
 pub fn format(source: Source) -> str {
     let out = ""
-    for target in source.targets {
+    for i in 0..source.targets.len() {
+        push_excluded(mut out, source.excluded, i)
+        let target = source.targets[i]
         if !out.is_empty() { out.push("\n") }
         push_comments(mut out, target.name.comments, "")
         out.push("target ${target.name.value} {\n")
         push_text(mut out, "rule", target.rule)
         push_text(mut out, "entry", target.entry)
-        push_list(mut out, "inputs", target.inputs) { item => std.json.encode(item) }
-        push_list(mut out, "tests", target.tests) { item => std.json.encode(item) }
-        push_list(mut out, "outputs", target.outputs) { item => std.json.encode(item) }
-        push_list(mut out, "needs", target.needs) { item => item.clone() }
+        push_list(mut out, "inputs", target.inputs, INDENT) { item => std.json.encode(item) }
+        push_list(mut out, "tests", target.tests, INDENT) { item => std.json.encode(item) }
+        push_list(mut out, "outputs", target.outputs, INDENT) { item => std.json.encode(item) }
+        push_list(mut out, "needs", target.needs, INDENT) { item => item.clone() }
         push_comments(mut out, target.trailing, INDENT)
         out.push("}\n")
     }
+    push_excluded(mut out, source.excluded, source.targets.len())
     if !source.trailing.is_empty() {
         if !out.is_empty() { out.push("\n") }
         push_comments(mut out, source.trailing, "")
     }
     out
+}
+
+/// Writes `excluded` if exactly `above` targets stand above it.
+priv fn push_excluded(mut out: str, excluded: Option<Exclusion>, above: u64) {
+    let .Some(found) = excluded else { return }
+    if found.above != above { return }
+    if !out.is_empty() { out.push("\n") }
+    push_list(mut out, "excluded", found.list, "") { item => std.json.encode(item) }
 }
 
 priv fn push_comments(mut out: str, comments: Vec<str>, indent: str) {
@@ -40,20 +52,20 @@ priv fn push_text(mut out: str, field: str, text: Text) {
 }
 
 /// Writes a list on one line if it is short and nothing in it has a comment.
-priv fn push_list(mut out: str, field: str, list: List, encode: (str) -> str) {
-    push_comments(mut out, list.comments, INDENT)
+priv fn push_list(mut out: str, field: str, list: List, indent: str, encode: (str) -> str) {
+    push_comments(mut out, list.comments, indent)
     let items = list.items.map { item => encode(item.value) }
-    let line = "$INDENT$field [${std.text.join(items, ", ")}]"
+    let line = "$indent$field [${std.text.join(items, ", ")}]"
     let has_comment = !list.trailing.is_empty() || list.items.any { item => !item.comments.is_empty() }
     if !has_comment && line.len() <= MAX_LINE {
         out.push("$line\n")
         return
     }
-    out.push("$INDENT$field [\n")
+    out.push("$indent$field [\n")
     for i in 0..items.len() {
-        push_comments(mut out, list.items[i].comments, "$INDENT$INDENT")
-        out.push("$INDENT$INDENT${items[i]},\n")
+        push_comments(mut out, list.items[i].comments, "$indent$INDENT")
+        out.push("$indent$INDENT${items[i]},\n")
     }
-    push_comments(mut out, list.trailing, "$INDENT$INDENT")
-    out.push("$INDENT]\n")
+    push_comments(mut out, list.trailing, "$indent$INDENT")
+    out.push("$indent]\n")
 }

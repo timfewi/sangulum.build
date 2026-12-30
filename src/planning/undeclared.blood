@@ -1,0 +1,150 @@
+/// The sources of a project that its manifest does not mention. Commands never see such a file, so a new test
+/// would silently not run and a new module would seem to be missing. `rules` knows what counts as a source.
+namespace sangulum_build.undeclared
+
+/// How many files a message names.
+priv const MAX_NAMED: u64 = 20
+
+/// A directory below the project and the rules whose sources count there. The project itself has no path.
+priv struct Place {
+    path: str,
+    rules: Vec<sangulum_build.manifest.Rule>,
+}
+
+/// Requires that every source of `project` is an input of some target or excluded.
+pub fn check(project: str, m: sangulum_build.manifest.Manifest) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let files = find(project, m)?
+    if files.is_empty() { return }
+    let named = files.slice(0, std.num.min(files.len(), MAX_NAMED)).map { file =>
+        "${label(file)} (${suggest(project, m, file)})"
+    }
+    let rest = if files.len() > MAX_NAMED { " and ${files.len() - MAX_NAMED} more" } else { "" }
+    fail refusal("declare these sources or list them in `excluded`, no command sees them: ${std.text.join(named, ", ")}$rest")
+}
+
+/// Where `file` probably belongs: to the targets that own a source beside it. It is a hint for the author, who
+/// alone knows what the file is for. If the manifest would refuse the file, the hint says what to do first.
+priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) -> str needs { std.sys.Fs } {
+    if sangulum_build.manifest.path_fault(file) is .Some(reason) { return "rename it, its path $reason" }
+    if (try sangulum_build.manifest.kind_at(project, file)) is .Ok(.Symlink) { return "replace the link with a regular file or exclude it" }
+    if sangulum_build.manifest.input_fault(project, file) is .Some(fault) { return "fix or exclude it, it $fault" }
+    for target in m.targets {
+        for output in target.outputs {
+            if sangulum_build.manifest.overlaps(file, output) {
+                return "it overlaps the output ${label(output)} of target `${target.name}`, so move it or exclude it"
+            }
+        }
+    }
+    let dir = std.path.parent(file) ?? ""
+    let owners: Vec<str> = []
+    let is_test = false
+    let suitable = ""
+    for target in m.targets {
+        if !sangulum_build.rules.is_source(target.rule, file) { continue }
+        suitable = sangulum_build.rules.name(target.rule)
+        if sangulum_build.rules.is_test_name(target.rule, file) {
+            if !sangulum_build.rules.accepts_test(target.rule, file) { return "no target accepts the name of its directory, so rename that or exclude it" }
+            is_test = true
+        }
+        let is_near = target.inputs.any { input =>
+            (std.path.parent(input) ?? "") == dir && sangulum_build.rules.is_source(target.rule, input)
+        }
+        if is_near { owners.push("`${target.name}`") }
+    }
+    // Every other way out would still be blocked by these entries, so they come last.
+    if (m.excluded.any { path => sangulum_build.manifest.overlaps(file, path) }) {
+        return "exclude it too or remove all paths below it from `excluded` first"
+    }
+    let fields = if is_test { "`inputs` and `tests`" } else { "`inputs`" }
+    "add to $fields of ${if owners.is_empty() { "a `$suitable` target" } else { std.text.join(owners, " or ") }}"
+}
+
+/// The sources that are neither declared nor excluded, sorted bytewise. No link is followed. A directory with a
+/// manifest of its own is another project.
+priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let declared: Set<str> = Set.new()
+    let rules: Vec<sangulum_build.manifest.Rule> = []
+    for target in m.targets {
+        if !rules.contains(target.rule) { rules.push(target.rule) }
+        for input in target.inputs { let _ = declared.insert(input.clone()) }
+    }
+    let excluded: Set<str> = Set.new()
+    for path in m.excluded { let _ = excluded.insert(path.clone()) }
+    let found: Vec<str> = []
+    let waiting: Vec<Place> = [Place { path: "", rules }]
+    while (try waiting.pop()) is .Ok(place) {
+        let listing = list(project, place.path, m)?
+        let active = if place.path.is_empty() { place.rules.clone() } else { inner_rules(place.rules, listing.entries) }
+        check_names(place.path, active, listing.invalid, m)?
+        for entry in listing.entries {
+            let path = below(place.path, entry.name)
+            if excluded.contains(path) { continue }
+            if entry.kind == .Dir {
+                let inside = active.filter { rule => sangulum_build.rules.holds_sources(rule, path) }
+                if !inside.is_empty() { waiting.push(Place { path, rules: inside }) }
+            } else if !declared.contains(path) && (active.any { rule => sangulum_build.rules.is_source(rule, path) }) {
+                found.push(path)
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Those of `rules` whose sources still count in a directory with `entries`. Another project, package or module
+/// looks after its own, even if a target declares some of its files, for example as data of a test.
+priv fn inner_rules(rules: Vec<sangulum_build.manifest.Rule>, entries: Vec<std.sys.DirEntry>) -> Vec<sangulum_build.manifest.Rule> {
+    if has(entries, sangulum_build.manifest.FILE) { return [] }
+    rules.filter { rule => !has(entries, sangulum_build.rules.root_file(rule)) }
+}
+
+priv fn has(entries: Vec<std.sys.DirEntry>, name: str) -> bool {
+    entries.any { entry => entry.name == name && entry.kind == .File }
+}
+
+/// Refuses the `names` in `dir` that are not UTF-8, unless the tools of all `rules` skip them. A manifest can
+/// neither declare nor exclude them, and a readable form may be the name of another file. The library cannot
+/// tell what they are without following a link, so each could be a source or a directory with some.
+priv fn check_names(dir: str, rules: Vec<sangulum_build.manifest.Rule>, names: Vec<Vec<u8>>, m: sangulum_build.manifest.Manifest)
+    fails { sangulum_build.Problem } {
+    let refused: Vec<str> = []
+    for name in names {
+        let path = below(dir, std.text.from_utf8_lossy(name))
+        let is_searched = rules.any { rule =>
+            sangulum_build.rules.is_source(rule, path) || sangulum_build.rules.holds_sources(rule, path)
+        }
+        if is_searched { refused.push(path) }
+    }
+    if refused.is_empty() { return }
+    refused.sort()
+    let other = if can_exclude(m, dir) { " or list ${label(dir)} in `excluded`" } else { "" }
+    fail refusal("the name of ${label(refused[0])} is not valid UTF-8, so nothing can declare it, rename it$other")
+}
+
+/// Whether the manifest would accept the directory `dir` in `excluded`.
+priv fn can_exclude(m: sangulum_build.manifest.Manifest, dir: str) -> bool {
+    sangulum_build.manifest.path_fault(dir).is_none() && !(m.targets.any { target => sangulum_build.affected.touches(dir, target) })
+}
+
+/// What the directory `path` of `project` holds.
+priv fn list(project: str, path: str, m: sangulum_build.manifest.Manifest) -> std.os.DirListing
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    std.sys.Fs.list_lossless(std.path.join(project, path)) catch {
+        // Another process removed it in the meantime.
+        std.sys.IoError { kind: .NotFound, .. } if !path.is_empty() => std.os.DirListing { entries: [], invalid: [] },
+        std.sys.IoError { kind, .. } => {
+            let place = if path.is_empty() { "the project" } else { label(path) }
+            let other = if can_exclude(m, path) { " or list it in `excluded`" } else { "" }
+            fail refusal("cannot look for sources in $place: ${std.text.show(kind)}, make it readable$other")
+        },
+    }
+}
+
+/// Quotes `path` in full. Nobody could copy a shortened one into the manifest.
+priv fn label(path: str) -> str { "`${sangulum_build.language.escape_controls(path)}`" }
+
+priv fn below(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else { "$dir/$name" } }
+
+priv fn refusal(message: str) -> sangulum_build.Problem {
+    sangulum_build.problem("undeclared_source", "${sangulum_build.manifest.FILE}: $message")
+}

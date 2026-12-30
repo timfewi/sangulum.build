@@ -2,15 +2,17 @@
 /// each value stands. It touches no files and does not judge the values: that is the job of `manifest`.
 ///
 /// ```text
-/// file    = { target }
-/// target  = "target" name "{" { field } "}"
-/// field   = "rule" string | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
-/// strings = "[" [ string { "," string } [ "," ] ] "]"
-/// names   = "[" [ name { "," name } [ "," ] ] "]"
+/// file     = { target | excluded }
+/// target   = "target" name "{" { field } "}"
+/// field    = "rule" string | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
+/// excluded = "excluded" strings
+/// strings  = "[" [ string { "," string } [ "," ] ] "]"
+/// names    = "[" [ name { "," name } [ "," ] ] "]"
 /// ```
 ///
-/// Each field appears exactly once, in any order. A string is a JSON string. A comment starts with `//`
-/// and has a line of its own above a target, a field, an entry of a list or a closing bracket.
+/// Each field appears exactly once, in any order. `excluded` appears at most once, anywhere between targets.
+/// A string is a JSON string. A comment starts with `//` and has a line of its own above a target, a field,
+/// `excluded`, an entry of a list or a closing bracket.
 namespace sangulum_build.language
 
 /// What is wrong with a source text and where.
@@ -63,11 +65,20 @@ pub struct Declaration {
     pub trailing: Vec<str>,
 }
 
+/// The list `excluded` and where it stands.
+@derive(Eq, Show)
+pub struct Exclusion {
+    pub list: List,
+    /// How many targets stand above it.
+    pub above: u64,
+}
+
 /// A whole file in the order of its text.
 @derive(Eq, Show)
 pub struct Source {
     pub targets: Vec<Declaration>,
-    /// The comments after the last target.
+    pub excluded: Option<Exclusion>,
+    /// The comments at the end of the file.
     pub trailing: Vec<str>,
 }
 
@@ -96,11 +107,24 @@ priv struct Draft {
 pub fn parse(source: str) -> Source fails { Fault } {
     let r = Reader { source: source.clone() }
     let targets: Vec<Declaration> = []
+    let excluded: Option<Exclusion> = .None
     loop {
         let comments = r.comments()?
-        if r.is_at_end() { return Source { targets, trailing: without_gap(comments) } }
-        targets.push(read_target(mut r, comments)?)
-        r.target = ""
+        if r.is_at_end() { return Source { targets, excluded, trailing: without_gap(comments) } }
+        let (word, start) = r.word()
+        match word {
+            "target" => {
+                targets.push(read_target(mut r, comments)?)
+                r.target = ""
+            },
+            "excluded" => {
+                r.field = word.clone()
+                if excluded.is_some() { fail r.fault(start, "the field appears twice") }
+                excluded = .Some(Exclusion { list: r.list(comments, false)?, above: targets.len() })
+                r.field = ""
+            },
+            _ => fail r.fault(start, "expected `target` or `excluded`, found ${r.describe(start)}"),
+        }
     }
 }
 
@@ -119,9 +143,8 @@ pub fn position(source: [u8], at: u64) -> (u64, u64) {
     (line, column)
 }
 
+/// Reads what follows the word `target`.
 priv fn read_target(mut r: Reader, move comments: Vec<str>) -> Declaration fails { Fault } {
-    let (word, start) = r.word()
-    if word != "target" { fail r.fault(start, "expected `target`, found ${r.describe(start)}") }
     let name = r.name(comments)?
     r.target = name.value.clone()
     r.expect('{')?
@@ -138,6 +161,7 @@ priv fn read_target(mut r: Reader, move comments: Vec<str>) -> Declaration fails
 priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fails { Fault } {
     let (word, start) = r.word()
     if word.is_empty() { fail r.fault(start, "expected a field or `}`, found ${r.describe(start)}") }
+    if word == "excluded" { fail r.fault(start, "`excluded` belongs to the whole file, move it out of the target") }
     if !FIELDS.to_vec().contains(word) {
         fail r.fault(start, "unknown field `$word`, allowed are ${std.text.join(FIELDS.to_vec(), ", ")}")
     }

@@ -42,6 +42,8 @@ target sangulum {
         "src/planning/graph_tests.blood",
         "src/planning/manifest.blood",
         "src/planning/manifest_tests.blood",
+        "src/planning/undeclared.blood",
+        "src/planning/undeclared_tests.blood",
         "src/rules/blood.blood",
         "src/rules/go.blood",
         "src/rules/go_tests.blood",
@@ -63,7 +65,6 @@ target sangulum {
         "fixtures/invalid/missing_dependency/BUILD.sangulum",
         "fixtures/invalid/output_collision/BUILD.sangulum",
     ]
-    // The tests that need no Engine. A build runs inside of one and cannot start another.
     tests [
         "src/cache/fingerprint_tests.blood",
         "src/cache/objects_tests.blood",
@@ -80,6 +81,7 @@ target sangulum {
         "src/planning/explain_tests.blood",
         "src/planning/graph_tests.blood",
         "src/planning/manifest_tests.blood",
+        "src/planning/undeclared_tests.blood",
         "src/rules/go_tests.blood",
     ]
     outputs ["build/sangulum"]
@@ -124,3 +126,12 @@ target sangulum-lang {
     outputs ["build/sangulum-lang"]
     needs [sangulum]
 }
+
+// The tests that start an Engine. A build runs inside of one and cannot start another.
+excluded [
+    "src/cli/verify_engine_tests.blood",
+    "src/execution/go_engine_tests.blood",
+    "src/execution/jobs_engine_tests.blood",
+    "src/execution/verify_engine_tests.blood",
+    "src/execution/workspace_engine_tests.blood",
+]

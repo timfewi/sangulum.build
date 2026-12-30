@@ -29,6 +29,8 @@ pub struct Target {
 @derive(Eq, Show)
 pub struct Manifest {
     pub targets: Vec<Target>,
+    /// Files and directories that no target needs, sorted bytewise. None of them overlaps an input.
+    pub excluded: Vec<str> = [],
 }
 
 pub const FILE: str = "BUILD.sangulum"
@@ -152,7 +154,12 @@ priv fn located(source: [u8], fault: sangulum_build.language.Fault) -> sangulum_
 
 /// What is wrong with the value of `field` that starts at the byte `at`.
 pub fn fault(target: sangulum_build.language.Declaration, field: str, at: u64, reason: str) -> sangulum_build.language.Fault {
-    sangulum_build.language.Fault { target: target.name.value.clone(), field: field.clone(), at, reason: reason.clone() }
+    fault_of(target.name.value, field, at, reason)
+}
+
+/// The same for the target named `owner`, which is empty for a list of the whole file.
+priv fn fault_of(owner: str, field: str, at: u64, reason: str) -> sangulum_build.language.Fault {
+    sangulum_build.language.Fault { target: owner.clone(), field: field.clone(), at, reason: reason.clone() }
 }
 
 priv fn read_targets(file: sangulum_build.language.Source) -> Manifest fails { sangulum_build.language.Fault } {
@@ -169,8 +176,9 @@ priv fn read_targets(file: sangulum_build.language.Source) -> Manifest fails { s
         fail sangulum_build.language.Fault { target: "", field: "", at: 0, reason: "expected at least one target" }
     }
     check_outputs(file)?
+    let excluded = read_excluded(file)?
     targets.sort_by { a, b => a.name.cmp(b.name) }
-    Manifest { targets }
+    Manifest { targets, excluded }
 }
 
 priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fails { sangulum_build.language.Fault } {
@@ -179,10 +187,10 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
         name: declared.name.value.clone(),
         rule,
         entry: declared.entry.value.clone(),
-        inputs: read_paths(declared, "inputs", declared.inputs)?,
-        tests: read_paths(declared, "tests", declared.tests)?,
-        outputs: read_paths(declared, "outputs", declared.outputs)?,
-        deps: read_list(declared, "needs", declared.needs)?,
+        inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
+        tests: read_paths(declared.name.value, "tests", declared.tests)?,
+        outputs: read_paths(declared.name.value, "outputs", declared.outputs)?,
+        deps: read_list(declared.name.value, "needs", declared.needs)?,
     }
     for need in declared.needs.items {
         if !is_name(need.value) { fail fault(declared, "needs", need.start, "$NAME_RULE, found ${quote(need.value)}") }
@@ -192,24 +200,67 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
 }
 
 /// The values of `list`, sorted. Refuses duplicates and names the second one in the order of the text.
-priv fn read_list(target: sangulum_build.language.Declaration, field: str, list: sangulum_build.language.List) -> Vec<str>
+priv fn read_list(owner: str, field: str, list: sangulum_build.language.List) -> Vec<str>
     fails { sangulum_build.language.Fault } {
     let sorted = list.items.clone()
     sorted.sort_by_key { item => (item.value.clone(), item.start) }
     for i in 1..sorted.len() {
-        if sorted[i].value == sorted[i - 1].value { fail fault(target, field, sorted[i].start, "duplicate entry ${quote(sorted[i].value)}") }
+        if sorted[i].value == sorted[i - 1].value { fail fault_of(owner, field, sorted[i].start, "duplicate entry ${quote(sorted[i].value)}") }
     }
     sorted.map { item => item.value.clone() }
 }
 
-priv fn read_paths(target: sangulum_build.language.Declaration, field: str, list: sangulum_build.language.List) -> Vec<str>
+priv fn read_paths(owner: str, field: str, list: sangulum_build.language.List) -> Vec<str>
     fails { sangulum_build.language.Fault } {
-    if list.items.is_empty() { fail fault(target, field, list.start, "expected at least one path") }
+    if list.items.is_empty() { fail fault_of(owner, field, list.start, "expected at least one path") }
     for path in list.items {
-        if path_fault(path.value) is .Some(reason) { fail fault(target, field, path.start, "path ${quote(path.value)} $reason") }
+        if path_fault(path.value) is .Some(reason) { fail fault_of(owner, field, path.start, "path ${quote(path.value)} $reason") }
     }
-    read_list(target, field, list)?
+    read_list(owner, field, list)?
 }
+
+/// The paths in `excluded`. An excluded directory hides every file that is added to it later, so it must
+/// not hold an input.
+priv fn read_excluded(file: sangulum_build.language.Source) -> Vec<str> fails { sangulum_build.language.Fault } {
+    let .Some(found) = file.excluded else { return [] }
+    if found.list.items.is_empty() { return [] }
+    let paths = read_paths("", "excluded", found.list)?
+    if find_overlap(file, found.list.items) is .Some(path) && input_overlap(file, path.value) is .Some(reason) {
+        fail fault_of("", "excluded", path.start, reason)
+    }
+    paths
+}
+
+/// The first of `entries` that overlaps an input. Both can have many thousand entries, so they are not
+/// compared in pairs: with `/` before every other character, all that lies below a path follows it directly.
+priv fn find_overlap(file: sangulum_build.language.Source, entries: Vec<sangulum_build.language.Text>) -> Option<sangulum_build.language.Text> {
+    let paths: Vec<(str, Option<sangulum_build.language.Text>)> = []
+    for owner in file.targets {
+        for input in owner.inputs.items { paths.push((order(input.value), .None)) }
+    }
+    for item in entries { paths.push((order(item.value), .Some(item.clone()))) }
+    paths.sort_by { a, b => a.0.cmp(b.0) }
+    // The last input and the last entry that lie below no other one of their kind.
+    let input: Option<str> = .None
+    let entry: Option<(str, sangulum_build.language.Text)> = .None
+    for (path, item) in paths {
+        match item {
+            .None => {
+                if entry is .Some(above) && path.starts_with(above.0) { return .Some(above.1.clone()) }
+                if !(input is .Some(above) && path.starts_with(above)) { input = .Some(path.clone()) }
+            },
+            .Some(found) => {
+                if input is .Some(above) && path.starts_with(above) { return .Some(found.clone()) }
+                if !(entry is .Some(above) && path.starts_with(above.0)) { entry = .Some((path.clone(), found.clone())) }
+            },
+        }
+    }
+    .None
+}
+
+/// `path` in a form that sorts by its parts and starts with the form of every directory above it. No path in a
+/// manifest has a control character.
+priv fn order(path: str) -> str { "${path.replace("/", "\u{0}")}\u{0}" }
 
 /// Why `path` is not a plain relative path. Each file has one spelling, so equal text means equal files.
 pub fn path_fault(path: str) -> Option<str> {
@@ -239,20 +290,30 @@ pub fn is_name(text: str) -> bool {
 /// Refuses an output that a build would write over the manifest or a declared input, below one of
 /// them or in place of a directory that holds one.
 priv fn check_outputs(file: sangulum_build.language.Source) fails { sangulum_build.language.Fault } {
+    let outputs: Vec<sangulum_build.language.Text> = []
+    for target in file.targets { outputs.append_cloned(target.outputs.items) }
+    let refused = find_overlap(file, outputs)
     for target in file.targets {
         for output in target.outputs.items {
             let path = output.value
             if overlaps(path, FILE) { fail fault(target, "outputs", output.start, "${quote(path)} overlaps the manifest itself") }
-            for owner in file.targets {
-                for input in owner.inputs.items {
-                    if overlaps(path, input.value) {
-                        let declared = "the input ${quote(input.value)} of target `${owner.name.value}`"
-                        fail fault(target, "outputs", output.start, "${quote(path)} overlaps $declared")
-                    }
-                }
+            if refused is .Some(found) && found.start == output.start && input_overlap(file, path) is .Some(reason) {
+                fail fault(target, "outputs", output.start, reason)
             }
         }
     }
+}
+
+/// Which input `path` overlaps, if any.
+priv fn input_overlap(file: sangulum_build.language.Source, path: str) -> Option<str> {
+    for owner in file.targets {
+        for input in owner.inputs.items {
+            if overlaps(path, input.value) {
+                return .Some("${quote(path)} overlaps the input ${quote(input.value)} of target `${owner.name.value}`")
+            }
+        }
+    }
+    .None
 }
 
 /// Whether the paths are equal or one lies below the other.

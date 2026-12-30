@@ -179,7 +179,7 @@ test "plan refuses a project without a valid manifest" {
     let text = invoke(["plan", "app", "--project", "/work"], .None, "[]")?
     assert text.status == 1
     assert text.stdout == ""
-    assert text.stderr == "error: invalid_manifest: BUILD.sangulum:1:1: expected `target`, found `[`\n"
+    assert text.stderr == "error: invalid_manifest: BUILD.sangulum:1:1: expected `target` or `excluded`, found `[`\n"
 }
 
 /// The actions of the diamond fixture as JSON. They are the same in every plan that has them.
@@ -322,6 +322,42 @@ test "plan reports the kinds of faults in a fixed order" {
     let unknown = invoke(["plan", "unknown", "--project", "/work"], .None, SORTED)?
     assert unknown.stderr == "error: unknown_target: the manifest has no target `unknown`\n"
     assert unknown.status == 1
+}
+
+/// A missing input comes first, because a renamed source is both missing and undeclared.
+test "plan refuses an undeclared source of any target until it is declared or excluded" {
+    let hint = "add to `inputs` and `tests` of `app` or `lib`"
+    let message = "BUILD.sangulum: declare these sources or list them in `excluded`, no command sees them: `src/new_tests.blood` ($hint)"
+    let valid = sangulum_build.manifest.VALID
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        sangulum_build.manifest.write_project("/work", valid)?
+        std.sys.write_text("/work/src/new_tests.blood", "")?
+        for target in ["app", "lib", "unknown"] {
+            let args: Vec<str> = ["plan", target.clone(), "--project", "/work"]
+            assert capture(to_bytes(args))? == Outcome { status: 1, stdout: "", stderr: "error: undeclared_source: $message\n" }
+            args.push("--json")
+            let error = "{\"code\":\"undeclared_source\",\"message\":\"$message\"}"
+            let object = "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":false,\"error\":$error}"
+            assert capture(to_bytes(args))? == Outcome { status: 1, stdout: "$object\n", stderr: "" }
+        }
+        // These only read the manifest.
+        for operation in ABOUT_EDITS {
+            let args = changes(operation, ["src/new_tests.blood"])
+            args.append_cloned(["--project", "/work"])
+            let outcome = capture(to_bytes(args))?
+            assert outcome.status == 0 && outcome.stdout.ends_with("undeclared: src/new_tests.blood\n")
+        }
+        std.sys.Fs.rename("/work/src/lib.blood", "/work/src/moved.blood")?
+        let renamed = capture(to_bytes(["plan", "app", "--project", "/work"]))?
+        assert renamed.stderr == "error: invalid_manifest: BUILD.sangulum: target `lib`, field `inputs`: `src/lib.blood` does not exist\n"
+        std.sys.Fs.rename("/work/src/moved.blood", "/work/src/lib.blood")?
+        std.sys.write_text("/work/BUILD.sangulum", "$valid\nexcluded [\"src/new_tests.blood\"]\n")?
+        let excluded = capture(to_bytes(["plan", "app", "--project", "/work", "--json"]))?
+        assert excluded.status == 0
+        std.sys.Fs.remove("/work/src/new_tests.blood")?
+        std.sys.write_text("/work/BUILD.sangulum", valid)?
+        assert capture(to_bytes(["plan", "app", "--project", "/work", "--json"]))? == excluded
+    }
 }
 
 test "an argument that is not UTF-8 is a usage error" {

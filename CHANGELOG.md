@@ -10,9 +10,15 @@ User-visible changes appear here, newest first. For older entries, see
 - Build and test Go programs with `go-program`. Blood and Go targets can
   share a manifest. Go builds reuse eligible executables and compiler
   results. Editing a Go test alone reruns tests without rebuilding the program.
+- `BUILD.sangulum` can name files and directories that no target needs in one
+  `excluded` list outside of the targets.
 
 ### Changed
 
+- `plan` and `verify` refuse a source file that no target declares, with the new error
+  code `undeclared_source`. Before, a forgotten test did not run and `verify` still
+  succeeded. Declare the file or list it in `excluded`. The search covers the languages
+  that have a target and skips [some directories](docs/cli.md#excluded-files).
 - The `sangulum-build` CLI and its self-build target are now `sangulum`.
   The development shell runs the Build CLI by name and selects the Engine
   through `SANGULUM_ENGINE`.

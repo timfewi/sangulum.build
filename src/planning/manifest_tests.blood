@@ -130,9 +130,9 @@ test "the graph's errors are no errors of parse" {
 test "a fault has the line and column of its text" {
     assert_refused("", "1:1", "expected at least one target")
     assert_refused("\n// Only a note.\n", "1:1", "expected at least one target")
-    assert_refused("{\"schema_version\": 1}", "1:1", "expected `target`, found `{`")
+    assert_refused("{\"schema_version\": 1}", "1:1", "expected `target` or `excluded`, found `{`")
     assert_refused("target app {\r\n\trule 1", "2:7", "target `app`, field `rule`: expected a string in double quotes, found `1`")
-    assert_refused("$VALID\n}", "19:1", "expected `target`, found `}`")
+    assert_refused("$VALID\n}", "19:1", "expected `target` or `excluded`, found `}`")
     let twice = VALID.replace("[\"src/app.blood\"]", "[\"src/app.blood\", \"src/app.blood\"]")
     assert_refused(twice, "5:29", "target `app`, field `tests`: duplicate entry `src/app.blood`")
     let no_lock = "target `lib`, field `inputs`: `package.lock` is missing, Blood reads it for every target"
@@ -278,6 +278,28 @@ test "an output does not overlap an input of any target" {
     }
     assert_values("outputs", "[\"build/app\"]", [("[\"src\"]", "`src` overlaps the input `src/app.blood` of target `app`")])
     assert_edit("build/lib", "src/app.blood", "target `lib`, field `outputs`: `src/app.blood` overlaps the input `src/app.blood` of target `app`")
+}
+
+test "excluded paths are plain, sorted and apart from every input" {
+    assert parse(VALID)?.excluded.is_empty()
+    assert parse("${VALID}excluded []")?.excluded.is_empty()
+    let manifest = parse("excluded [\"src/b\", \"build\", \"src/ap\", \"src/a.blood\"]\n$VALID")?
+    assert manifest.excluded == ["build", "src/a.blood", "src/ap", "src/b"]
+    assert manifest.targets == parse(VALID)?.targets
+    let overlap = "overlaps the input `src/app.blood` of target `app`"
+    for (path, reason) in [
+        ("src/app.blood", "`src/app.blood` $overlap"),
+        ("src/app.blood/x", "`src/app.blood/x` $overlap"),
+        ("src", "`src` $overlap"),
+        ("", "path `` is empty"),
+        ("/tools", "path `/tools` is absolute, write it relative to the project"),
+        ("tools/", "path `tools/` has an empty part, remove the extra `/`"),
+        ("../tools", "path `../tools` contains `..` and could leave the project"),
+    ] {
+        assert_refused("excluded [\"a\", \"$path\"]\n$VALID", "1:16", "field `excluded`: $reason")
+    }
+    assert_refused("excluded [\"a\", \"a\"]\n$VALID", "1:16", "field `excluded`: duplicate entry `a`")
+    assert_refused("excluded [\"a\"]", "1:1", "expected at least one target")
 }
 
 test "a long value is shortened at a character boundary" {
@@ -575,4 +597,56 @@ test "the diamond fixture is valid" {
         assert names == ["compiler", "core", "formatter", "parser"]
         assert deps == ["parser", "", "core", "core"]
     }
+}
+
+/// `VALID` with more `inputs` for `lib` and with `excluded`.
+priv fn with_lists(inputs: Vec<str>, excluded: Vec<str>) -> str {
+    let more = std.text.join(inputs.map { path => std.json.encode(path) }, ", ")
+    let source = VALID.replace("\"src/lib.blood\"]\n    tests", "\"src/lib.blood\", $more]\n    tests")
+    "${source}excluded [${std.text.join(excluded.map { path => std.json.encode(path) }, ", ")}]"
+}
+
+test "excluded overlaps an input exactly if a comparison in pairs says so" {
+    let names = ["a", "a/b", "a/b/c", "a/bc", "a-b", "a-b/c", "a b", "ab", "é/b", "é"]
+    let refused: u64 = 0
+    for i in 0..names.len() {
+        for j in 0..i {
+            for k in 0..names.len() {
+                for l in 0..k {
+                    let inputs = [names[i].clone(), names[j].clone()].to_vec()
+                    let excluded = [names[k].clone(), names[l].clone()].to_vec()
+                    let expected = excluded.any { path => inputs.any { input => overlaps(path, input) } }
+                    assert (try parse(with_lists(inputs, excluded))).is_err() == expected
+                    if expected { refused += 1 }
+                }
+            }
+        }
+    }
+    assert refused > 0 && refused < 45 * 45
+}
+
+/// Comparing these lists in pairs would take most of a minute.
+test "long lists of inputs and excluded paths are read" {
+    let inputs: Vec<str> = []
+    let excluded: Vec<str> = []
+    for i in 0..30000 {
+        inputs.push("a/$i")
+        excluded.push("b/$i")
+    }
+    let source = with_lists(inputs, excluded)
+    assert parse(source)?.excluded.len() == 30000
+    assert (try parse(source.replace("\"b/29999\"", "\"a/7/x\""))).is_err()
+}
+
+test "the outputs of many targets are compared with all inputs" {
+    let block = VALID[VALID.find("target lib") ?? 0..].clone()
+    let targets: Vec<str> = []
+    for i in 0..3000 {
+        targets.push(block.replace("target lib", "target t$i").replace("src/lib", "src/$i").replace("build/lib", "build/$i"))
+    }
+    let source = std.text.join(targets, "\n")
+    assert parse(source)?.targets.len() == 3000
+    let refused = source.replace("\"build/2999\"", "\"src/7.blood\"")
+    let .Err(problem) = try parse(refused) else { assert false }
+    assert problem.message.ends_with("target `t2999`, field `outputs`: `src/7.blood` overlaps the input `src/7.blood` of target `t7`")
 }
