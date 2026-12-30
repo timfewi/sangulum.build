@@ -1,0 +1,64 @@
+namespace sangulum_build.verify
+
+priv fn event(action: str, name: str = "", package: str = "example.org/hello") -> str {
+    std.json.encode(GoEvent { action: action.clone(), name: name.clone(), package: package.clone(), time: "2026-01-02T03:04:05.001Z" })
+}
+
+priv fn go_step(events: Vec<str>, exit_code: i64 = 0, packages: Vec<str> = ["."]) -> Step
+    needs { std.sys.Stdio } fails { sangulum_build.Problem } {
+    let action = sangulum_build.graph.Action {
+        id: "hello:test", target: "hello", kind: .Test, needs: [], inputs: [], outputs: [],
+        command: ["go", "test", "-count=1", "-json"],
+    }
+    action.command.append_cloned(packages)
+    let stdout = std.bytes.Bytes.from_vec(std.bytes.of_str(std.text.join(events, "\n")))
+    judge(.GoProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] })?
+}
+
+test "Go reports count interleaved runs and subtests but no package verdicts" {
+    provide { std.sys.Stdio.Capture } {
+        let lib = "example.org/hello/lib"
+        let events = [
+            event("start"), event("run", "TestA"), event("start", "", lib), event("run", "TestA", lib),
+            event("run", "TestA/sub"), event("pause", "TestA/sub"), event("output", "TestA"),
+            event("pass", "TestA", lib), event("pass", "", lib), event("cont", "TestA/sub"),
+            event("attr", "TestA/sub"), event("pass", "TestA/sub"), event("pass", "TestA"), event("pass"),
+        ]
+        let step = go_step(events.to_vec(), 0, [".", "./lib"])?
+        assert step.tests == .Some(.Some(Counters { executed: 3, passed: 3, failed: 0, cached: 0 }))
+        assert step.decision == .Executed && step.reason == "tests_always_run"
+        let failed = go_step([event("start"), event("run", "TestA"), event("fail", "TestA"), event("fail")], 1)?
+        assert failed.tests == .Some(.Some(Counters { executed: 1, passed: 0, failed: 1, cached: 0 }))
+        assert failed.decision == .Failed
+        assert go_step(["bad JSON"], 1)?.tests == .Some(.None)
+    }
+}
+
+test "Go success needs complete and fresh events for every selected package" {
+    provide { std.sys.Stdio.Capture } {
+        let start = event("start")
+        let begin = event("run", "TestA")
+        let pass = event("pass", "TestA")
+        let done = event("pass")
+        let cached = r#"{"Time":"2026-01-02T03:04:05Z","Action":"output","Package":"example.org/hello","Output":"ok  \texample.org/hello\t(cached)\n"}"#
+        let cases: Vec<Vec<str>> = [
+            [], ["{}"], ["not JSON"], [start.clone(), done.clone()], [start.clone(), event("skip")],
+            [start.clone(), begin.clone(), event("skip", "TestA"), done.clone()],
+            [start.clone(), begin.clone(), event("fail", "TestA"), done.clone()],
+            [start.clone(), begin.clone(), pass.clone()], [begin.clone(), pass.clone(), done.clone()],
+            [start.clone(), begin.clone(), pass.clone(), done.clone(), done.clone()],
+            [start.clone(), pass.clone(), done.clone()], [start.clone(), begin.clone(), pass.clone(), event("fail")],
+            [start.clone(), begin.clone(), pass.clone(), event("run", "TestB"), done.clone()],
+            [start.clone(), begin.clone(), begin.clone(), pass.clone(), done.clone()],
+            [start.clone(), begin.clone(), pass.clone(), cached, done.clone()],
+            [start.clone(), begin.replace("2026-01-02T03:04:05.001Z", ""), pass.clone(), done.clone()],
+            [start.clone(), begin.clone(), pass.clone(), done.clone(), "truncated"],
+        ]
+        for events in cases {
+            let .Err(error) = try go_step(events) else { assert false; return }
+            assert error.code == "tests_unproved" && error.message.starts_with("`hello:test` succeeded")
+        }
+        let .Err(error) = try go_step([start, begin, pass, done], 0, [".", "./lib"]) else { assert false; return }
+        assert error.message.contains("expected 2 tested packages")
+    }
+}

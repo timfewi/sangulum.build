@@ -3,10 +3,12 @@
 namespace sangulum_build.manifest
 
 /// What a target does with its files.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum Rule {
     /// Builds a runnable Blood program and runs the tests of its own files.
     BloodProgram
+    /// Builds one main package and tests the selected packages of a Go module.
+    GoProgram
 }
 
 /// One declared target. Every list is sorted bytewise and has no duplicate.

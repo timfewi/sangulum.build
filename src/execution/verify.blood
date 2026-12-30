@@ -56,44 +56,12 @@ pub struct Report {
     pub artifacts: Vec<Artifact>,
 }
 
-/// The summary that `blood test --json` prints. Every field without a default must be there. It has more
-/// fields, which do not matter here.
-@derive(std.Json)
-priv struct TestReport {
-    listing: bool,
-    ok: bool,
-    exit_code: i64,
-    picked: u64,
-    executed: u64,
-    passed: u64,
-    failed: u64,
-    cached: u64,
-    skipped: u64,
-    refused: u64,
-    omitted: u64,
-    choices: Vec<Choice> = [],
-    refusals: Vec<Refusal> = [],
-}
-
-/// A test that was selected.
-@derive(std.Json)
-priv struct Choice {
-    name: str,
-    observation: Observation,
-}
-
-@derive(std.Json)
-priv struct Observation {
-    detail: str = "",
-    stdout: str = "",
-    stderr: str = "",
-}
-
-/// A test that does not compile.
-@derive(std.Json)
-priv struct Refusal {
-    name: str,
-    why: str,
+/// Each test adapter must account for the selected tests before a successful
+/// command counts. Details replace the raw stdout when a test fails.
+priv struct Evidence {
+    counts: Option<Counters> = .None,
+    faults: Vec<str> = [],
+    details: Vec<str> = [],
 }
 
 /// Runs the planned `actions` one after another. A failed command does not end the request: everything
@@ -132,12 +100,13 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
     let missing: Set<str> = Set.new()
     let completed: Map<str, Artifact> = Map.new()
     for action in actions {
+        let rule = run.rule(action.target)?
         let blocked = action.needs.any { need => missing.contains(need) }
         let step = if blocked {
             Step { action: action.clone(), decision: .Skipped, reason: "need_failed", exit_code: .None, tests: .None }
         } else if action.kind == .Test {
-            let outcome = run.execute(command(action), action.inputs, action.outputs)?
-            judge(action, outcome)?
+            let outcome = run.execute(rule, command(rule, action), action.inputs, action.outputs)?
+            judge(rule, action, outcome)?
         } else {
             let (step, output): (Step, Option<str>) = match run.build(action, completed, outputs)? {
                 .Reused(hash) => (
@@ -153,7 +122,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                         sangulum_build.workspace.keep(outputs, action.outputs[0], outcome.outputs[0].view_of())?
                         .Some(digest(outcome.outputs[0]))
                     } else { .None }
-                    (judge(action, outcome, reason)?, output)
+                    (judge(rule, action, outcome, reason)?, output)
                 },
             }
             if output is .Some(hash) {
@@ -195,86 +164,43 @@ pub fn Report.describe(report: Report) -> Vec<str> {
 }
 
 /// The planned command. A test also reports its counters.
-priv fn command(action: sangulum_build.graph.Action) -> Vec<str> {
+priv fn command(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action) -> Vec<str> {
     let words = action.command.clone()
     let at = words.find_index { word => word == "test" }
-    if action.kind == .Test && at is .Some(found) { words.insert(found + 1, "--json") ?? () }
+    if rule == .BloodProgram && action.kind == .Test && at is .Some(found) { words.insert(found + 1, "--json") ?? () }
     words
 }
 
 /// Decides what the end of a command means. A test that succeeded must prove that all of it really ran.
-priv fn judge(action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome, reason: str = "tests_always_run") -> Step
+priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome, reason: str = "tests_always_run") -> Step
     needs { std.sys.Stdio } fails { sangulum_build.Problem } {
     let succeeded = outcome.exit_code == 0
     let is_test = action.kind == .Test
-    let report = read_report(outcome)
+    let evidence = if is_test {
+        match rule {
+            .BloodProgram => blood_evidence(outcome),
+            .GoProgram => go_evidence(action, outcome),
+        }
+    } else { Evidence {} }
     if !succeeded {
         std.sys.Stdio.eprintln("`${action.id}` failed with exit code ${outcome.exit_code}")
-        for line in diagnose(outcome, report) { std.sys.Stdio.eprintln(sangulum_build.language.escape_controls(line)) }
-    } else if is_test {
-        let faults: Vec<str> = match report {
-            .Ok(found) => find_faults(found),
-            .Err(fault) => [fault.clone()],
-        }
-        if !faults.is_empty() {
-            fail sangulum_build.problem("tests_unproved", "`${action.id}` succeeded, but its report does not prove that all tests ran afresh: ${std.text.join(faults, ", ")}")
-        }
+        for line in diagnose(outcome, evidence) { std.sys.Stdio.eprintln(sangulum_build.language.escape_controls(line)) }
+    } else if is_test && (evidence.counts.is_none() || !evidence.faults.is_empty()) {
+        let faults = std.text.join(evidence.faults, ", ")
+        fail sangulum_build.problem("tests_unproved", "`${action.id}` succeeded, but its report does not prove that all tests ran afresh: $faults")
     }
     Step {
         action: action.clone(),
         decision: if succeeded { .Executed } else { .Failed },
         reason: if succeeded { reason.clone() } else { "command_failed" },
         exit_code: .Some(outcome.exit_code),
-        tests: if is_test { .Some(count_tests(report, outcome.exit_code)) } else { .None },
+        tests: if is_test { .Some(evidence.counts) } else { .None },
     }
 }
 
-/// The report on stdout or what is wrong with it.
-priv fn read_report(outcome: sangulum_build.workspace.Outcome) -> Result<TestReport, str> {
-    try { .Ok(std.json.decode<TestReport>(outcome.stdout.to_str()?)?) } catch {
-        std.Malformed { at } => .Err("it is not UTF-8 at byte $at"),
-        std.json.Bad { field: .Some(name), .. } => .Err("`$name` is missing or has a wrong type"),
-        std.json.Bad { at, .. } => .Err("it is not a summary, see byte $at"),
-    }
-}
-
-/// Every value of a report that contradicts a complete and fresh run in which all tests passed.
-priv fn find_faults(report: TestReport) -> Vec<str> {
-    let faults: Vec<str> = []
-    if report.listing { faults.push("`listing` is true") }
-    if !report.ok { faults.push("`ok` is false") }
-    if report.exit_code != 0 { faults.push("`exit_code` is ${report.exit_code}") }
-    if report.picked == 0 { faults.push("`picked` is 0") }
-    for (name, value) in [("executed", report.executed), ("passed", report.passed)] {
-        if value != report.picked { faults.push("`$name` is $value, but `picked` is ${report.picked}") }
-    }
-    for (name, value) in [("failed", report.failed), ("cached", report.cached), ("skipped", report.skipped), ("refused", report.refused)] {
-        if value != 0 { faults.push("`$name` is $value") }
-    }
-    if report.omitted != 0 {
-        faults.push("`omitted` is ${report.omitted}, because tests in files outside of the `tests` of this target reach its code")
-    }
-    faults
-}
-
-priv fn count_tests(report: Result<TestReport, str>, exit_code: i64) -> Option<Counters> {
-    let .Ok(found) = report else { return .None }
-    let agrees = found.exit_code == exit_code && found.ok == (exit_code == 0)
-    if !agrees || found.refused > 0 || found.executed == 0 { return .None }
-    .Some(Counters { executed: found.executed, passed: found.passed, failed: found.failed, cached: found.cached })
-}
-
-/// What a failed command says about its failure. A report names the tests that failed or do not compile.
-/// Without one, it is everything that the command printed.
-priv fn diagnose(outcome: sangulum_build.workspace.Outcome, report: Result<TestReport, str>) -> Vec<str> {
+priv fn diagnose(outcome: sangulum_build.workspace.Outcome, evidence: Evidence) -> Vec<str> {
     let texts: Vec<str> = [std.text.from_utf8_lossy(outcome.stderr)]
-    if report is .Ok(found) {
-        for refusal in found.refusals { texts.push("${refusal.name}: ${refusal.why}") }
-        for choice in found.choices {
-            let Observation { detail, stdout, stderr } = choice.observation
-            if !detail.is_empty() { texts.push("${choice.name}: $detail$stdout$stderr") }
-        }
-    }
+    texts.append_cloned(evidence.details)
     if texts.len() == 1 { texts.push(std.text.from_utf8_lossy(outcome.stdout)) }
     let lines: Vec<str> = []
     for text in texts {

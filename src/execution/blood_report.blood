@@ -1,0 +1,96 @@
+namespace sangulum_build.verify
+
+/// The summary that `blood test --json` prints. Every field without a default must be there. It has more
+/// fields, which do not matter here.
+@derive(std.Json)
+priv struct TestReport {
+    listing: bool,
+    ok: bool,
+    exit_code: i64,
+    picked: u64,
+    executed: u64,
+    passed: u64,
+    failed: u64,
+    cached: u64,
+    skipped: u64,
+    refused: u64,
+    omitted: u64,
+    choices: Vec<Choice> = [],
+    refusals: Vec<Refusal> = [],
+}
+
+/// A test that was selected.
+@derive(std.Json)
+priv struct Choice {
+    name: str,
+    observation: Observation,
+}
+
+@derive(std.Json)
+priv struct Observation {
+    detail: str = "",
+    stdout: str = "",
+    stderr: str = "",
+}
+
+/// A test that does not compile.
+@derive(std.Json)
+priv struct Refusal {
+    name: str,
+    why: str,
+}
+
+priv fn blood_evidence(outcome: sangulum_build.workspace.Outcome) -> Evidence {
+    let report = read_report(outcome)
+    let evidence = Evidence { counts: count_tests(report, outcome.exit_code) }
+    if outcome.exit_code == 0 {
+        evidence.faults = match report {
+            .Ok(found) => find_faults(found),
+            .Err(fault) => [fault.clone()],
+        }
+        return evidence
+    }
+    if report is .Ok(found) {
+        for refusal in found.refusals { evidence.details.push("${refusal.name}: ${refusal.why}") }
+        for choice in found.choices {
+            let Observation { detail, stdout, stderr } = choice.observation
+            if !detail.is_empty() { evidence.details.push("${choice.name}: $detail$stdout$stderr") }
+        }
+    }
+    evidence
+}
+
+/// The report on stdout or what is wrong with it.
+priv fn read_report(outcome: sangulum_build.workspace.Outcome) -> Result<TestReport, str> {
+    try { .Ok(std.json.decode<TestReport>(outcome.stdout.to_str()?)?) } catch {
+        std.Malformed { at } => .Err("it is not UTF-8 at byte $at"),
+        std.json.Bad { field: .Some(name), .. } => .Err("`$name` is missing or has a wrong type"),
+        std.json.Bad { at, .. } => .Err("it is not a summary, see byte $at"),
+    }
+}
+
+/// Every value of a report that contradicts a complete and fresh run in which all tests passed.
+priv fn find_faults(report: TestReport) -> Vec<str> {
+    let faults: Vec<str> = []
+    if report.listing { faults.push("`listing` is true") }
+    if !report.ok { faults.push("`ok` is false") }
+    if report.exit_code != 0 { faults.push("`exit_code` is ${report.exit_code}") }
+    if report.picked == 0 { faults.push("`picked` is 0") }
+    for (name, value) in [("executed", report.executed), ("passed", report.passed)] {
+        if value != report.picked { faults.push("`$name` is $value, but `picked` is ${report.picked}") }
+    }
+    for (name, value) in [("failed", report.failed), ("cached", report.cached), ("skipped", report.skipped), ("refused", report.refused)] {
+        if value != 0 { faults.push("`$name` is $value") }
+    }
+    if report.omitted != 0 {
+        faults.push("`omitted` is ${report.omitted}, because tests in files outside of the `tests` of this target reach its code")
+    }
+    faults
+}
+
+priv fn count_tests(report: Result<TestReport, str>, exit_code: i64) -> Option<Counters> {
+    let .Ok(found) = report else { return .None }
+    let agrees = found.exit_code == exit_code && found.ok == (exit_code == 0)
+    if !agrees || found.refused > 0 || found.executed == 0 { return .None }
+    .Some(Counters { executed: found.executed, passed: found.passed, failed: found.failed, cached: found.cached })
+}

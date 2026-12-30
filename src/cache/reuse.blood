@@ -80,7 +80,7 @@ priv fn standalone(text: str) -> bool {
 
 /// The fork contains exactly the captured files. Be conservative about nested
 /// package roots, native linkage and compiler directives that may add inputs.
-priv fn closed_inputs(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+priv fn closed_blood_inputs(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     let source = false
     for path in action.inputs {
         let .Some(bytes) = files.get_view(path) else { return false }
@@ -100,6 +100,21 @@ priv fn closed_inputs(action: sangulum_build.graph.Action, files: Map<str, std.b
     source
 }
 
+/// Pure Go imports are confined to the staged tree and the immutable SDK.
+/// In particular, assembly may include files outside the declared inputs.
+priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
+    inputs.contains("go.mod") && inputs.all { path =>
+        path is "go.mod" | "go.sum" | "vendor/modules.txt" || path.ends_with(".go")
+    }
+}
+
+priv fn closed_inputs(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+    match rule {
+        .BloodProgram => closed_blood_inputs(action, files),
+        .GoProgram => closed_go_inputs(action.inputs),
+    }
+}
+
 pub enum Build {
     Reused { digest: str }
     Joined { digest: str }
@@ -113,11 +128,12 @@ pub fn Run.build(mut run: Run, action: sangulum_build.graph.Action,
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     check_active(run)?
+    let rule = run.rule(action.target)?
     let .Some(value) = fingerprint(run, action, completed) else {
-        return .Ran { outcome: run.execute(action.command, action.inputs, action.outputs)?, reason: "unverified_recipe" }
+        return .Ran { outcome: run.execute(rule, action.command, action.inputs, action.outputs)?, reason: "unverified_recipe" }
     }
-    if !closed_inputs(action, run.files) {
-        return .Ran { outcome: run.execute(action.command, action.inputs, action.outputs)?, reason: "unsupported_inputs" }
+    if !closed_inputs(rule, action, run.files) {
+        return .Ran { outcome: run.execute(rule, action.command, action.inputs, action.outputs)?, reason: "unsupported_inputs" }
     }
     let lookup = find_build(run.store, action.id, value) ?? .Miss("cache_unavailable")
     if lookup is .Hit { digest, bytes } {
@@ -137,7 +153,7 @@ pub fn Run.build(mut run: Run, action: sangulum_build.graph.Action,
         },
         .Miss(why) => why.clone(),
     }
-    let outcome = run.execute(action.command, action.inputs, action.outputs)?
+    let outcome = run.execute(rule, action.command, action.inputs, action.outputs)?
     if outcome.exit_code == 0 {
         check_active(run)?
         if !(remember(run.store, action.id, value, outcome.outputs[0].view_of()) ?? false) {

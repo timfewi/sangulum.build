@@ -24,14 +24,17 @@ def file_id(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def toolchain():
-    path = os.environ["SANGULUM_BLOOD_V1_PATH"]
-    tools = {
-        key: os.environ[key]
-        for key in ("SANGULUM_BUILD", "SANGULUM_ENGINE", "BLOOD_CC")
-    }
-    for name in ("blood", "bash", "env", "git"):
-        tools[name] = shutil.which(name, path=path)
+def toolchain(programs):
+    tools = {key: os.environ[key] for key in ("SANGULUM_BUILD", "SANGULUM_ENGINE")}
+    if "blood" in programs:
+        path = os.environ["SANGULUM_BLOOD_V1_PATH"]
+        tools["BLOOD_CC"] = os.environ["BLOOD_CC"]
+        for name in ("blood", "bash", "env", "git"):
+            tools[name] = shutil.which(name, path=path)
+    if "go" in programs:
+        path = os.environ["SANGULUM_GO_V1_PATH"]
+        tools["go"] = shutil.which("go", path=path)
+        tools["go_env"] = shutil.which("env", path=path)
     if any(not tool or not Path(tool).is_absolute() for tool in tools.values()):
         raise ValueError("use absolute tool paths")
     return {key: {"path": tool, "sha256": file_id(tool)} for key, tool in tools.items()}
@@ -78,20 +81,19 @@ def review(project, target):
     for name in inputs:
         if Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("invalid input path")
-    environment = {
-        key: os.environ.get(key)
-        for key in (
-            "SANGULUM_BUILD_HOME",
-            "SANGULUM_BLOOD_V1_PATH",
-            "BLOOD_STD_STORE",
-            "BLOOD_TOOLCHAIN_AUTO",
-            "BLOOD_CPU",
-        )
-    }
+    programs = {action["command"][0] for action in plan["actions"]}
+    if not programs <= {"blood", "go"}:
+        raise ValueError("unsupported toolchain in plan")
+    keys = ["SANGULUM_BUILD_HOME"]
+    if "blood" in programs:
+        keys.extend(["SANGULUM_BLOOD_V1_PATH", "BLOOD_STD_STORE", "BLOOD_TOOLCHAIN_AUTO", "BLOOD_CPU"])
+    if "go" in programs:
+        keys.append("SANGULUM_GO_V1_PATH")
+    environment = {key: os.environ.get(key) for key in keys}
     return {
         "version": 1,
         "plan": plan,
-        "toolchain": toolchain(),
+        "toolchain": toolchain(programs),
         "environment": environment,
         "inputs": {name: file_id(project / name) for name in sorted(inputs)},
     }

@@ -1,0 +1,133 @@
+/// Select the tools of the planned rules only. Execution and fingerprints
+/// both expand the same list of variables.
+namespace sangulum_build.workspace
+
+/// What the closed environment takes from the caller.
+priv struct Tools {
+    rule: sangulum_build.manifest.Rule,
+    /// The program `env` that starts every command.
+    env: str,
+    path: str,
+    compiler: str,
+}
+
+/// Where a variable of the closed environment has its value from.
+priv enum Source {
+    /// The search path for this rule.
+    ToolPath
+    /// `BLOOD_CC` of the caller.
+    Compiler
+    /// A new empty directory.
+    Home
+    /// The private path that the Engine assigned to the variable for this workspace.
+    Engine
+    /// A private Go compilation cache. Test verdicts are always disabled.
+    GoCache
+    Fixed { value: str }
+}
+
+/// The whole environment of a Blood command. It is the one that the Engine's `docs/cli-v1.md` describes
+/// under "Reusable inputs", without verdicts from the cache. Nothing else of the caller reaches a command.
+priv const BLOOD_RECIPE: [(str, Source); 16] = [
+    ("PATH", .ToolPath),
+    ("BLOOD_CC", .Compiler),
+    ("HOME", .Home),
+    ("BLOOD_DB", .Engine),
+    ("BLOOD_CACHE_DIR", .Engine),
+    ("BLOOD_PKG_CACHE", .Engine),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("SANGULUM_OUTPUT_DIR", .Engine),
+    ("BLOOD_CPU", .Fixed("generic")),
+    ("BLOOD_JOBS", .Fixed("2")),
+    ("BLOOD_OFFLINE", .Fixed("1")),
+    ("BLOOD_NO_VERDICT_CACHE", .Fixed("1")),
+    ("SOURCE_DATE_EPOCH", .Fixed("1")),
+    ("BLOOD_TOOLCHAIN_AUTO", .Fixed("0")),
+    ("LC_ALL", .Fixed("C")),
+]
+
+/// No ambient Go settings, workspace discovery, VCS stamping, cgo or downloads.
+/// -mod=vendor limits non-standard imports to files supplied by the plan.
+priv const GO_RECIPE: [(str, Source); 13] = [
+    ("PATH", .ToolPath),
+    ("HOME", .Home),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("GOCACHE", .GoCache),
+    ("GOENV", .Fixed("off")),
+    ("GOWORK", .Fixed("off")),
+    ("GOTOOLCHAIN", .Fixed("local")),
+    ("GOPROXY", .Fixed("off")),
+    ("CGO_ENABLED", .Fixed("0")),
+    ("GOMAXPROCS", .Fixed("2")),
+    ("SOURCE_DATE_EPOCH", .Fixed("1")),
+    ("LC_ALL", .Fixed("C")),
+]
+
+priv fn variables(tools: Tools) -> Vec<(str, Source)> {
+    match tools.rule {
+        .BloodProgram => BLOOD_RECIPE.to_vec(),
+        .GoProgram => GO_RECIPE.to_vec(),
+    }
+}
+
+/// The tools must come from the caller, because an environment without them builds something else.
+priv fn find_tools(rule: sangulum_build.manifest.Rule) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let name = match rule {
+        .BloodProgram => "SANGULUM_BLOOD_V1_PATH",
+        .GoProgram => "SANGULUM_GO_V1_PATH",
+    }
+    let path = read_variable(name)?
+    let compiler = match rule {
+        .BloodProgram => read_path("BLOOD_CC")?,
+        .GoProgram => "",
+    }
+    let entries = path.split(":")
+    for entry in entries {
+        if !std.path.is_abs(entry) { fail usage("every entry of $name must be an absolute path, got `$path`") }
+    }
+    for entry in entries {
+        let env = std.path.join(entry, "env")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(env))) is .Ok(found) && found.kind == .File {
+            return Tools { rule, env, path, compiler }
+        }
+    }
+    fail usage("no entry of $name has the program `env`, got `$path`")
+}
+
+/// The words that start a command of `branch` in the closed environment.
+priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root: str, inputs: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let words: Vec<str> = [tools.env.clone(), "-i"]
+    for (name, source) in variables(tools) { words.push("$name=${find_value(name, source, tools, branch, root, inputs)?}") }
+    words
+}
+
+priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_build.engine.Tree, root: str, inputs: Vec<str>) -> str
+    needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    match source {
+        .ToolPath => tools.path.clone(),
+        .Compiler => tools.compiler.clone(),
+        .Home => {
+            let home = std.path.join(branch.variable("TMPDIR")?, "home")
+            std.sys.Fs.create_dir_mode(home, PRIVATE) catch { error => fail unusable(error) }
+            home
+        },
+        .Engine => branch.variable(name)?,
+        .GoCache => {
+            let temporary = std.path.join(branch.variable("TMPDIR")?, "go-cache")
+            if !closed_go_inputs(inputs) || recipe(tools).is_none() { return temporary }
+            shared_go_cache(root) ?? temporary
+        },
+        .Fixed(value) => value.clone(),
+    }
+}
+
+/// Go manages the contents. If its directory cannot be kept private, fall
+/// back to a cache inside the fresh fork and leave the existing path alone.
+priv fn shared_go_cache(root: str) -> Option<str> needs { std.sys.Fs } {
+    let cache = std.path.join(root, "go-cache")
+    if (try private_directory(cache)).is_err() { return .None }
+    .Some(cache)
+}

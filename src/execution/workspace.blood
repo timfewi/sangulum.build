@@ -27,7 +27,8 @@ namespace sangulum_build.workspace
 pub linear struct Run {
     priv client: sangulum_build.engine.Client,
     priv claim: Claim,
-    priv tools: Tools,
+    priv rules: Map<str, sangulum_build.manifest.Rule>,
+    priv tools: Map<sangulum_build.manifest.Rule, Tools>,
     priv store: ObjectStore,
     priv files: Map<str, std.bytes.Bytes>,
     priv base: sangulum_build.engine.Tree,
@@ -51,48 +52,6 @@ priv linear struct Claim {
     /// `dir` itself. It is locked in an own run and, after `take_lease`, in one that was found.
     lease: std.os.Fd,
 }
-
-/// What the closed environment takes from the caller.
-priv struct Tools {
-    /// The program `env` that starts every command.
-    env: str,
-    path: str,
-    compiler: str,
-}
-
-/// Where a variable of the closed environment has its value from.
-priv enum Source {
-    /// `SANGULUM_BLOOD_V1_PATH` of the caller.
-    ToolPath
-    /// `BLOOD_CC` of the caller.
-    Compiler
-    /// A new empty directory.
-    Home
-    /// The private path that the Engine assigned to the variable for this workspace.
-    Engine
-    Fixed { value: str }
-}
-
-/// The whole environment of every command. It is the one that the Engine's `docs/cli-v1.md` describes
-/// under "Reusable inputs", without verdicts from the cache. Nothing else of the caller reaches a command.
-priv const RECIPE: [(str, Source); 16] = [
-    ("PATH", .ToolPath),
-    ("BLOOD_CC", .Compiler),
-    ("HOME", .Home),
-    ("BLOOD_DB", .Engine),
-    ("BLOOD_CACHE_DIR", .Engine),
-    ("BLOOD_PKG_CACHE", .Engine),
-    ("TMPDIR", .Engine),
-    ("XDG_CACHE_HOME", .Engine),
-    ("SANGULUM_OUTPUT_DIR", .Engine),
-    ("BLOOD_CPU", .Fixed("generic")),
-    ("BLOOD_JOBS", .Fixed("2")),
-    ("BLOOD_OFFLINE", .Fixed("1")),
-    ("BLOOD_NO_VERDICT_CACHE", .Fixed("1")),
-    ("SOURCE_DATE_EPOCH", .Fixed("1")),
-    ("BLOOD_TOOLCHAIN_AUTO", .Fixed("0")),
-    ("LC_ALL", .Fixed("C")),
-]
 
 /// The largest input or output that is read into memory.
 priv const MAX_FILE_BYTES: u64 = 268435456
@@ -123,11 +82,19 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     let source = std.sys.Fs.resolve(project) catch {
         std.sys.IoError { kind, .. } => fail usage("cannot open project `$project`: ${std.text.show(kind)}"),
     }
-    let root = find_root(source)?
-    for target in targets {
-        for output in target.outputs { check_output(source, target.name, output)? }
+    let rules: Map<str, sangulum_build.manifest.Rule> = Map.new()
+    for target in targets { rules.insert(target.name.clone(), target.rule) }
+    let selected: Set<sangulum_build.manifest.Rule> = Set.new()
+    for action in actions {
+        let rule = rules.get(action.target) catch { NotFound => fail invalid("unknown target `${action.target}` in the plan") }
+        let _ = selected.insert(rule)
     }
-    let tools = find_tools()?
+    let root = find_root(source, selected.contains(.BloodProgram))?
+    for target in targets {
+        for output in target.outputs { check_output(source, target.name, target.rule, output)? }
+    }
+    let tools: Map<sangulum_build.manifest.Rule, Tools> = Map.new()
+    for rule in selected.items_view() { tools.insert(rule, find_tools(rule)?) }
     let files = capture(source, actions)?
     let runs = create_root(root)?
     let client = sangulum_build.engine.connect()?
@@ -146,7 +113,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, tools, store, files, base, forks: 0 }
+    Run { client, claim, rules, tools, store, files, base, forks: 0 }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -156,10 +123,15 @@ priv fn check_active(run: Run) needs { std.sys.Fs, std.sys.Signals }
     run.client.check_signals(.Work)?
 }
 
+/// Keep the rule internal. The public plan contains only the arguments and files.
+pub fn Run.rule(run: Run, target: str) -> sangulum_build.manifest.Rule fails { sangulum_build.Problem } {
+    run.rules.get(target) catch { NotFound => fail invalid("unknown target `$target` in the plan") }
+}
+
 /// Runs `command` in a new workspace with nothing but the captured `inputs`. Its exit code is data.
 /// A successful command must have written every one of `outputs`. Its result stands even if the Engine then
 /// refuses to drop the workspace. `Run.close` removes it in that case.
-pub fn Run.execute(mut run: Run, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
+pub fn Run.execute(mut run: Run, rule: sangulum_build.manifest.Rule, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     // Take a command slot only after any wait for a matching build.
@@ -168,7 +140,8 @@ pub fn Run.execute(mut run: Run, command: Vec<str>, inputs: Vec<str>, outputs: V
     run.forks += 1
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
     run.claim.prove()?
-    let words = close_environment(run.tools, branch)?
+    let .Some(tools) = run.tools.get_view(rule) else { fail invalid("no tools for the requested rule") }
+    let words = close_environment(tools, branch, run.store.home, inputs)?
     words.append_cloned(command)
     try {
         run.claim.prove()?
@@ -241,29 +214,6 @@ priv fn import(client: sangulum_build.engine.Client, claim: Claim, source: str, 
         }
     }
     base
-}
-
-/// The words that start a command of `branch` in the closed environment.
-priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree) -> Vec<str>
-    needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    let words: Vec<str> = [tools.env.clone(), "-i"]
-    for (name, source) in RECIPE { words.push("$name=${find_value(name, source, tools, branch)?}") }
-    words
-}
-
-priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_build.engine.Tree) -> str
-    needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    match source {
-        .ToolPath => tools.path.clone(),
-        .Compiler => tools.compiler.clone(),
-        .Home => {
-            let home = std.path.join(branch.variable("TMPDIR")?, "home")
-            std.sys.Fs.create_dir_mode(home, PRIVATE) catch { error => fail unusable(error) }
-            home
-        },
-        .Engine => branch.variable(name)?,
-        .Fixed(value) => value.clone(),
-    }
 }
 
 /// Replaces the committed files in `workspace` with `inputs`. The directory itself is new as well, so
@@ -345,11 +295,14 @@ priv fn read_input(project: str, input: str) -> std.bytes.Bytes needs { std.sys.
 
 /// Refuses an output that would replace something other than an earlier build if it were copied into
 /// `project`. This program never does that, but whoever uses the artifacts may.
-priv fn check_output(project: str, target: str, output: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+priv fn check_output(project: str, target: str, rule: sangulum_build.manifest.Rule, output: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
     for part in output.split("/") {
         if std.text.eq_ignore_ascii_case(part, ".git") { fail unsafe_output(target, output, "lies in Git metadata") }
-        if part.ends_with(".blood") || part is "package.lock" | "blood-lint.json" {
+        if rule == .BloodProgram && (part.ends_with(".blood") || part is "package.lock" | "blood-lint.json") {
             fail unsafe_output(target, output, "has a name that Blood reads itself")
+        }
+        if rule == .GoProgram && (part.ends_with(".go") || part is "go.mod" | "go.sum" | "go.work" | "go.work.sum") {
+            fail unsafe_output(target, output, "has a name that Go reads itself")
         }
     }
     let kind = sangulum_build.manifest.kind_at(project, output) catch {
@@ -362,23 +315,6 @@ priv fn check_output(project: str, target: str, output: str) needs { std.sys.Fs 
         .Dir => fail unsafe_output(target, output, "is a directory"),
         .Other => fail unsafe_output(target, output, "is not a regular file"),
     }
-}
-
-/// The tools must come from the caller, because an environment without them builds something else.
-priv fn find_tools() -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
-    let path = read_variable("SANGULUM_BLOOD_V1_PATH")?
-    let compiler = read_path("BLOOD_CC")?
-    let entries = path.split(":")
-    for entry in entries {
-        if !std.path.is_abs(entry) { fail usage("every entry of SANGULUM_BLOOD_V1_PATH must be an absolute path, got `$path`") }
-    }
-    for entry in entries {
-        let env = std.path.join(entry, "env")
-        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(env))) is .Ok(found) && found.kind == .File {
-            return Tools { env, path, compiler }
-        }
-    }
-    fail usage("no entry of SANGULUM_BLOOD_V1_PATH has the program `env`, got `$path`")
 }
 
 priv fn read_variable(name: str) -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
@@ -406,7 +342,7 @@ priv fn private_directory(path: str) needs { std.sys.Fs } fails { std.sys.IoErro
 /// Where `SANGULUM_BUILD_HOME` really leads, even if its last parts do not exist yet. Refuses every
 /// place in `project`, in the Git checkout around it and in the metadata of that checkout. None of
 /// them may lie under a state directory whose entries can be replaced or removed.
-priv fn find_root(project: str) -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+priv fn find_root(project: str, blood: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
     let path = read_path("SANGULUM_BUILD_HOME")?
     let root = std.sys.Fs.resolve(path) catch { error => fail unusable(error) }
     let places = find_protected(project) catch {
@@ -417,14 +353,14 @@ priv fn find_root(project: str) -> str needs { std.sys.Env, std.sys.Fs } fails {
         if root == place || std.path.is_under_in(.Posix, root, place) {
             fail usage("SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout, but `$path` leads into `$place`")
         }
-        for name in ["runs", "objects", "index", "jobs", "outputs"] {
+        for name in ["runs", "objects", "index", "jobs", "outputs", "go-cache"] {
             let dir = std.path.join(root, name)
             if place == dir || std.path.is_under_in(.Posix, place, dir) {
                 fail usage("SANGULUM_BUILD_HOME must keep its $name apart from the project and its Git checkout, but `$dir` is or holds `$place`")
             }
         }
     }
-    check_surroundings(root)?
+    if blood { check_surroundings(root)? }
     root
 }
 

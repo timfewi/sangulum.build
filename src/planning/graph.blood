@@ -27,7 +27,7 @@ pub struct Action {
     pub kind: Kind,
     /// IDs of the actions that must succeed first.
     pub needs: Vec<str>,
-    /// Every file that the command may read: those of the target and of all that it depends on.
+    /// Files selected by the rule from the target and all its dependencies.
     pub inputs: Vec<str>,
     pub outputs: Vec<str>,
     /// The literal arguments, starting with the program.
@@ -85,7 +85,7 @@ pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Pro
             target: target.name.clone(),
             kind: step.kind,
             needs: needs[at].map { need => steps[need].id.clone() },
-            inputs: inputs.sets[step.target].to_vec().map { file => inputs.files[file].clone() },
+            inputs: sangulum_build.rules.inputs(target, step.kind, inputs.sets[step.target].to_vec().map { file => inputs.files[file].clone() }),
             outputs: if step.kind == .Build { target.outputs.clone() } else { [] },
             command: sangulum_build.rules.command(target, step.kind),
         })

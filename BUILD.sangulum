@@ -2,7 +2,7 @@
 // builds the same bytes again. Every file is listed, because an undeclared one does not exist for a build.
 
 // The planner and executor, and the reader of this file.
-target sangulum-build {
+target sangulum {
     rule "blood-program"
     entry "sangulum_build.main"
     inputs [
@@ -17,12 +17,16 @@ target sangulum-build {
         "src/cli/main.blood",
         "src/cli/main_tests.blood",
         "src/cli/verify_tests.blood",
+        "src/execution/blood_report.blood",
         "src/execution/engine.blood",
         "src/execution/engine_tests.blood",
+        "src/execution/go_report.blood",
+        "src/execution/go_report_tests.blood",
         "src/execution/jobs.blood",
         "src/execution/outputs.blood",
         "src/execution/outputs_tests.blood",
         "src/execution/support_tests.blood",
+        "src/execution/toolchains.blood",
         "src/execution/verify.blood",
         "src/execution/verify_tests.blood",
         "src/execution/workspace.blood",
@@ -39,8 +43,14 @@ target sangulum-build {
         "src/planning/manifest.blood",
         "src/planning/manifest_tests.blood",
         "src/rules/blood.blood",
+        "src/rules/go.blood",
+        "src/rules/go_tests.blood",
         "src/rules/rules.blood",
         // The projects that the tests plan.
+        "examples/hello-go/BUILD.sangulum",
+        "examples/hello-go/go.mod",
+        "examples/hello-go/main.go",
+        "examples/hello-go/main_test.go",
         "fixtures/diamond/BUILD.sangulum",
         "fixtures/diamond/package.blood",
         "fixtures/diamond/package.lock",
@@ -61,6 +71,7 @@ target sangulum-build {
         "src/cli/main_tests.blood",
         "src/cli/verify_tests.blood",
         "src/execution/engine_tests.blood",
+        "src/execution/go_report_tests.blood",
         "src/execution/outputs_tests.blood",
         "src/execution/verify_tests.blood",
         "src/execution/workspace_tests.blood",
@@ -69,8 +80,9 @@ target sangulum-build {
         "src/planning/explain_tests.blood",
         "src/planning/graph_tests.blood",
         "src/planning/manifest_tests.blood",
+        "src/rules/go_tests.blood",
     ]
-    outputs ["build/sangulum-build"]
+    outputs ["build/sangulum"]
     needs []
 }
 
@@ -110,5 +122,5 @@ target sangulum-lang {
         "src/proof/impact_tests.blood",
     ]
     outputs ["build/sangulum-lang"]
-    needs [sangulum-build]
+    needs [sangulum]
 }

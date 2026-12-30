@@ -18,8 +18,9 @@ priv fn example() -> Example {
     let completed: Map<str, sangulum_build.verify.Artifact> = Map.new()
     completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/lib", sha256: sha256("library") })
     let settings = Recipe {
+        rule: .BloodProgram,
         tools: ["blood", "clang", "env", "sh"], platform: ["Linux", "6", "x86_64"],
-        environment: declared_environment(Tools { path: "/tools", compiler: "/tools/clang", env: "/tools/env" }),
+        environment: declared_environment(Tools { rule: .BloodProgram, path: "/tools", compiler: "/tools/clang", env: "/tools/env" }),
     }
     Example { action, files, completed, settings }
 }
@@ -167,4 +168,30 @@ test "fingerprints cannot follow a later edit or depend on a working directory" 
         assert difference(original, previous) == .Some("version")
         assert difference(original, original).is_none()
     }
+}
+
+test "Go fingerprints require the right toolchain, module, source bytes and environment" {
+    let item = example()
+    item.action.inputs = ["go.mod", "main.go"]
+    item.action.command = ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-buildmode=exe", "-o", "build/app", "."]
+    item.files.insert("go.mod", std.bytes.Bytes.from_vec(std.bytes.of_str("module example.org/app\n")))
+    item.files.insert("main.go", std.bytes.Bytes.from_vec(std.bytes.of_str("package main\nfunc main() {}\n")))
+    assert fingerprint_of(item).is_none()
+    item.settings.rule = .GoProgram
+    item.settings.tools = ["go", "env"]
+    item.settings.environment = declared_environment(Tools { rule: .GoProgram, path: "/tools", compiler: "", env: "/tools/env" })
+    assert item.settings.environment.contains("go_compilation_cache")
+    assert !item.settings.environment.contains("BLOOD_CC")
+    let .Some(before) = fingerprint_of(item) else { assert false; return }
+    for file in ["main.go", "go.mod"] {
+        let edited = item.clone()
+        edited.files.insert(file.clone(), std.bytes.Bytes.new())
+        let .Some(after) = fingerprint_of(edited) else { assert false; return }
+        assert difference(after, before) == .Some("inputs")
+    }
+    item.settings.tools[0] = "other-go"
+    let .Some(other) = fingerprint_of(item) else { assert false; return }
+    assert difference(other, before) == .Some("tools")
+    item.action.inputs = ["main.go"]
+    assert fingerprint_of(item).is_none()
 }

@@ -3,7 +3,7 @@
 Run the examples from the repository root after [building the CLI](../README.md#getting-started).
 
 ```text
-sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]
+sangulum [--json] [--project DIR] OPERATION [OPERAND...]
 ```
 
 | Command                                         | Result                                                             |
@@ -29,13 +29,15 @@ backend is available. `SANGULUM_ENGINE` must be the absolute path of the Engine
 executable. The operation creates no files and needs no state directory.
 
 ```console
-$ export SANGULUM_ENGINE=/opt/sangulum/bin/sangulum
-$ build/sangulum-build engine
-/opt/sangulum/bin/sangulum: backend directory is available
-$ build/sangulum-build engine --json
-{"schema_version":1,"operation":"engine","ok":true,"engine":{"path":"/opt/sangulum/bin/sangulum","backend":"directory","available":true}}
+$ export SANGULUM_ENGINE=/opt/sangulum-engine/bin/sangulum
+$ sangulum engine
+/opt/sangulum-engine/bin/sangulum: backend directory is available
+$ sangulum engine --json
+{"schema_version":1,"operation":"engine","ok":true,"engine":{"path":"/opt/sangulum-engine/bin/sangulum","backend":"directory","available":true}}
 ```
 
+Both executables are named `sangulum`. Run the Build CLI from `build/` or
+the development shell. Point `SANGULUM_ENGINE` at the Engine installation.
 Build starts the Engine directly, without a shell, and reads its JSON v1
 response strictly. The Engine's diagnostics go to stderr.
 
@@ -82,14 +84,14 @@ target parser {
 The file holds one or more targets. Each has exactly these fields. All of them are
 required, once each:
 
-| Field     | Value                                                                                                                 |
-| --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `rule`    | How the target is built and tested. The only rule is `blood-program`.                                                 |
-| `entry`   | The function that starts the program: a namespace, a dot and a name.                                                  |
-| `inputs`  | The files that the target itself owns. Always includes `package.blood` and `package.lock`.                            |
-| `tests`   | The inputs whose tests belong to the target. At least one `.blood` file, but no `package.blood` or `workspace.blood`. |
-| `outputs` | The files that the build writes. For `blood-program` exactly one, the program.                                        |
-| `needs`   | The names of the targets whose files this one needs too. Their own `needs` follow by themselves. May be empty.        |
+| Field     | Value                                                                            |
+| --------- | -------------------------------------------------------------------------------- |
+| `rule`    | How to build and test the program, either `blood-program` or `go-program`.       |
+| `entry`   | A Blood function such as `app.main` or a Go main package such as `./cmd/app`.    |
+| `inputs`  | The files that the target itself owns, including package files and test sources. |
+| `tests`   | One or more of the target's inputs that contain tests.                           |
+| `outputs` | Exactly one path for the executable.                                             |
+| `needs`   | Other targets whose files this one needs, possibly none.                         |
 
 The order of targets, fields and list entries has no meaning. No list may name the
 same entry twice.
@@ -113,7 +115,9 @@ keeps every comment and the order of targets and entries, see the
 ### Rule
 
 A rule turns a target into fixed commands. The manifest cannot contain commands of
-its own. `blood-program` has these two, here for `parser`:
+its own. For `blood-program`, list at least one `.blood` test source.
+Package and workspace declarations cannot serve as tests. The commands
+for `parser` are
 
 ```sh
 blood --frozen build diamond.parser.main --dev -o build/parser
@@ -124,13 +128,57 @@ blood --frozen test src/parser.blood
 workspace with its declared inputs and adds `--json` to the test command
 to check the test report.
 
+### Go programs
+
+The [Go example](../examples/hello-go) declares a single main package.
+
+```text
+target hello {
+    rule "go-program"
+    entry "."
+    inputs ["go.mod", "main.go", "main_test.go"]
+    tests ["main_test.go"]
+    outputs ["build/hello"]
+    needs []
+}
+```
+
+```sh
+go build -mod=vendor -trimpath -buildvcs=false -buildmode=exe -o build/hello .
+go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
+```
+
+- Put `go.mod` in the project root and include it in each Go target.
+  Use `.` or a literal local package such as `./cmd/server` for `entry`.
+  Include a non-test Go source in that directory. Package patterns,
+  import paths and individual files cannot serve as the entry point.
+- List the files of local packages, embedded data and any vendored sources
+  the commands need. Include `go.sum` and `vendor/modules.txt` when used.
+  The rule uses the local SDK with cgo, workspace discovery and module
+  downloads disabled. It cannot fetch missing dependencies.
+- List every owned `*_test.go` file in both `inputs` and `tests`. The build
+  omits these files. The test action includes the selected target's test
+  files and runs their package directories once each, sorted by path. Keep
+  embedded resources separate from test sources.
+- Go selects runnable tests according to its build constraints. The
+  [test command](https://pkg.go.dev/cmd/go#hdr-Test_packages) disables
+  verdict caching with `-count=1`. Build checks the
+  [JSON events](https://pkg.go.dev/cmd/test2json) for complete, dated
+  runs and verdicts, including subtests. At least one test must run per
+  selected package. Skips, cached results and missing verdicts cannot prove
+  success. The counts describe named runs, including subtests.
+
 ### Inputs and dependencies
 
 `inputs` lists only what the target owns. Files of another target are reached by
-naming that target in `needs`. The commands of a target may read its own inputs and
-those of every target that it depends on, directly or through others, and nothing
-else. `compiler` depends on `parser` and `parser` on `core`, so `compiler` reads
-these files:
+naming that target in `needs`. The rule selects each action's files from
+the target's inputs and those of all its dependencies. A dependency can
+use another language. Its build and tests must succeed before the dependent
+build starts. The workspace receives source files only. Linking a program
+against another target's output is outside this contract.
+
+In the Blood example, `compiler` depends on `parser` and `parser` on `core`,
+so `compiler` reads these files:
 
 ```text
 package.blood  package.lock  src/compiler.blood  src/core.blood  src/parser.blood
@@ -144,7 +192,7 @@ and the test of `compiler`.
 Declare every file that a command reads. Nothing is guessed from file names,
 sources or commands, and there are no patterns such as `src/*.blood`.
 
-Every target lists `package.blood` and `package.lock` of the project directory,
+Every Blood target lists `package.blood` and `package.lock` of the project directory,
 because every Blood command reads them. Blood needs the first one. It also runs
 without the second one, but reads it as soon as it exists and fails if it is
 malformed. A lock that is not listed would change results unnoticed. A project
@@ -204,7 +252,7 @@ nothing, writes nothing and needs neither the Engine nor a state directory. With
 `--json` it prints one action ID per line:
 
 ```console
-$ build/sangulum-build plan compiler --project fixtures/diamond
+$ sangulum plan compiler --project fixtures/diamond
 compiler:test
 core:build
 core:test
@@ -217,7 +265,7 @@ With `--json` it prints the complete actions in the same order. This is the
 response to `plan parser`, wrapped here and without its two actions of `core`:
 
 ```console
-$ build/sangulum-build plan parser --project fixtures/diamond --json
+$ sangulum plan parser --project fixtures/diamond --json
 ```
 
 ```json
@@ -267,15 +315,15 @@ $ build/sangulum-build plan parser --project fixtures/diamond --json
 }
 ```
 
-| Field     | Meaning                                                                                                                           |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `id`      | `TARGET:build` or `TARGET:test`. Every target has exactly these two actions.                                                      |
-| `target`  | The target that the action belongs to.                                                                                            |
-| `kind`    | `build` or `test`.                                                                                                                |
-| `needs`   | The IDs of the actions that must succeed first.                                                                                   |
-| `inputs`  | Every file that the command may read: the inputs of the target and of all targets that it depends on, directly or through others. |
-| `outputs` | The files that the command writes. Empty for a test.                                                                              |
-| `command` | The program and its arguments, one entry each. Run it without a shell.                                                            |
+| Field     | Meaning                                                                              |
+| --------- | ------------------------------------------------------------------------------------ |
+| `id`      | `TARGET:build` or `TARGET:test`. Every target has exactly these two actions.         |
+| `target`  | The target that the action belongs to.                                               |
+| `kind`    | `build` or `test`.                                                                   |
+| `needs`   | The IDs of the actions that must succeed first.                                      |
+| `inputs`  | Files selected by the rule for this action from the target and all its dependencies. |
+| `outputs` | The files that the command writes. Empty for a test.                                 |
+| `command` | The program and its arguments, one entry each. Run it without a shell.               |
 
 A build needs the build and the test of each direct dependency, so that a failed test
 can stop every build that relies on the tested code. A test needs nothing. It compiles
@@ -289,9 +337,9 @@ to the project. The same manifest therefore gives the same output, byte for byte
 every directory and in whichever order it declares its targets.
 
 To run an action by hand, copy its `inputs` to an empty directory and run its `command`
-there. Blood creates the directory of an output. One directory with the `inputs` of
-`TARGET:build` can serve a whole plan, but there `blood test` also picks tests of other
-files that use the tested one, for example one of `parser` in `core:test`.
+there with the rule's tool settings. Keep the actions separate. For example,
+the Go build omits test files and a Blood test in a larger workspace could
+pick up tests from another target.
 
 ### Errors of a plan
 
@@ -311,11 +359,11 @@ The message names the targets. An arrow leads from a target to its dependency. T
 projects in [`fixtures/invalid`](../fixtures/invalid) have one fault each:
 
 ```console
-$ build/sangulum-build plan first --project fixtures/invalid/cycle
+$ sangulum plan first --project fixtures/invalid/cycle
 error: cycle: dependencies form a cycle: first -> second -> first
-$ build/sangulum-build plan first --project fixtures/invalid/missing_dependency
+$ sangulum plan first --project fixtures/invalid/missing_dependency
 error: missing_dependency: target `first` depends on `absent`, but the manifest has no such target
-$ build/sangulum-build plan first --project fixtures/invalid/output_collision
+$ sangulum plan first --project fixtures/invalid/output_collision
 error: output_collision: output `build/program` of target `first` collides with output `build/program` of target `second`
 ```
 
@@ -328,11 +376,11 @@ nothing and needs neither the Engine nor a state directory. Without `--json` it 
 one affected target per line and then the paths that no target declares:
 
 ```console
-$ build/sangulum-build affected --changed src/parser.blood --changed README.md --project fixtures/diamond
+$ sangulum affected --changed src/parser.blood --changed README.md --project fixtures/diamond
 compiler
 parser
 undeclared: README.md
-$ build/sangulum-build affected --changed src/core.blood --project fixtures/diamond
+$ sangulum affected --changed src/core.blood --project fixtures/diamond
 compiler
 core
 formatter
@@ -343,9 +391,9 @@ With `--json` it prints one object. If no changed path touches a declared input,
 the second call, `targets` is empty and `reason` says so:
 
 ```console
-$ build/sangulum-build affected --changed src/parser.blood --changed README.md --project fixtures/diamond --json
+$ sangulum affected --changed src/parser.blood --changed README.md --project fixtures/diamond --json
 {"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":["README.md"],"reason":"input_changed"}
-$ build/sangulum-build affected --changed README.md --project fixtures/diamond --json
+$ sangulum affected --changed README.md --project fixtures/diamond --json
 {"schema_version":1,"operation":"affected","ok":true,"targets":[],"undeclared":["README.md"],"reason":"no_declared_input"}
 ```
 
@@ -362,8 +410,7 @@ spelling of the changed paths do not change the output.
 
 **`undeclared` means unknown, not harmless.** Build knows only what the manifest
 declares. The path can be documentation, but also a source that somebody forgot to
-declare. Two files are always undeclared unless a target lists them, although an edit
-of them can change every target:
+declare. Two examples show why an undeclared file may still matter.
 
 - `BUILD.sangulum`. The answer comes from the manifest as it is now. It does not
   say what the edit of the manifest itself changed.
@@ -383,7 +430,7 @@ these edits work like any other:
   A path below an input touches that input too, because a directory took its place.
 
 ```console
-$ build/sangulum-build affected --changed src/parser.blood --changed src/scanner.blood --project fixtures/diamond
+$ sangulum affected --changed src/parser.blood --changed src/scanner.blood --project fixtures/diamond
 compiler
 parser
 undeclared: src/scanner.blood
@@ -407,7 +454,7 @@ done < <(
   git diff HEAD --name-only --no-renames --relative -z
   git ls-files --others --exclude-standard -z
 )
-sangulum-build affected "${changed[@]}"
+sangulum affected "${changed[@]}"
 ```
 
 `-z` keeps names as they are. Without it Git writes `src/pärser.blood` as
@@ -427,7 +474,7 @@ The whole manifest is checked, but not whether its inputs exist. One wrong path 
 the request, even if the others are right:
 
 ```console
-$ build/sangulum-build affected --changed src/core.blood --changed ../notes.md --project fixtures/diamond
+$ sangulum affected --changed src/core.blood --changed ../notes.md --project fixtures/diamond
 error: usage: changed path `../notes.md` is outside the project directory
 ```
 
@@ -443,22 +490,22 @@ Without `--json` it answers in one or two lines and then lists the
 [undeclared paths](#undeclared-paths):
 
 ```console
-$ build/sangulum-build explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond
+$ sangulum explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond
 compiler is affected by changes to inputs of parser: src/parser.blood
 path from the edit: parser, compiler
 undeclared: README.md
-$ build/sangulum-build explain parser --changed src/parser.blood --project fixtures/diamond
+$ sangulum explain parser --changed src/parser.blood --project fixtures/diamond
 parser is affected by changes to its own inputs: src/parser.blood
-$ build/sangulum-build explain formatter --changed src/parser.blood --project fixtures/diamond
+$ sangulum explain formatter --changed src/parser.blood --project fixtures/diamond
 formatter is not affected: no declared input of it or of its dependencies changed
 ```
 
 With `--json` it prints one object:
 
 ```console
-$ build/sangulum-build explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond --json
+$ sangulum explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond --json
 {"schema_version":1,"operation":"explain","ok":true,"target":"compiler","affected":true,"path":["parser","compiler"],"reason":"dependency_changed","changed":["src/parser.blood"],"undeclared":["README.md"]}
-$ build/sangulum-build explain formatter --changed src/parser.blood --project fixtures/diamond --json
+$ sangulum explain formatter --changed src/parser.blood --project fixtures/diamond --json
 {"schema_version":1,"operation":"explain","ok":true,"target":"formatter","affected":false,"path":[],"reason":"independent_target","changed":[],"undeclared":[]}
 ```
 
@@ -497,7 +544,7 @@ The [errors of `affected`](#errors-of-affected) apply here too. A missing `TARGE
 `usage` error, and one that is not in the manifest has the code `unknown_target`:
 
 ```console
-$ build/sangulum-build explain scanner --changed src/parser.blood --project fixtures/diamond
+$ sangulum explain scanner --changed src/parser.blood --project fixtures/diamond
 error: unknown_target: the manifest has no target `scanner`
 ```
 
@@ -508,16 +555,16 @@ with at least one commit. Each command runs in a fresh Engine workspace containi
 its declared inputs, including local edits captured at the start of the run.
 
 The Engine uses Git and `tar` to prepare a workspace. Both must be on the
-`PATH` of the process that starts Sangulum Build. `SANGULUM_BLOOD_V1_PATH`
-sets the search path for commands inside the workspace.
-
-Set these variables before running `verify`.
+`PATH` of the process that starts Sangulum Build. Always set `SANGULUM_ENGINE`
+and `SANGULUM_BUILD_HOME`. Only the languages in the selected plan need their
+own tool settings. A Go-only request works without Blood and Clang.
 
 | Variable                 | Value                                                                                                    |
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
 | `SANGULUM_ENGINE`        | Absolute path to the Sangulum Engine executable                                                          |
-| `BLOOD_CC`               | Absolute path to Clang                                                                                   |
+| `BLOOD_CC`               | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH` | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
+| `SANGULUM_GO_V1_PATH`    | Colon-separated absolute directories for Go and `env`                                                    |
 | `SANGULUM_BUILD_HOME`    | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
 
 The [development shell](../flake.nix) sets all of them except `SANGULUM_BUILD_HOME`.
@@ -525,8 +572,8 @@ In a shell of your own, note that Blood takes the newest versioned linker it fin
 `ld.lld-18` in `/usr/bin`. Clang from Nix cannot use that one, so put the matching
 `ld.lld-23` on `SANGULUM_BLOOD_V1_PATH`.
 
-Run `build/sangulum-build engine` to check the backend. Then run
-`build/sangulum-build verify TARGET --project DIR` with your target and project.
+Run `sangulum engine` to check the backend. Then run
+`sangulum verify TARGET --project DIR` with your target and project.
 
 Each action is reported as `executed`, `reused`, `joined`, `failed` or `skipped`. A failed action
 blocks actions that depend on it. If a command fails, the result includes the
@@ -547,8 +594,8 @@ request retries cleanup for idle runs that Build can still identify as its own.
 Run the same command twice with one private `SANGULUM_BUILD_HOME`.
 
 ```sh
-build/sangulum-build verify compiler --project fixtures/diamond
-build/sangulum-build verify compiler --project fixtures/diamond
+sangulum verify compiler --project fixtures/diamond
+sangulum verify compiler --project fixtures/diamond
 ```
 
 With eligible tools the second run reports `core:build: reused (cache_hit)`.
@@ -558,13 +605,21 @@ no effect on the staged files.
 
 The Engine's shared recipe builds a committed package at its default entry
 point. Build selects explicit entry points and includes working-tree edits,
-so it checks its own local records. The initial supported package shape is
+so it checks its own local records. The supported Blood package shape is
 the [diamond package](../fixtures/diamond/package.blood) on Blood 0.0.26 with no external
 dependencies, an empty lock and only Blood sources under `src/`. Build
 conservatively runs other configurations afresh, including mutable toolchains,
 native declarations and compiler attributes other than `@derive`. The Blood,
 Clang, env and shell executables and the entire tool path must come from the
 immutable Nix store on Linux.
+
+For Go, executable reuse requires Go and `env` on an immutable Nix store
+path on Linux. Eligible build inputs are `go.mod`, optional `go.sum` and
+`vendor/modules.txt`, and Go sources. Other inputs such as assembly cause a
+fresh invocation. A test-only edit leaves the Go build inputs unchanged.
+Go manages its own compilation cache in the private `go-cache/` directory,
+separate from the artifact budget. Mutable tools, other input types or an
+unavailable private cache directory give the command a temporary cache.
 
 The `index/` directory keeps the latest record per build ID. A matching
 record covers captured paths and bytes, dependency outputs, tools, arguments,
@@ -580,7 +635,7 @@ output at its reported relative path under `$SANGULUM_BUILD_HOME/outputs/NAME`.
 For example, the following commands print the report and then `push 41`.
 
 ```sh
-build/sangulum-build verify compiler --project fixtures/diamond --keep-outputs demo &&
+sangulum verify compiler --project fixtures/diamond --keep-outputs demo &&
   "$SANGULUM_BUILD_HOME/outputs/demo/build/compiler" 41
 ```
 

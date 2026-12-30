@@ -1,0 +1,72 @@
+namespace sangulum_build.verify
+
+priv fn verify_go(project: str, target: str, keep: Option<str> = .None) -> Report
+    needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project)?)?
+    run(project, graph.manifest.targets, sangulum_build.graph.expand(graph, target)?, keep)?
+}
+
+@timeout(ms: 80000)
+test "Go reuses a verified executable, reruns tests and gates a Blood build" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for file in ["main.go", "main_test.go", "go.mod", "BUILD.sangulum"] {
+            sangulum_build.workspace.write(project, file, std.sys.Fs.read("examples/hello-go/$file")?)?
+        }
+        for file in ["package.blood", "package.lock", "src/core.blood"] {
+            sangulum_build.workspace.write(project, file, std.sys.Fs.read("fixtures/diamond/$file")?)?
+        }
+        let manifest = std.sys.Fs.read_text("$project/BUILD.sangulum")?
+        manifest.push(r#"
+target core {
+    rule "blood-program"
+    entry "diamond.core.main"
+    inputs ["package.blood", "package.lock", "src/core.blood"]
+    tests ["src/core.blood"]
+    outputs ["build/core"]
+    needs [hello]
+}
+"#)
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.write(project, "undeclared.go", "broken")?
+        sangulum_build.workspace.commit(project)?
+        let before = sangulum_build.workspace.describe(project)?
+        let expected = Counters { executed: 1, passed: 1, failed: 0, cached: 0 }
+        let settings = sangulum_build.workspace.with_home(home)?.set("GOFLAGS", "-invalid")?.set("GOWORK", "invalid")?
+        provide { std.sys.Env.Overlay(settings) } {
+            let first = provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("BLOOD_CC", "")?.set("SANGULUM_BLOOD_V1_PATH", "")?) } {
+                verify_go(project, "hello", .Some("cold"))?
+            }
+            assert first.failures().is_empty() && first.steps[0].reason == "not_indexed"
+            assert first.steps[1].tests == .Some(.Some(expected))
+            let binary = "$home/outputs/cold/build/hello"
+            assert digest(std.sys.Fs.read(binary)?) == first.artifacts[0].sha256
+            assert std.sys.Process.run(std.sys.command(binary))?.stdout == "Hello, Sangulum!\n"
+            let warm = verify_go(project, "hello")?
+            assert warm.steps[0].decision == .Reused && warm.artifacts == first.artifacts
+            assert warm.steps[1].decision == .Executed && warm.steps[1].tests == .Some(.Some(expected))
+            assert sangulum_build.workspace.describe(project)? == before
+            let tests = std.sys.Fs.read_text("$project/main_test.go")?
+            sangulum_build.workspace.write(project, "main_test.go", tests.replace("Hello, Go!", "Wrong"))?
+            let failed = verify_go(project, "core", .Some("failed"))?
+            assert failed.failures() == ["hello:test"]
+            assert failed.steps.any { step => step.action.id == "hello:build" && step.decision == .Reused }
+            assert failed.steps.any { step => step.action.id == "core:build" && step.decision == .Skipped }
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("unexpected greeting")
+            assert !std.sys.Fs.exists("$home/outputs/failed")?
+            let main = std.sys.Fs.read_text("$project/main.go")?
+            sangulum_build.workspace.write(project, "main.go", main.replace("Sangulum", "Build"))?
+            sangulum_build.workspace.write(project, "main_test.go", tests)?
+            let edited = verify_go(project, "core", .Some("mixed"))?
+            assert edited.failures().is_empty() && edited.artifacts.len() == 2
+            assert edited.steps.any { step => step.action.id == "hello:build" && step.reason == "inputs_changed" }
+            let program = "$home/outputs/mixed/build/hello"
+            assert std.sys.Process.run(std.sys.command(program))?.stdout == "Hello, Build!\n"
+            assert digest(std.sys.Fs.read(program)?) != first.artifacts[0].sha256
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
