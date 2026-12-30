@@ -265,6 +265,9 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
     }
 }
 
+// Repeated builds with independent compiler state can exceed the default
+// 30 seconds when other Engine tests are running alongside them.
+@timeout(ms: 75000)
 test "a second diamond verification sees the parser edit and retests both targets" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -284,6 +287,7 @@ test "a second diamond verification sees the parser edit and retests both target
     }
 }
 
+@timeout(ms: 75000)
 test "a second compiler verification sees an edit to its dependency" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -327,6 +331,7 @@ target compiler {
     }
 }
 
+@timeout(ms: 75000)
 test "the edited diamond parser and its dependency match clean builds and test runs" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -345,6 +350,7 @@ test "the edited diamond parser and its dependency match clean builds and test r
     }
 }
 
+@timeout(ms: 75000)
 test "Engine verification matches a clean diamond compiler build even with a broken formatter" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -370,6 +376,7 @@ test "Engine verification matches a clean diamond compiler build even with a bro
     }
 }
 
+@timeout(ms: 75000)
 test "a failing diamond parser test prevents the compiler build" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?

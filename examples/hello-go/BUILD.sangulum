@@ -1,0 +1,8 @@
+target hello {
+    rule "go-program"
+    entry "."
+    inputs ["go.mod", "main.go", "main_test.go"]
+    tests ["main_test.go"]
+    outputs ["build/hello"]
+    needs []
+}

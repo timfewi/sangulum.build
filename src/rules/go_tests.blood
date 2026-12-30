@@ -1,0 +1,65 @@
+namespace sangulum_build.rules
+
+priv const GO: str = r#"target app {
+    rule "go-program"
+    entry "./cmd/app"
+    inputs ["go.mod", "cmd/app/main.go", "cmd/app/main_test.go", "lib/a_test.go", "lib/b_test.go", "lib/lib.go"]
+    tests ["lib/b_test.go", "lib/a_test.go", "cmd/app/main_test.go"]
+    outputs ["build/app"]
+    needs []
+}
+"#
+
+test "the Go example plans without Blood inputs or a toolchain" {
+    provide { std.sys.SystemFs } {
+        let project = "examples/hello-go"
+        let manifest = sangulum_build.manifest.load(project)?
+        sangulum_build.manifest.check_inputs(project, manifest)?
+        let graph = sangulum_build.graph.resolve(move manifest)?
+        let actions = sangulum_build.graph.expand(graph, "hello")?
+        assert actions.len() == 2
+        assert actions[0].inputs == ["go.mod", "main.go"]
+        assert actions[0].command == ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-buildmode=exe", "-o", "build/hello", "."]
+        assert actions[1].inputs == ["go.mod", "main.go", "main_test.go"]
+        assert actions[1].command == ["go", "test", "-mod=vendor", "-trimpath", "-buildvcs=false", "-count=1", "-json", "."]
+    }
+}
+
+test "Go tests select each package once and keep dependency tests separate" {
+    let source = GO.replace("needs []", "needs [other]")
+    source.push(r#"target other {
+    rule "go-program"
+    entry "./cmd/other"
+    inputs ["go.mod", "cmd/other/main.go", "cmd/other/main_test.go"]
+    tests ["cmd/other/main_test.go"]
+    outputs ["build/other"]
+    needs []
+}"#)
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
+    let actions = sangulum_build.graph.expand(graph, "app")?
+    assert actions.len() == 4 && actions[0].id == "app:test" && actions[3].id == "app:build"
+    assert actions[0].command == ["go", "test", "-mod=vendor", "-trimpath", "-buildvcs=false", "-count=1", "-json", "./cmd/app", "./lib"]
+    assert !actions[0].inputs.contains("cmd/other/main_test.go")
+    assert actions[3].inputs == ["cmd/app/main.go", "cmd/other/main.go", "go.mod", "lib/lib.go"]
+    assert actions[3].needs == ["other:build", "other:test"]
+}
+
+test "Go manifest errors locate the bad value and tell the author how to fix it" {
+    for entry in ["", "cmd/app", "./...", "../cmd", "./../cmd", "./cmd//app", "-exec=tool", "./cmd@latest", "./file.go", "/tmp"] {
+        let .Err(error) = try sangulum_build.manifest.parse(GO.replace("./cmd/app", entry)) else { assert false; return }
+        assert error.code == "invalid_manifest"
+        assert error.message.starts_with("BUILD.sangulum:3:11: target `app`, field `entry`: expected a local Go package such as `.` or `./cmd/app`")
+    }
+    for (from, to, fault) in [
+        ("go.mod", "go.sum", "list `go.mod` at the project root"),
+        ("cmd/app/main.go", "cmd/lib/main.go", "list a non-test `.go` source of `./cmd/app`"),
+        ("lib/a_test.go", "lib/helper.go", "must be a `*_test.go` file"),
+        ("lib/a_test.go", "lib/_ignore_test.go", "must be a `*_test.go` file"),
+        ("tests [\"lib/b_test.go\", ", "tests [", "list `lib/b_test.go` in `tests` as well"),
+        ("tests [", "tests [\"missing_test.go\", ", "`missing_test.go` is missing in `inputs`"),
+        ("outputs [", "outputs [\"out\", ", "the rule `go-program` has exactly one output"),
+    ] {
+        let .Err(error) = try sangulum_build.manifest.parse(GO.replace(from, to)) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.contains(fault)
+    }
+}

@@ -21,15 +21,15 @@ Keep each `*_tests.blood` file beside the module it exercises.
 
 - `src/cli/` handles arguments, output and exit codes.
 - `src/language/` parses and formats `BUILD.sangulum`. It judges no value.
-- `src/rules/` checks targets of each rule and fixes their commands.
+- `src/rules/` validates each rule and selects the inputs and commands of its actions.
 - `src/planning/` reads manifests, builds the graph and explains affected targets.
-- `src/execution/` runs and verifies actions in Engine workspaces.
+- `src/execution/` selects toolchains, runs actions in Engine workspaces and checks test reports.
 - `src/cache/` fingerprints build actions and stores verified artifacts.
 - `src/changes/` applies granted edits and replays promises on a merge.
 - `src/proof/` checks impact claims and their certificates. It has no effects and
   shares no traversal with the planner.
 
-`src/cli/main.blood` is the program `sangulum-build` and `src/cli/lang.blood` is
+`src/cli/main.blood` is the program `sangulum` and `src/cli/lang.blood` is
 `sangulum-lang`. List each new file in [`BUILD.sangulum`](BUILD.sangulum). A test
 file belongs into `tests` too. Only tests that start the Engine stay out of the manifest,
 in files with the suffix `_engine_tests.blood`. `just check` compares it with `src/`.
@@ -70,6 +70,11 @@ which each start several compiler processes.
 The diamond tests compare Engine results with direct Blood builds after a
 local parser edit. They check output hashes, compiler output and test counts
 and verify that a failing parser test stops the compiler build.
+
+The Go integration test uses the pinned Go SDK and a private state directory.
+It checks executable reuse after a test-only edit, a source rebuild and the
+effect of a failing Go test on a dependent Blood build. CI runs all
+`*_engine_tests.blood` files after the self-build.
 
 Include the checks you ran and any missing prerequisites in the pull request.
 Run the full suite before releasing or merging changes to Engine integration.

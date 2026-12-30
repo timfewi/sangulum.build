@@ -8,7 +8,7 @@ unset SANGULUM_ENGINE
 
 programs=$(mktemp -d "${TMPDIR:-/tmp}/sangulum-check.XXXXXXXX")
 trap 'rm -rf -- "$programs"' EXIT
-planner=$programs/sangulum-build
+planner=$programs/sangulum
 language=$programs/sangulum-lang
 
 # Compares $2 with $3. Assign a result before the call, so that `set -e` sees the status of its command.
@@ -27,7 +27,7 @@ blood --frozen build sangulum_build.lang.main -o "$language"
 biome format biome.json examples benchmarks/diamond.json
 
 echo "== manifests"
-for manifest in BUILD.sangulum fixtures/diamond/BUILD.sangulum; do
+for manifest in BUILD.sangulum examples/hello-go/BUILD.sangulum fixtures/diamond/BUILD.sangulum; do
     "$language" fmt < "$manifest" | cmp - "$manifest"
 done
 sources=$(find src -name '*.blood' | LC_ALL=C sort)
@@ -40,7 +40,7 @@ expect "sources that no target lists" "$undeclared" "$engine_tests"
 
 echo "== tests"
 plan=$("$planner" plan sangulum-lang --json)
-files=$(python3 -B tools/check_report.py plan sangulum-build sangulum-lang <<< "$plan")
+files=$(python3 -B tools/check_report.py plan sangulum sangulum-lang <<< "$plan")
 mapfile -t tests <<< "$files"
 (umask 077 && BLOOD_NO_VERDICT_CACHE=1 blood --frozen test "${tests[@]}")
 python3 -B tools/test_benchmark.py

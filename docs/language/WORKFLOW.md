@@ -80,7 +80,7 @@ directory outside the checkout.
 
 ```sh
 python3 -B tools/test_evidence.py -v
-export SANGULUM_BUILD="$PWD/build/sangulum-build"
+export SANGULUM_BUILD="$PWD/build/sangulum"
 python3 tools/evidence.py review fixtures/diamond core > "${SANGULUM_BUILD_HOME:?}/review.json"
 cat "${SANGULUM_BUILD_HOME:?}/review.json"
 ```
@@ -97,8 +97,9 @@ list with the approved plan, checks fresh test counts and hashes each
 reported object under `$SANGULUM_BUILD_HOME/objects`. It trusts Build to
 associate output paths with digests. Missing or evicted objects prevent
 verification. A digest mismatch gives `invalid_artifacts`. The adapter
-rechecks the snapshot after execution. It records the selected tool
-paths and executable hashes, not every transitive system dependency. Build
+rechecks the snapshot after execution. It records the paths and executable
+hashes of the Blood and Go tools selected by the plan. Transitive system
+dependencies are outside the snapshot. Build
 reports its own cache decisions. A reused build still needs fresh tests.
 A nonzero exit never certifies success. A missing record supplies no
 evidence. The integration suite injects a missing record, changed tool hash

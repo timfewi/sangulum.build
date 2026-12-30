@@ -1,0 +1,71 @@
+/// One main package in a module rooted at the manifest. Go resolves imports from
+/// the staged module, its declared vendor tree and the local standard library.
+namespace sangulum_build.rules
+
+/// A literal package directory, never a flag, import path, file or package pattern.
+priv fn go_entry(entry: str) -> bool {
+    if entry == "." { return true }
+    if !entry.starts_with("./") { return false }
+    let path = entry[2..].clone()
+    if sangulum_build.manifest.path_fault(path).is_some() || path.contains("...") || path.ends_with(".go") { return false }
+    for byte in std.bytes.of_str(path) {
+        if !std.text.is_ascii_alnum(byte) && !(byte is '/' | '-' | '_' | '.') { return false }
+    }
+    true
+}
+
+priv fn go_package(path: str) -> str {
+    let dir = std.path.parent(path) ?? ""
+    if dir.is_empty() || dir == "." { "." } else { "./$dir" }
+}
+
+priv fn go_source(path: str) -> bool {
+    let file = std.path.file_name(path) ?? ""
+    file.ends_with(".go") && !file.starts_with(".") && !file.starts_with("_")
+}
+
+priv fn check_go_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    if !go_entry(target.entry) {
+        let reason = "expected a local Go package such as `.` or `./cmd/app`, found ${sangulum_build.language.quote(target.entry)}"
+        fail sangulum_build.manifest.fault(declared, "entry", declared.entry.start, reason)
+    }
+    if !target.inputs.contains("go.mod") {
+        fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list `go.mod` at the project root for the Go module")
+    }
+    if !(target.inputs.any { path => go_source(path) && !path.ends_with("_test.go") && go_package(path) == target.entry }) {
+        let reason = "list a non-test `.go` source of `${target.entry}` in `inputs`"
+        fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
+    }
+    for item in declared.tests.items {
+        let file = item.value
+        let label = sangulum_build.language.quote(file)
+        if !go_source(file) || !file.ends_with("_test.go") || !go_entry(go_package(file)) {
+            fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label must be a `*_test.go` file in a local Go package")
+        }
+        if !target.inputs.contains(file) {
+            fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label is missing in `inputs`")
+        }
+    }
+    for item in declared.inputs.items {
+        if item.value.ends_with("_test.go") && !target.tests.contains(item.value) {
+            let reason = "list ${sangulum_build.language.quote(item.value)} in `tests` as well"
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, reason)
+        }
+    }
+}
+
+priv fn go_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+    let words: Vec<str> = ["go", if kind == .Build { "build" } else { "test" }, "-mod=vendor", "-trimpath", "-buildvcs=false"]
+    if kind == .Build {
+        words.append_cloned(["-buildmode=exe", "-o", target.outputs[0].clone(), target.entry.clone()])
+    } else {
+        words.append_cloned(["-count=1", "-json"])
+        let packages: Set<str> = Set.new()
+        for file in target.tests { let _ = packages.insert(go_package(file)) }
+        let paths = packages.items_view().to_vec()
+        paths.sort()
+        words.append_move(paths)
+    }
+    words
+}

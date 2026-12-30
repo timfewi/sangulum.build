@@ -20,7 +20,7 @@ priv fn perform(project: str, home: str, command: Vec<str>, inputs: Vec<str>, ou
     provide { std.sys.Env.Overlay(with_home(home)?) } {
         let run = begin(project, inputs, outputs)?
         defer run.close()?
-        run.execute(command, inputs, outputs)?
+        run.execute(.BloodProgram, command, inputs, outputs)?
     }
 }
 
@@ -304,7 +304,7 @@ test "cache, job and output directories cannot contain a project or its Git meta
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
-        for name in ["index", "objects", "jobs", "outputs"] {
+        for name in ["index", "objects", "jobs", "outputs", "go-cache"] {
             let home = temp.join("state-$name")?
             let project = "$home/$name/project"
             write(project, "input", "source")?
@@ -415,5 +415,19 @@ test "an Engine that hangs costs a recovery no more than its limit for all runs"
         }
         assert std.sys.Stdio.Capture.stderr_text()? == std.text.join(lines, "")
         assert describe(home)? == before
+    }
+}
+
+test "Go setup errors name its own tool path and need no Blood settings" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for (path, message) in [
+            ("", "SANGULUM_GO_V1_PATH is not set"),
+            ("bin", "every entry of SANGULUM_GO_V1_PATH must be an absolute path, got `bin`"),
+            ("/tools", "no entry of SANGULUM_GO_V1_PATH has the program `env`, got `/tools`"),
+        ] {
+            std.sys.Env.Test.set("SANGULUM_GO_V1_PATH", path)
+            let .Err(error) = try find_tools(.GoProgram) else { assert false; return }
+            assert error.code == "usage" && error.message == message
+        }
     }
 }

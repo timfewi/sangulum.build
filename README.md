@@ -28,8 +28,8 @@ targets a file change affects, explains why, and plans or runs their builds and 
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
-Sangulum Build supports [Blood](https://github.com/anomalyco/blood) projects today.
-Support for more languages is planned.
+One manifest can describe both [Blood](https://github.com/anomalyco/blood)
+and [Go programs](docs/cli.md#go-programs).
 
 ## Getting started
 
@@ -42,13 +42,15 @@ nix develop
 just build
 ```
 
-The development shell provides Blood 0.0.26, Clang 23.1.7 and
-[Sangulum Engine](https://github.com/timfewi/sangulum.engine).
+The development shell puts `build/` on `PATH` and provides Blood 0.0.26,
+Clang 23.1.7, Go 1.27.5 and [Sangulum Engine](https://github.com/timfewi/sangulum.engine).
+Use `sangulum` for the CLI. The shell sets `SANGULUM_ENGINE` to the
+separate Engine executable.
 
 Now ask why editing the parser affects the compiler.
 
 ```sh
-build/sangulum-build explain compiler --project fixtures/diamond --changed src/parser.blood
+sangulum explain compiler --project fixtures/diamond --changed src/parser.blood
 ```
 
 ```text
@@ -59,9 +61,27 @@ path from the edit: parser, compiler
 An agent can ask for the same kind of answer as JSON.
 
 ```console
-$ build/sangulum-build affected --changed src/parser.blood --project fixtures/diamond --json
+$ sangulum affected --changed src/parser.blood --project fixtures/diamond --json
 {"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":[],"reason":"input_changed"}
 ```
+
+### Try an incremental Go build
+
+The [Go example](examples/hello-go) needs only the standard library.
+Use a fresh private state directory outside the checkout.
+
+```sh
+export SANGULUM_BUILD_HOME="$(mktemp -d)"
+sangulum plan hello --project examples/hello-go --json
+sangulum verify hello --project examples/hello-go --keep-outputs demo
+"$SANGULUM_BUILD_HOME/outputs/demo/build/hello"
+sangulum verify hello --project examples/hello-go
+```
+
+The program prints `Hello, Sangulum!`. The second verification reports
+`hello:build: reused (cache_hit)` and `hello:test: executed (tests_always_run)`.
+Edit `main_test.go` and verify again to rerun tests against the same build.
+Editing `main.go` also rebuilds the executable.
 
 ## Commands
 

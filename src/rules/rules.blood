@@ -6,7 +6,8 @@ namespace sangulum_build.rules
 pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manifest.Rule fails { sangulum_build.language.Fault } {
     let name = target.rule
     if name.value == "blood-program" { return .BloodProgram }
-    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, the only rule is `blood-program`"
+    if name.value == "go-program" { return .GoProgram }
+    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, expected `blood-program` or `go-program`"
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
@@ -15,17 +16,27 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
     fails { sangulum_build.language.Fault } {
     match rule {
         .BloodProgram => check_blood_program(declared, target)?,
+        .GoProgram => check_go_program(declared, target)?,
+    }
+    let count = target.outputs.len()
+    if count != 1 {
+        let reason = "the rule `${declared.rule.value}` has exactly one output, found $count"
+        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
     }
 }
 
 /// The literal arguments of an action, starting with the program.
 pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
-    match (target.rule, kind) {
-        (.BloodProgram, .Build) => ["blood", "--frozen", "build", target.entry.clone(), "--dev", "-o", target.outputs[0].clone()],
-        (.BloodProgram, .Test) => {
-            let words: Vec<str> = ["blood", "--frozen", "test"]
-            words.append_cloned(target.tests)
-            words
-        },
+    match target.rule {
+        .BloodProgram => blood_command(target, kind),
+        .GoProgram => go_command(target, kind),
+    }
+}
+
+/// The files staged for an action are exactly those used to compute its fingerprint.
+pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>) -> Vec<str> {
+    match target.rule {
+        .BloodProgram => files,
+        .GoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && target.tests.contains(file) },
     }
 }

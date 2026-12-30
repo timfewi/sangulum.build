@@ -118,7 +118,7 @@ test "reuse declines unknown package inputs and native or generated dependencies
     let lock = "Lock { deps: [] }"
     item.files.insert("package.blood", std.bytes.Bytes.from_vec(std.bytes.of_str(manifest)))
     item.files.insert("package.lock", std.bytes.Bytes.from_vec(std.bytes.of_str(lock)))
-    assert closed_inputs(item.action, item.files)
+    assert closed_inputs(.BloodProgram, item.action, item.files)
     for (path, text) in [
         ("package.lock", "Lock { deps: [unknown] }"),
         ("package.blood", manifest.replace("0.0.26", "0.0.25")),
@@ -127,9 +127,33 @@ test "reuse declines unknown package inputs and native or generated dependencies
     ] {
         let files = item.files.clone()
         files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
-        assert !closed_inputs(item.action, files)
+        assert !closed_inputs(.BloodProgram, item.action, files)
     }
     item.action.inputs.push("workspace.blood")
     item.files.insert("workspace.blood", std.bytes.Bytes.new())
-    assert !closed_inputs(item.action, item.files)
+    assert !closed_inputs(.BloodProgram, item.action, item.files)
+}
+
+test "only declared pure Go sources and module files support Go cache reuse" {
+    assert closed_go_inputs(["go.mod", "main.go", "main_test.go"])
+    assert closed_go_inputs(["go.mod", "go.sum", "vendor/modules.txt", "vendor/example.org/lib/lib.go", "cmd/app/main.go"])
+    assert !closed_go_inputs(["main.go"])
+    for extra in ["go.work", "other/go.mod", "native.s", "native.h", "other.syso", "data.txt"] {
+        assert !closed_go_inputs(["go.mod", "main.go", extra.clone()])
+    }
+}
+
+test "Go compilation cache directories must stay private and cannot be links" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = temp.join("go-cache")?
+        assert shared_go_cache(temp.path()) == .Some(path.clone())
+        let outside = temp.join("outside")?
+        std.sys.Fs.rename(path, outside)?
+        std.sys.Fs.symlink(outside, path)?
+        assert shared_go_cache(temp.path()).is_none()
+        assert std.sys.Fs.list(outside)?.is_empty()
+        assert std.sys.Fs.read_link(path)? == outside
+    }
 }

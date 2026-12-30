@@ -198,7 +198,7 @@ priv fn parse(args: Vec<str>, mut request: Request) -> Vec<Problem> {
         options.push(arg)
     }
     if words.is_empty() {
-        problems.push(problem("usage", "missing operation, expected sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]"))
+        problems.push(problem("usage", "missing operation, expected sangulum [--json] [--project DIR] OPERATION [OPERAND...]"))
     } else {
         request.operation = words[0].clone()
         request.operands = words.slice(1, words.len())

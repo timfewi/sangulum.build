@@ -130,6 +130,7 @@
             pkgs.bashInteractive
             pkgs.coreutils
             pkgs.git
+            pkgs.go
             pkgs.nixVersions.latest
             pkgs.just
             pkgs.python3
@@ -141,7 +142,15 @@
           BLOOD_CC = "${pkgs.clang}/bin/clang";
           BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
           BLOOD_TOOLCHAIN_AUTO = "0";
+          # The Engine has the same executable name. Only Build belongs on PATH.
           SANGULUM_ENGINE = pkgs.lib.getExe (mkEngine pkgs release);
+          shellHook = ''
+            export PATH="$PWD/build:$PATH"
+          '';
+          SANGULUM_GO_V1_PATH = pkgs.lib.makeBinPath [
+            pkgs.go
+            pkgs.coreutils
+          ];
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
             blood
             linker

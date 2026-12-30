@@ -68,7 +68,7 @@ test "main passes on the raw bytes of an argument" {
 }
 
 test "a missing operation is a usage error" {
-    let message = "missing operation, expected sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]"
+    let message = "missing operation, expected sangulum [--json] [--project DIR] OPERATION [OPERAND...]"
     assert_usage(invoke(["--json"])?, "", message)
     let text = invoke([])?
     assert text.status == 2

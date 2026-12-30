@@ -22,11 +22,6 @@ priv fn check_blood_program(declared: sangulum_build.language.Declaration, targe
             fail sangulum_build.manifest.fault(declared, "tests", file.start, "${sangulum_build.language.quote(file.value)} $reason")
         }
     }
-    let count = target.outputs.len()
-    if count != 1 {
-        let reason = "the rule `blood-program` has exactly one output, found $count"
-        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
-    }
 }
 
 /// Why `file` cannot hold tests of a target with these `inputs`.
@@ -49,4 +44,15 @@ priv fn is_entry(text: str) -> bool {
         }
     }
     parts.len() > 1
+}
+
+priv fn blood_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+    match kind {
+        .Build => ["blood", "--frozen", "build", target.entry.clone(), "--dev", "-o", target.outputs[0].clone()],
+        .Test => {
+            let words: Vec<str> = ["blood", "--frozen", "test"]
+            words.append_cloned(target.tests)
+            words
+        },
+    }
 }

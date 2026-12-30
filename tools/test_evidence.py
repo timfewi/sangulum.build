@@ -22,7 +22,7 @@ class Plans(unittest.TestCase):
     """The only checks here that need no Engine. `tools/check.sh` runs them."""
 
     def test_every_target_has_a_plan(self):
-        with patch.dict(os.environ, SANGULUM_BUILD=str(PROGRAMS / "sangulum-build")):
+        with patch.dict(os.environ, SANGULUM_BUILD=str(PROGRAMS / "sangulum")):
             for target in ("core", "parser", "formatter", "compiler"):
                 with self.subTest(target=target):
                     plan = evidence.invoke("fixtures/diamond", target, "plan")
@@ -42,7 +42,7 @@ class Workflow(unittest.TestCase):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
         environment = {
-            "SANGULUM_BUILD": str(PROGRAMS / "sangulum-build"),
+            "SANGULUM_BUILD": str(PROGRAMS / "sangulum"),
             "SANGULUM_BUILD_HOME": str(Path(state.name).resolve() / "home"),
         }
         overlay = patch.dict(os.environ, environment)

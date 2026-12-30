@@ -5,6 +5,18 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- Build and test Go programs with `go-program`. Blood and Go targets can
+  share a manifest. Go builds reuse eligible executables and compiler
+  results. Editing a Go test alone reruns tests without rebuilding the program.
+
+### Changed
+
+- The `sangulum-build` CLI and its self-build target are now `sangulum`.
+  The development shell runs the Build CLI by name and selects the Engine
+  through `SANGULUM_ENGINE`.
+
 ## [0.0.1] - 2026-12-30
 
 ### Added

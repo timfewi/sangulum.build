@@ -1,0 +1,84 @@
+/// go test -json emits one event per line. A package verdict alone also
+/// occurs for packages without tests. Require fresh runs with matching ends.
+namespace sangulum_build.verify
+
+@derive(std.Json)
+priv struct GoEvent {
+    @std.Json(rename: "Action")
+    action: str,
+    @std.Json(rename: "Time")
+    time: str = "",
+    @std.Json(rename: "Package")
+    package: str = "",
+    @std.Json(rename: "Test")
+    name: str = "",
+    @std.Json(rename: "Output")
+    output: str = "",
+}
+
+priv fn unproved(reason: str) -> Evidence { Evidence { faults: [reason.clone()] } }
+
+/// Go can interleave packages and parallel subtests. Count one execution
+/// per named run, including subtests, never the surrounding package.
+priv fn go_evidence(action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome) -> Evidence {
+    let .Some(text) = (try outcome.stdout.to_str()).ok() else { return unproved("Go test output is not UTF-8") }
+    let packages: Set<str> = Set.new()
+    let finished: Set<str> = Set.new()
+    let tested: Set<str> = Set.new()
+    let failures: Set<str> = Set.new()
+    let started: Set<(str, str)> = Set.new()
+    let running: Set<(str, str)> = Set.new()
+    let counts = Counters { executed: 0, passed: 0, failed: 0, cached: 0 }
+    let log = ""
+    for line in text.lines() {
+        let .Some(event) = (try std.json.decode<GoEvent>(line)).ok() else { return unproved("invalid Go test event") }
+        let pkg = event.package
+        if pkg.is_empty() || finished.contains(pkg) { return unproved("missing or already finished Go package") }
+        if (try std.time.parse_rfc3339(event.time)).is_err() || (event.name.is_empty() && event.output.contains("\t(cached)")) {
+            return unproved("cached or undated Go test event, run with `-count=1`")
+        }
+        if event.action == "start" {
+            if !event.name.is_empty() || !packages.insert(pkg.clone()) { return unproved("invalid Go package start") }
+            continue
+        }
+        if !packages.contains(pkg) { return unproved("Go package has no start event") }
+        if event.action == "output" {
+            if outcome.exit_code != 0 { log.push(event.output) }
+            continue
+        }
+        if event.action == "skip" { return unproved("Go skipped a test or package in `$pkg`") }
+        if event.name.is_empty() {
+            if !tested.contains(pkg) { return unproved("no Go tests ran in `$pkg`, add a Test function") }
+            if !(event.action is "pass" | "fail") || (event.action == "fail") != failures.contains(pkg) {
+                return unproved("inconsistent Go package verdict for `$pkg`")
+            }
+            let _ = finished.insert(pkg.clone())
+            continue
+        }
+        let key = (pkg.clone(), event.name.clone())
+        match event.action {
+            "run" => {
+                if !started.insert(key.clone()) { return unproved("duplicate Go test run") }
+                let _ = running.insert(key)
+                counts.executed += 1
+            },
+            "pause" | "cont" | "attr" => if !running.contains(key) { return unproved("Go test was not running") },
+            "pass" | "fail" => {
+                if !running.remove(key) { return unproved("Go test verdict without a matching run") }
+                let _ = tested.insert(pkg.clone())
+                if event.action == "pass" { counts.passed += 1 } else {
+                    let _ = failures.insert(pkg.clone())
+                    counts.failed += 1
+                }
+            },
+            _ => return unproved("unexpected Go test event"),
+        }
+    }
+    let expected = action.command.filter { word => word == "." || word.starts_with("./") }.len()
+    if counts.executed == 0 || !running.is_empty() || finished.len() != expected || packages.len() != expected {
+        return unproved("incomplete Go test report, expected $expected tested packages")
+    }
+    if (outcome.exit_code == 0) != (counts.failed == 0) { return unproved("Go test results disagree with the exit status") }
+    let details: Vec<str> = if log.is_empty() { [] } else { [log] }
+    Evidence { counts: .Some(counts), details }
+}

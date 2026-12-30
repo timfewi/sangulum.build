@@ -12,7 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/sangulum-self-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-programs=(sangulum-build sangulum-lang)
+programs=(sangulum sangulum-lang)
 
 # Builds and tests every program with the Build executable $1 for the stage $2.
 build_stage() {
@@ -26,7 +26,7 @@ printf '%s\n' "stage1: build with blood"
 blood --frozen build sangulum_build.main -o "$work/stage1"
 build_stage "$work/stage1" stage2
 stage2=$work/stage2/outputs/programs/build
-build_stage "$stage2/sangulum-build" stage3
+build_stage "$stage2/sangulum" stage3
 stage3=$work/stage3/outputs/programs/build
 
 for program in "${programs[@]}"; do
