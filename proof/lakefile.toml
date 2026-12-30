@@ -1,0 +1,14 @@
+name = "sangulum"
+defaultTargets = ["Sangulum", "impact-check", "Audit"]
+leanOptions = { autoImplicit = false, warningAsError = true }
+
+[[lean_lib]]
+name = "Sangulum"
+
+[[lean_exe]]
+name = "impact-check"
+root = "Check"
+
+[[lean_lib]]
+name = "Audit"
+roots = ["Check", "Audit"]

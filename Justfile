@@ -34,3 +34,43 @@ format:
 [group('Checks')]
 check:
     @tools/check.sh
+
+# ── Optional Lean verification (nix develop .#proof) ────────────────────────────
+
+# Build the proof, axiom audit and independent JSON checker.
+[group('Proof')]
+prove:
+    @test "leanprover/lean4:v$(lean --short-version)" = "$(cat proof/lean-toolchain)" || { echo "Use nix develop .#proof for the pinned Lean version" >&2; exit 1; }
+    @cd proof && lake build
+
+# Replay declarations in the kernel and check that forbidden dependencies fail.
+[group('Proof')]
+proof-audit: prove
+    @bash tools/impact_audit.sh
+
+# Exercise record verification and the compiled JSON protocol.
+[group('Proof')]
+proof-test: proof-audit
+    @cd proof && lake env lean Tests.lean
+    @python3 -B tools/test_impact.py
+
+[private]
+impact-batch:
+    @mkdir -p build
+    @blood --frozen build sangulum_build.impact_batch.main -o build/impact-batch
+
+# Compare the verified reference with Blood on the complete case matrix.
+[group('Proof')]
+differential: prove impact-batch
+    @python3 -B tools/impact_compare.py
+
+# Measure standalone Lean and Blood requests, including JSON and startup.
+[group('Proof')]
+proof-benchmark: prove impact-batch
+    @python3 -B tools/impact_compare.py --benchmark
+
+# Run all local verification gates, including the Engine suite.
+[group('Proof')]
+verify: check build proof-test differential
+    @umask 077 && BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 blood --frozen test
+    @python3 -B tools/test_evidence.py

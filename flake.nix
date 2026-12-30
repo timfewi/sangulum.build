@@ -117,7 +117,7 @@
         '';
 
       mkShell =
-        pkgs: release:
+        pkgs: release: proof:
         let
           blood = mkBlood pkgs release "0.0.26" release.blood;
           linker = mkLinker pkgs;
@@ -144,7 +144,8 @@
             pkgs.findutils
             pkgs.diffutils
             (mkBiome pkgs release)
-          ];
+          ]
+          ++ pkgs.lib.optional proof pkgs.lean4;
           BLOOD_CC = "${pkgs.clang}/bin/clang";
           BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
           BLOOD_TOOLCHAIN_AUTO = "0";
@@ -186,7 +187,12 @@
     {
       packages = forAllSystems (pkgs: release: { engine = mkEngine pkgs release; });
 
-      devShells = forAllSystems (pkgs: release: { default = mkShell pkgs release; });
+      devShells = forAllSystems (
+        pkgs: release: {
+          default = mkShell pkgs release false;
+          proof = mkShell pkgs release true;
+        }
+      );
 
       formatter = forAllSystems (pkgs: _: pkgs.nixfmt-tree);
     };
