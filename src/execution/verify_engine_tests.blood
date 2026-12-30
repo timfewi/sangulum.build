@@ -469,3 +469,85 @@ test "an unsafe output of any target is refused, a broken source only matters to
         assert verify(project, "formatter")?.failures() == ["formatter:build"]
     }
 }
+
+/// The workspace fixture in a repository of its own, whose member with native code is a Git submodule.
+priv fn workspace_project(temp: std.test.TempDir) -> Project
+    needs { sangulum_build.workspace.Machine } fails { std.sys.IoError, std.sys.Nonzero } {
+    let project = Project { dir: temp.join("project")?, home: temp.join("state")?, log: temp.join("log")?, path: temp.join("bin")? }
+    let native = temp.join("native")?
+    for file in ["package.blood", "src/letters.blood"] {
+        sangulum_build.workspace.write(native, file, std.sys.Fs.read("fixtures/workspace/letters/$file")?)?
+    }
+    sangulum_build.workspace.commit(native)?
+    for file in [
+        "BUILD.sangulum", "workspace.blood", "app/package.blood", "app/src/main.blood",
+        "words/package.blood", "words/src/words.blood", "words/src/words_tests.blood",
+    ] { sangulum_build.workspace.write(project.dir, file, std.sys.Fs.read("fixtures/workspace/$file")?)? }
+    let _ = sangulum_build.workspace.git(project.dir, ["init", "--quiet"])?
+    let _ = sangulum_build.workspace.git(project.dir, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", native, "letters"])?
+    sangulum_build.workspace.commit(project.dir)?
+    project
+}
+
+priv fn edit(project: Project, path: str, from: str, to: str)
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let file = "${project.dir}/$path"
+    let text = std.sys.Fs.read_text(file)?
+    assert text.contains(from)
+    std.sys.write_text(file, text.replace(from, to))?
+}
+
+test "a workspace with a native submodule builds like Blood does and is never reused" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = workspace_project(temp)?
+        let first = check_diamond(project, "initials")?
+        assert summarize(first) == ["initials:build executed unverified_recipe 0", "initials:test executed tests_always_run 0"]
+        assert first.steps[1].tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
+        // Blood itself gets the same files, without the metadata of Git.
+        let direct = temp.join("direct")?
+        for file in first.steps[0].action.inputs { sangulum_build.workspace.write(direct, file, std.sys.Fs.read("${project.dir}/$file")?)? }
+        let _ = clean(direct, ["blood", "--frozen", "build", "app.main", "--release", "-o", "initials"])?
+        assert first.artifacts == [Artifact { path: "build/initials", sha256: digest(std.sys.Fs.read("$direct/initials")?) }]
+        let second = check_diamond(project, "initials")?
+        assert second.steps[0].reason == "unverified_recipe" && second.artifacts == first.artifacts
+    }
+}
+
+test "an uncommitted edit of a library reaches the tests and the program of a workspace" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = workspace_project(temp)?
+        let before = verify(project, "initials")?
+        edit(project, "words/src/words.blood", "found.push(word.byte(0))", "found.push(word.byte(word.len() - 1))")?
+        let after = verify(project, "initials")?
+        assert after.failures() == ["initials:test"]
+        // The build does not need the test, so there is a program to compare.
+        assert after.artifacts.len() == 1 && after.artifacts != before.artifacts
+    }
+}
+
+test "an uncommitted edit inside of a native submodule reaches the program of a workspace" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = workspace_project(temp)?
+        let before = verify(project, "initials")?
+        for file in ["package.blood", "src/letters.blood"] { edit(project, "letters/$file", "\"toupper\"", "\"tolower\"")? }
+        let after = verify(project, "initials")?
+        assert after.failures().is_empty()
+        assert after.artifacts.len() == 1 && after.artifacts != before.artifacts
+    }
+}
+
+test "a member of a workspace must declare every C symbol that it calls" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = workspace_project(temp)?
+        edit(project, "letters/package.blood", "\"toupper\"", "")?
+        assert verify(project, "initials")?.failures().contains("initials:build")
+    }
+}

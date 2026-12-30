@@ -11,8 +11,16 @@ priv struct Place {
     rules: Vec<sangulum_build.manifest.Rule>,
 }
 
-/// Requires that every source of `project` is an input of some target or excluded.
+/// Requires that every source of `project` is an input of some target or excluded and that every target
+/// declares the files that its tools read in the project directory itself.
 pub fn check(project: str, m: sangulum_build.manifest.Manifest) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if m.targets.any(sangulum_build.rules.in_workspace) {
+        for target in m.targets {
+            if sangulum_build.rules.hidden_input(project, target) is .Some(file) {
+                fail refusal("target `${target.name}`, field `inputs`: `$file` is missing, Blood reads it for every target of a workspace, so declare it")
+            }
+        }
+    }
     let files = find(project, m)?
     if files.is_empty() { return }
     let named = files.slice(0, std.num.min(files.len(), MAX_NAMED)).map { file =>
@@ -60,7 +68,7 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
 }
 
 /// The sources that are neither declared nor excluded, sorted bytewise. No link is followed. A directory with a
-/// manifest of its own is another project.
+/// manifest of its own is another project, except in a Blood workspace.
 priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
     let declared: Set<str> = Set.new()
     let rules: Vec<sangulum_build.manifest.Rule> = []
@@ -70,11 +78,12 @@ priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> need
     }
     let excluded: Set<str> = Set.new()
     for path in m.excluded { let _ = excluded.insert(path.clone()) }
+    let in_workspace = m.targets.any(sangulum_build.rules.in_workspace)
     let found: Vec<str> = []
     let waiting: Vec<Place> = [Place { path: "", rules }]
     while (try waiting.pop()) is .Ok(place) {
         let listing = list(project, place.path, m)?
-        let active = if place.path.is_empty() { place.rules.clone() } else { inner_rules(place.rules, listing.entries) }
+        let active = if place.path.is_empty() { place.rules.clone() } else { inner_rules(place, listing.entries, in_workspace) }
         check_names(place.path, active, listing.invalid, m)?
         for entry in listing.entries {
             let path = below(place.path, entry.name)
@@ -91,11 +100,14 @@ priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> need
     found
 }
 
-/// Those of `rules` whose sources still count in a directory with `entries`. Another project, package or module
-/// looks after its own, even if a target declares some of its files, for example as data of a test.
-priv fn inner_rules(rules: Vec<sangulum_build.manifest.Rule>, entries: Vec<std.sys.DirEntry>) -> Vec<sangulum_build.manifest.Rule> {
-    if has(entries, sangulum_build.manifest.FILE) { return [] }
-    rules.filter { rule => !has(entries, sangulum_build.rules.root_file(rule)) }
+/// The rules whose sources still count in `place`, which has `entries`. Another project, package or module looks
+/// after its own, even if a target declares some of its files, for example as data of a test. In a Blood workspace
+/// any of them may be a member that somebody forgot, so there the search for Blood sources ends nowhere.
+priv fn inner_rules(place: Place, entries: Vec<std.sys.DirEntry>, in_workspace: bool) -> Vec<sangulum_build.manifest.Rule> {
+    place.rules.filter { rule =>
+        in_workspace && rule == .BloodProgram
+            || !has(entries, sangulum_build.manifest.FILE) && !has(entries, sangulum_build.rules.root_file(rule))
+    }
 }
 
 priv fn has(entries: Vec<std.sys.DirEntry>, name: str) -> bool {

@@ -1,0 +1,11 @@
+/// A library without native code.
+namespace words
+
+/// The first byte of every word in `text`.
+pub fn initials(text: str) -> Vec<u8> {
+    let found: Vec<u8> = []
+    for word in text.split(" ") {
+        if !word.is_empty() { found.push(word.byte(0)) }
+    }
+    found
+}

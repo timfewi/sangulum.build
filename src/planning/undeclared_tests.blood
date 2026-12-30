@@ -90,6 +90,82 @@ test "another project, module or package looks after its own sources" {
     assert find_in(data, ["sub/package.blood", "sub/go.mod", "sub/a.blood", "sub/a.go"])?.is_empty()
 }
 
+/// A workspace with the member `lib`.
+priv const WORKSPACE: str = r#"target app {
+    rule "blood-program"
+    entry "lib.main"
+    inputs ["workspace.blood", "lib/package.blood", "lib/src/lib.blood"]
+    tests ["lib/src/lib.blood"]
+    outputs ["build/app"]
+    needs []
+}
+"#
+
+/// What `check` says about a workspace with `manifest`, `files` and those that `WORKSPACE` declares.
+priv fn check_workspace(manifest: str, files: Vec<str>) -> Option<sangulum_build.Problem> fails { sangulum_build.Problem, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        let all: Vec<str> = ["workspace.blood", "lib/package.blood", "lib/src/lib.blood"]
+        all.append_cloned(files)
+        for file in all {
+            let path = "/work/$file"
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+            std.sys.write_text(path, "")?
+        }
+        (try check("/work", sangulum_build.manifest.parse(manifest)?)).err()
+    }
+}
+
+test "every package in a workspace belongs to the project" {
+    assert check_workspace(WORKSPACE, [])?.is_none()
+    assert check_workspace(WORKSPACE, ["lib/src/new_tests.blood"])? == refused("`lib/src/new_tests.blood` (add to `inputs` and `tests` of `app`)")
+    // A whole member can be forgotten as well, for example behind a pattern in `workspace.blood`.
+    let hint = "(add to `inputs` of a `blood-program` target)"
+    assert check_workspace(WORKSPACE, ["more/package.blood", "more/src/a.blood"])? == refused("`more/package.blood` $hint, `more/src/a.blood` $hint")
+    assert check_workspace("${WORKSPACE}excluded [\"more\"]", ["more/package.blood", "more/src/a.blood"])?.is_none()
+    assert check_workspace(WORKSPACE, [".cache/package.blood", ".cache/a.blood"])?.is_none()
+    // Without the workspace the package looks after itself.
+    let data = sangulum_build.manifest.VALID.replace("\"src/app.blood\"]\n    tests", "\"src/app.blood\", \"lib/package.blood\"]\n    tests")
+    assert find_in(data, ["lib/package.blood", "lib/new.blood"])?.is_empty()
+}
+
+test "a manifest below a workspace hides no Blood sources" {
+    // Blood reads all of a member, whatever else lies in its directories.
+    for place in ["lib", "lib/src", "lib/src/deep"] {
+        let nested = check_workspace(WORKSPACE, ["$place/BUILD.sangulum", "lib/src/deep/new.blood"])?
+        assert nested == refused("`lib/src/deep/new.blood` (add to `inputs` of a `blood-program` target)")
+    }
+    // Nothing tells a forgotten member from another project, so the author has to.
+    let files: Vec<str> = ["other/BUILD.sangulum", "other/package.blood", "other/a.go"]
+    assert check_workspace(WORKSPACE, files)? == refused("`other/package.blood` (add to `inputs` of a `blood-program` target)")
+    assert check_workspace("${WORKSPACE}excluded [\"other\"]", files)?.is_none()
+}
+
+test "a target of another rule can declare the workspace that a Blood target forgot" {
+    let source = "${sangulum_build.manifest.VALID}\n${GO.replace("\"go.mod\"", "\"go.mod\", \"workspace.blood\"")}"
+    provide { std.sys.MemFs } {
+        create("/work", source, ["workspace.blood"])?
+        let message = "BUILD.sangulum: target `app`, field `inputs`: `workspace.blood` is missing, Blood reads it for every target of a workspace, so declare it"
+        assert (try check("/work", sangulum_build.manifest.parse(source)?)).err() == .Some(sangulum_build.problem("undeclared_source", message))
+    }
+}
+
+test "every workspace target declares what Blood reads in the project directory" {
+    let place = "BUILD.sangulum: target `app`, field `inputs`"
+    let reason = "is missing, Blood reads it for every target of a workspace, so declare it"
+    let no_lock: Option<sangulum_build.Problem> = .Some(sangulum_build.problem("undeclared_source", "$place: `package.lock` $reason"))
+    assert check_workspace(WORKSPACE, ["package.lock"])? == no_lock
+    // An excluded lock would still change what Blood does in the checkout.
+    assert check_workspace("${WORKSPACE}excluded [\"package.lock\"]", ["package.lock"])? == no_lock
+    assert check_workspace(WORKSPACE.replace("[\"workspace.blood\"", "[\"package.lock\", \"workspace.blood\""), ["package.lock"])?.is_none()
+    // Blood ignores the lock of a member.
+    assert check_workspace(WORKSPACE, ["lib/package.lock"])?.is_none()
+    // One target cannot leave out the workspace that another one declares.
+    let single = WORKSPACE.replace("target app", "target other").replace("build/app", "build/other").replace("\"workspace.blood\"", "\"package.blood\", \"package.lock\"")
+    let both = "${WORKSPACE.replace("[\"workspace.blood\"", "[\"package.lock\", \"workspace.blood\"")}\n$single"
+    let no_workspace: Option<sangulum_build.Problem> = .Some(sangulum_build.problem("undeclared_source", "BUILD.sangulum: target `other`, field `inputs`: `workspace.blood` $reason"))
+    assert check_workspace(both, ["package.blood", "package.lock"])? == no_workspace
+}
+
 test "the message names every file up to a limit" {
     provide { std.sys.MemFs } {
         let manifest = sangulum_build.manifest.parse(GO)?

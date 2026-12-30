@@ -89,7 +89,7 @@ test "every field is required once" {
 }
 
 test "unknown and misplaced words are refused" {
-    let allowed = "allowed are rule, entry, inputs, tests, outputs, needs"
+    let allowed = "allowed are rule, profile, entry, inputs, tests, outputs, needs"
     assert_edit("needs [", "deps [", "outputs [\"build/app\"]\n    ", "", "unknown field `deps`, $allowed")
     assert_fault("target a { Rule \"x\" }", "{ ", "", "unknown field `Rule`, $allowed")
     assert_fault("target a { \"rule\" }", "{ ", "", "expected a field or `}`, found `\"`")
@@ -246,4 +246,16 @@ test "quoted text is short and harmless" {
     let long = ""
     for _ in 0..150 { long.push("é") }
     assert quote(long) == "`${long[..200]}...`"
+}
+
+test "a profile may be absent and stands behind the rule" {
+    assert parse(VALID)?.targets[0].profile.is_none()
+    let profile = "    // Fast at run time.\n    profile \"release\"\n"
+    let source = VALID.replace("    entry", "$profile    entry")
+    let .Some(found) = parse(source)?.targets[0].profile else { assert false; return }
+    assert found.value == "release"
+    assert format(parse(source)?) == source
+    assert format(parse(VALID.replace("}\n", "$profile}\n"))?) == source
+    assert_fault(source.replace("    entry", "    profile \"dev\"\n    entry"), "\"release\"\n    ", "profile", "the field appears twice")
+    assert_fault("target a { profile release }", "profile ", "profile", "expected a string in double quotes, found `release`")
 }

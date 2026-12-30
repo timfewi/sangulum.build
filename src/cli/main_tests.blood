@@ -228,6 +228,28 @@ test "plan prints every action of each diamond target" {
     }
 }
 
+/// The files of all members of the workspace fixture. Both actions stage them.
+priv const MEMBERS: str = r#""inputs":["app/package.blood","app/src/main.blood","letters/package.blood","letters/src/letters.blood","words/package.blood","words/src/words.blood","words/src/words_tests.blood","workspace.blood"]"#
+
+test "the workspace fixture has one plan, and every member affects its program" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Process.Test } {
+        let (json, text) = plan_fixture("workspace", "initials")?
+        let build = "{\"id\":\"initials:build\",\"target\":\"initials\",\"kind\":\"build\",\"needs\":[],$MEMBERS,\"outputs\":[\"build/initials\"],\"command\":[\"blood\",\"--frozen\",\"build\",\"app.main\",\"--release\",\"-o\",\"build/initials\"]}"
+        let tested = "{\"id\":\"initials:test\",\"target\":\"initials\",\"kind\":\"test\",\"needs\":[],$MEMBERS,\"outputs\":[],\"command\":[\"blood\",\"--frozen\",\"test\",\"words/src/words_tests.blood\"]}"
+        assert json == Outcome {
+            status: 0,
+            stdout: "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true,\"target\":\"initials\",\"actions\":[$build,$tested]}\n",
+            stderr: "",
+        }
+        assert text == Outcome { status: 0, stdout: "initials:build\ninitials:test\n", stderr: "" }
+        // A submodule can be named as a whole.
+        for path in ["workspace.blood", "words/src/words.blood", "letters/src/letters.blood", "letters"] {
+            let (_, affected) = invoke_fixture("workspace", ["affected", "--changed", path.clone()])?
+            assert affected == Outcome { status: 0, stdout: "initials\n", stderr: "" }
+        }
+    }
+}
+
 test "each invalid fixture has the error of its name" {
     let faults = [
         ("cycle", "dependencies form a cycle: first -> second -> first"),

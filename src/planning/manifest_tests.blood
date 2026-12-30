@@ -227,7 +227,7 @@ test "an incomplete or conflicting declaration of any target is refused" {
         let tests = "tests [\"src/$name.blood\"]"
         let output = "outputs [\"build/$name\"]"
         let place = "target `$name`, field"
-        let no_package = "$place `inputs`: `package.blood` is missing, Blood reads it for every target"
+        let no_package = "$place `inputs`: `package.blood` is missing, Blood reads it for every target, unless you declare the `workspace.blood` of a workspace"
         let no_lock = "$place `inputs`: `package.lock` is missing, Blood reads it for every target"
         assert_edit(inputs, "inputs [\"package.lock\", \"src/$name.blood\"]", no_package)
         assert_edit(inputs, "inputs [\"sub/package.blood\", \"package.lock\", \"src/$name.blood\"]", no_package)
@@ -247,6 +247,34 @@ test "an incomplete or conflicting declaration of any target is refused" {
             assert_edit(output, "outputs [\"$path\"]", "$place `outputs`: `$path` overlaps the manifest itself")
         }
     }
+}
+
+test "the profile selects the build command and leaves the test command alone" {
+    for (profile, flag) in [("", "--dev"), ("profile \"dev\"", "--dev"), ("profile \"release\"", "--release")] {
+        let app = parse(VALID.replace("entry \"demo.app.main\"", "entry \"demo.app.main\" $profile"))?.targets[0]
+        assert sangulum_build.rules.command(app, .Build) == ["blood", "--frozen", "build", "demo.app.main", flag.clone(), "-o", "build/app"]
+        assert sangulum_build.rules.command(app, .Test) == ["blood", "--frozen", "test", "src/app.blood"]
+    }
+    for value in ["", "Release", "fast"] {
+        let message = "target `app`, field `profile`: unknown profile `$value`, expected `dev` or `release`"
+        assert_edit("entry \"demo.app.main\"", "entry \"demo.app.main\" profile \"$value\"", message)
+    }
+    let go = "target tool { rule \"go-program\" profile \"release\" entry \".\" inputs [\"go.mod\", \"main.go\", \"main_test.go\"] tests [\"main_test.go\"] outputs [\"build/tool\"] needs [] }"
+    assert_refused(go, "1:41", "target `tool`, field `profile`: the rule `go-program` has no profiles, remove the field")
+}
+
+test "a workspace target declares its members instead of package files in the project directory" {
+    let package = "inputs [\"package.blood\", \"package.lock\", \"src/app.blood\"]"
+    let workspace = "inputs [\"workspace.blood\", \"src/app.blood\", \"lib/package.blood\"]"
+    let app = parse(VALID.replace(package, workspace))?.targets[0]
+    assert sangulum_build.rules.in_workspace(app)
+    assert !sangulum_build.rules.in_workspace(parse(VALID)?.targets[0])
+    let no_member = "target `app`, field `inputs`: no `package.blood` of a member of `workspace.blood`, declare the files of every member"
+    assert_edit(package, "inputs [\"workspace.blood\", \"src/app.blood\"]", no_member)
+    assert_edit(package, "inputs [\"workspace.blood\", \"src/app.blood\", \"lib/my-package.blood\"]", no_member)
+    // Only the file in the project directory makes a workspace.
+    let no_package = "target `app`, field `inputs`: `package.blood` is missing, Blood reads it for every target, unless you declare the `workspace.blood` of a workspace"
+    assert_edit(package, "inputs [\"sub/workspace.blood\", \"src/app.blood\", \"lib/package.blood\"]", no_package)
 }
 
 test "paths that only share a prefix do not overlap" {

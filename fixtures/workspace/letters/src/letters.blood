@@ -1,0 +1,6 @@
+/// Letters in upper case, from the C library.
+namespace letters
+
+pub extern service Case {
+    fn upper(letter: i32) -> i32 = "toupper"
+}

@@ -13,11 +13,20 @@ pub enum Rule {
     CgoProgram
 }
 
+/// How the compiler optimizes a program. Tests do not depend on it.
+@derive(Copy, Eq, Show)
+pub enum Profile {
+    /// Fast to compile. A target without a profile has this one.
+    Dev
+    Release
+}
+
 /// One declared target. Every list is sorted bytewise and has no duplicate.
 @derive(Eq, Show)
 pub struct Target {
     pub name: str,
     pub rule: Rule,
+    pub profile: Profile = .Dev,
     pub entry: str,
     /// The files that this target itself owns, without those of its dependencies.
     pub inputs: Vec<str>,
@@ -188,6 +197,7 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
     let target = Target {
         name: declared.name.value.clone(),
         rule,
+        profile: sangulum_build.rules.profile(rule, declared)?,
         entry: declared.entry.value.clone(),
         inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
         tests: read_paths(declared.name.value, "tests", declared.tests)?,

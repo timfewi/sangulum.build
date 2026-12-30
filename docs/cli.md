@@ -81,12 +81,13 @@ target parser {
 }
 ```
 
-The file holds one or more targets. Each has exactly these fields. All of them are
-required, once each:
+The file holds one or more targets. Each has these fields, once each. All of them are
+required except `profile`:
 
 | Field     | Value                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------- |
 | `rule`    | How to build and test the program. Choose `blood-program`, `go-program` or `cgo-program`. |
+| `profile` | Optional. `dev` or `release` for a [Blood build](#profile). Without it, `dev`.             |
 | `entry`   | A Blood function such as `app.main` or a Go main package such as `./cmd/app`.             |
 | `inputs`  | The files that the target itself owns, including package files and test sources.          |
 | `tests`   | One or more of the target's inputs that contain tests.                                    |
@@ -101,7 +102,7 @@ The manifest of [Sangulum Build itself](../BUILD.sangulum) is a larger example.
 
 ### Syntax
 
-- `rule` and `entry` take a string, `needs` a list of bare target names and the other
+- `rule`, `profile` and `entry` take a string, `needs` a list of bare target names and the other
   fields and `excluded` a list of strings. A string follows the rules of JSON.
 - Entries of a list are separated by commas. A comma may follow the last one.
 - A comment starts with `//` and has a line of its own. It stands above a target, a
@@ -128,6 +129,58 @@ blood --frozen test src/parser.blood
 `plan` lists these commands. [`verify`](#verify) runs each in a separate
 workspace with its declared inputs and adds `--json` to the test command
 to check the test report.
+
+### Profile
+
+Only `blood-program` has profiles. `profile "release"` replaces `--dev` with `--release`
+in the build command. Blood itself builds for release if it gets neither. The test
+command stays the same. The profile is part of the command, so a build of one profile
+is never reused for the other.
+
+### Blood workspaces
+
+A project with several Blood packages declares its `workspace.blood` instead of
+`package.blood` and `package.lock` in the project directory. The
+[workspace fixture](../fixtures/workspace) has a program, a library and a binding to C:
+
+```text
+target initials {
+    rule "blood-program"
+    profile "release"
+    entry "app.main"
+    inputs [
+        "workspace.blood",
+        "app/package.blood",
+        "app/src/main.blood",
+        "letters/package.blood",
+        "letters/src/letters.blood",
+        "words/package.blood",
+        "words/src/words.blood",
+        "words/src/words_tests.blood",
+    ]
+    tests ["words/src/words_tests.blood"]
+    outputs ["build/initials"]
+    needs []
+}
+```
+
+- Declare the files of **every** member, also of those that the program does not use. Blood
+  loads the whole workspace for each command and refuses it if a member is missing or
+  has no sources. For the same reason a library cannot be a target without the others.
+- `tests` names files, not packages. `blood test words` in a checkout corresponds to all
+  test files of `words`. They can come from several members.
+- Declare the `package.lock` beside `workspace.blood` if there is one. Blood reads it as soon
+  as it exists. The lock of a member has no effect.
+- `ffi` and `allow_ffi` work as in any Blood build. Declare every C source, header and
+  library in the project that a member names, since the search only finds `.blood` files.
+- If any target declares `workspace.blood`, all Blood targets must.
+- `verify` builds a workspace afresh every time. The [reuse](#build-reuse) of builds does
+  not cover it.
+
+A member can lie in a Git submodule. Build reads its files from the working tree like all
+others, including edits that nobody committed. It does not compare them with the commit that
+the project pins. Without `git submodule update --init` the inputs do not exist and `plan`
+says so. An update that adds or removes a source is refused until the manifest follows.
 
 ### Go programs
 
@@ -222,8 +275,8 @@ Declare every file that a command reads. Nothing is added for you, and there are
 patterns such as `src/*.blood`. Build reports a [forgotten source](#excluded-files), but
 no other undeclared file.
 
-Every Blood target lists `package.blood` and `package.lock` of the project directory,
-because every Blood command reads them. Blood needs the first one. It also runs
+Outside of a [workspace](#blood-workspaces) every Blood target lists `package.blood` and
+`package.lock` of the project directory, because every Blood command reads them. Blood needs the first one. It also runs
 without the second one, but reads it as soon as it exists and fails if it is
 malformed. A lock that is not listed would change results unnoticed. A project
 without packages has the lock `Lock { deps: [] }`.
@@ -269,6 +322,11 @@ excluded [
 - A directory with its own `BUILD.sangulum` is another project and is skipped. One with
   its own `go.mod` or `package.blood` is skipped for that language, even if a target
   declares files in it.
+- In a [Blood workspace](#blood-workspaces), which is a project with a target that declares
+  `workspace.blood`, neither a `package.blood` nor a `BUILD.sangulum` ends the search for
+  Blood sources, because it could belong to a forgotten member. List packages and projects
+  that are no members in `excluded`. As everywhere, Blood sources only count if the
+  manifest has a Blood target.
 - Links to directories are not followed. A linked source file counts. The search assumes
   that nobody replaces a directory while it runs.
 - A directory that cannot be read is an error too, unless it is excluded. So is any
@@ -315,7 +373,7 @@ an absent file:
 
 ```text
 BUILD.sangulum:13:29: target `parser`, field `inputs`: expected `,` or `]`, found `"`
-BUILD.sangulum:13:5: target `parser`: unknown field `input`, allowed are rule, entry, inputs, tests, outputs, needs
+BUILD.sangulum:13:5: target `parser`: unknown field `input`, allowed are rule, profile, entry, inputs, tests, outputs, needs
 BUILD.sangulum:13:46: target `parser`, field `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
 BUILD.sangulum:15:14: target `parser`, field `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
 BUILD.sangulum: target `parser`, field `inputs`: `src/parsr.blood` does not exist
@@ -433,7 +491,7 @@ table. A fault in any target fails the plan of every other target as well.
 | `cycle`              | Targets depend on each other in a circle, or one depends on itself.                                       |
 | `output_collision`   | Two outputs are equal, or one lies below the other.                                                       |
 | `invalid_manifest`   | A declared input is missing, cannot be read, is not a regular file or is reached through a symbolic link. |
-| `undeclared_source`  | A [source file](#excluded-files) that counts is neither an input of a target nor excluded.                |
+| `undeclared_source`  | A [source file](#excluded-files) that counts is neither an input of a target nor excluded, or a target of a [workspace](#blood-workspaces) lacks `workspace.blood` or an existing `package.lock`. |
 | `unknown_target`     | The manifest does not have the requested target.                                                          |
 
 The message names the targets. An arrow leads from a target to its dependency. The
@@ -693,7 +751,7 @@ point. Build selects explicit entry points and includes working-tree edits,
 so it checks its own local records. The supported Blood package shape is
 the [diamond package](../fixtures/diamond/package.blood) on Blood 0.0.26 with no external
 dependencies, an empty lock and only Blood sources under `src/`. Build
-conservatively runs other configurations afresh, including mutable toolchains,
+conservatively runs other configurations afresh, including workspaces, mutable toolchains,
 native declarations and compiler attributes other than `@derive`. The Blood,
 Clang, env and shell executables and the entire tool path must come from the
 immutable Nix store on Linux.

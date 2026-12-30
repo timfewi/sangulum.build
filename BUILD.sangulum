@@ -66,6 +66,15 @@ target sangulum {
         "fixtures/invalid/invalid_manifest/BUILD.sangulum",
         "fixtures/invalid/missing_dependency/BUILD.sangulum",
         "fixtures/invalid/output_collision/BUILD.sangulum",
+        "fixtures/workspace/BUILD.sangulum",
+        "fixtures/workspace/app/package.blood",
+        "fixtures/workspace/app/src/main.blood",
+        "fixtures/workspace/letters/package.blood",
+        "fixtures/workspace/letters/src/letters.blood",
+        "fixtures/workspace/words/package.blood",
+        "fixtures/workspace/words/src/words.blood",
+        "fixtures/workspace/words/src/words_tests.blood",
+        "fixtures/workspace/workspace.blood",
     ]
     tests [
         "src/cache/fingerprint_tests.blood",

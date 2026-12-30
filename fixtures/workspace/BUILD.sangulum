@@ -1,0 +1,22 @@
+// A Blood workspace. Blood loads every member for each command, so the target lists the files of all of them.
+target initials {
+    rule "blood-program"
+    profile "release"
+    entry "app.main"
+    inputs [
+        "workspace.blood",
+        // The program. It calls C through `letters`.
+        "app/package.blood",
+        "app/src/main.blood",
+        // A native binding.
+        "letters/package.blood",
+        "letters/src/letters.blood",
+        // A library and its tests.
+        "words/package.blood",
+        "words/src/words.blood",
+        "words/src/words_tests.blood",
+    ]
+    tests ["words/src/words_tests.blood"]
+    outputs ["build/initials"]
+    needs []
+}

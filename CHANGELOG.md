@@ -5,8 +5,15 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.2] - 2026-12-30
+
 ### Added
 
+- `blood-program` builds and tests [workspaces](docs/cli.md#blood-workspaces) with several
+  packages, including native code and members in Git submodules. Declare `workspace.blood`
+  and the files of every member. `verify` never reuses these builds.
+- `profile "release"` builds a Blood program with `--release`. Without it, targets
+  keep using `--dev`.
 - `cgo-program` builds and tests Go with a C compiler and SQLite. Eligible
   requests share Go packages, C objects and verified executables across workspaces.
   Headers, libraries, embedded data and linker options affect reuse. Tests
@@ -19,6 +26,9 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Changed
 
+- If a target declares `workspace.blood`, `plan` and `verify` search all packages of the
+  project for undeclared sources and require that every Blood target declares it.
+  Before, directories with their own `package.blood` or `BUILD.sangulum` were skipped.
 - `plan` and `verify` refuse a source file that no target declares, with the new error
   code `undeclared_source`. Before, a forgotten test did not run and `verify` still
   succeeded. Declare the file or list it in `excluded`. The search covers the languages

@@ -1,0 +1,10 @@
+Package {
+    name: "app"
+    src: "src"
+    entry: "app.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "letters", allow_ffi: true }
+        Dep { name: "words" }
+    ]
+}

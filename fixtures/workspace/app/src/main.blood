@@ -1,0 +1,14 @@
+namespace app
+
+/// Prints the initials of the first argument in upper case.
+pub fn main() -> u8 {
+    provide { std.sys.Host, letters.Case } {
+        let text = std.os.args().get_cloned(0) ?? "sangulum build"
+        for initial in words.initials(text) {
+            let letter = letters.Case.upper(initial.to_i32())
+            std.sys.Stdio.write_out(std.text.show(letter)) catch { std.sys.IoError { .. } => return 1 }
+            std.sys.Stdio.write_out("\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+        0
+    }
+}
