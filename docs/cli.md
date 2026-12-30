@@ -1,6 +1,6 @@
 # Sangulum Build CLI
 
-Run the examples from the repository root after [building the CLI](../README.md#quick-start).
+Run the examples from the repository root after [building the CLI](../README.md#getting-started).
 
 ```text
 sangulum-build [--json] [--project DIR] OPERATION [OPERAND...]

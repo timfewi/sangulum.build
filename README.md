@@ -1,36 +1,88 @@
-# <img src="docs/logo.svg" width="52" height="52" align="middle" alt=""> Sangulum Build
+<p align="center">
+  <img src="docs/logo.svg" width="96" height="96" alt="">
+</p>
 
-Sangulum Build is a build and test tool for [Blood](https://github.com/anomalyco/blood)
-projects. It reads [`BUILD.sangulum`](fixtures/diamond/BUILD.sangulum) to show
-which targets a file change affects, explain why, and plan or run their builds and tests.
+<h1 align="center">Sangulum Build</h1>
+
+<p align="center">
+  <strong>A deterministic build system designed for autonomous coding agents.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/timfewi/sangulum.build/actions/workflows/ci.yml"><img src="https://github.com/timfewi/sangulum.build/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+Sangulum Build reads [`BUILD.sangulum`](fixtures/diamond/BUILD.sangulum), works out which
+targets a file change affects, explains why, and plans or runs their builds and tests.
+
+- **Know what changed.** `affected` lists the targets an edit can change and
+  `explain` shows the dependency path that leads there.
+- **Deterministic answers.** The same manifest gives the same plan, byte for byte,
+  in every directory and in any declaration order.
+- **Made for machines.** `--json` prints one JSON object for an agent to read.
+- **Reuse with checks.** `verify` reuses an eligible build only when its recorded
+  inputs match, and it runs every test again.
 
 > [!WARNING]
 > **0.0.1 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
-## Try it
+Sangulum Build supports [Blood](https://github.com/anomalyco/blood) projects today.
+Support for more languages is planned.
 
-On x86-64-v3 Linux with Nix flakes enabled, run these commands from the repository root.
-The shell provides Blood 0.0.26, Clang 23.1.7 and [Sangulum Engine](https://github.com/timfewi/sangulum.engine).
+## Getting started
+
+These steps use x86-64-v3 Linux and Nix with flakes enabled.
 
 ```sh
+git clone https://github.com/timfewi/sangulum.build.git
+cd sangulum.build
 nix develop
 just build
-build/sangulum-build explain compiler --project fixtures/diamond --changed src/parser.blood
 ```
 
-The compiler depends on the parser, so editing the parser affects both.
+The development shell provides Blood 0.0.26, Clang 23.1.7 and
+[Sangulum Engine](https://github.com/timfewi/sangulum.engine).
+
+Now ask why editing the parser affects the compiler.
+
+```sh
+build/sangulum-build explain compiler --project fixtures/diamond --changed src/parser.blood
+```
 
 ```text
 compiler is affected by changes to inputs of parser: src/parser.blood
 path from the edit: parser, compiler
 ```
 
-Use `affected` to list all affected targets, `plan` to preview the steps and
-`verify` to build and test a target. Only `verify` and `engine` require Sangulum Engine.
+An agent can ask for the same kind of answer as JSON.
 
-[CLI and manifest](docs/cli.md) · [Formatting and checking edits](docs/language/README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+```console
+$ build/sangulum-build affected --changed src/parser.blood --project fixtures/diamond --json
+{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":[],"reason":"input_changed"}
+```
+
+## Commands
+
+| Command | Answers or does | Needs Engine |
+| --- | --- | --- |
+| `affected` | Which targets can this change affect? | No |
+| `explain` | Why is this target affected? | No |
+| `plan` | Which build and test steps would run? | No |
+| `verify` | Build and test a target | Yes |
+| `engine` | Check the installed Engine | Yes |
+
+## Documentation
+
+- [Command line and manifest](docs/cli.md)
+- [Formatting and checking edits](docs/language/README.md)
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in
+[SECURITY.md](SECURITY.md).
 
 ## License
 

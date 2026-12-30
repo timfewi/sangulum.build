@@ -37,7 +37,7 @@ in files with the suffix `_engine_tests.blood`. `just check` compares it with `s
 ## Local checks
 
 Use Linux x86-64-v3 with Git. Run `nix develop` with flakes enabled or
-install the tools in the [quick start](README.md#quick-start) and Just. This
+install the tools in the [quick start](README.md#getting-started) and Just. This
 command checks, lints and tests everything that works without Sangulum Engine:
 
 ```sh
