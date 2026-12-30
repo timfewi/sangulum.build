@@ -1,0 +1,8 @@
+target hello {
+    rule "cgo-program"
+    entry "."
+    inputs ["go.mod", "include/name.h", "main.go", "main_test.go", "message.txt"]
+    tests ["main_test.go"]
+    outputs ["build/hello"]
+    needs []
+}

@@ -26,7 +26,7 @@ priv fn example() -> Example {
 }
 
 priv fn fingerprint_of(item: Example) -> Option<Fingerprint> {
-    identify(item.action, item.files, item.completed, item.settings)
+    identify(item.action, file_digests(item.files), item.completed, item.settings)
 }
 
 priv fn changed(item: Example, reason: str) needs { std.test.Asserts } {

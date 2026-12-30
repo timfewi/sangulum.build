@@ -28,8 +28,8 @@ targets a file change affects, explains why, and plans or runs their builds and 
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
-One manifest can describe both [Blood](https://github.com/anomalyco/blood)
-and [Go programs](docs/cli.md#go-programs).
+One manifest can describe [Blood](https://github.com/anomalyco/blood),
+[Go](docs/cli.md#go-programs) and [Go with C and SQLite](docs/cli.md#cgo-and-sqlite).
 
 ## Getting started
 
@@ -82,6 +82,24 @@ The program prints `Hello, Sangulum!`. The second verification reports
 `hello:build: reused (cache_hit)` and `hello:test: executed (tests_always_run)`.
 Edit `main_test.go` and verify again to rerun tests against the same build.
 Editing `main.go` also rebuilds the executable.
+
+### Try CGo with SQLite
+
+The [native example](examples/hello-cgo) reads a C header, embeds a message
+and asks the linked SQLite library for its version. The Nix shell provides
+Clang, SQLite and `ccache` for sharing C objects between workspaces.
+
+```sh
+export SANGULUM_BUILD_HOME="$(mktemp -d)"
+sangulum verify hello --project examples/hello-cgo --keep-outputs demo
+"$SANGULUM_BUILD_HOME/outputs/demo/build/hello"
+sangulum verify hello --project examples/hello-cgo
+```
+
+The second request reuses the executable and runs the SQLite test again.
+Edit `include/name.h` or `message.txt` to trigger a rebuild. The
+[Ichnora benchmark](docs/cli.md#local-ichnora-benchmark) measures the same
+workflow on a larger project with vendored dependencies.
 
 ## Commands
 

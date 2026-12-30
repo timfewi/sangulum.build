@@ -143,17 +143,22 @@ test "only declared pure Go sources and module files support Go cache reuse" {
     }
 }
 
-test "Go compilation cache directories must stay private and cannot be links" {
+test "compiler cache directories must be writable and private and cannot be links" {
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum")?
         defer std.test.TempDir.close_quiet(move temp)
-        let path = temp.join("go-cache")?
-        assert shared_go_cache(temp.path()) == .Some(path.clone())
-        let outside = temp.join("outside")?
-        std.sys.Fs.rename(path, outside)?
-        std.sys.Fs.symlink(outside, path)?
-        assert shared_go_cache(temp.path()).is_none()
-        assert std.sys.Fs.list(outside)?.is_empty()
-        assert std.sys.Fs.read_link(path)? == outside
+        for name in ["go-cache", "cgo-cache", "ccache"] {
+            let path = temp.join(name)?
+            std.sys.Fs.create_dir_mode(path, 0o500)?
+            assert private_cache(temp.path(), name).is_none()
+            std.sys.Fs.remove(path)?
+            assert private_cache(temp.path(), name) == .Some(path.clone())
+            let outside = temp.join("$name-outside")?
+            std.sys.Fs.rename(path, outside)?
+            std.sys.Fs.symlink(outside, path)?
+            assert private_cache(temp.path(), name).is_none()
+            assert std.sys.Fs.list(outside)?.is_empty()
+            assert std.sys.Fs.read_link(path)? == outside
+        }
     }
 }

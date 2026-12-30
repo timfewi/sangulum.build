@@ -9,6 +9,8 @@ pub enum Rule {
     BloodProgram
     /// Builds one main package and tests the selected packages of a Go module.
     GoProgram
+    /// Builds and tests Go with a C compiler and the system SQLite library.
+    CgoProgram
 }
 
 /// One declared target. Every list is sorted bytewise and has no duplicate.

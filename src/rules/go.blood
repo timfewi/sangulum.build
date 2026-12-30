@@ -57,6 +57,7 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
 
 priv fn go_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     let words: Vec<str> = ["go", if kind == .Build { "build" } else { "test" }, "-mod=vendor", "-trimpath", "-buildvcs=false"]
+    if target.rule == .CgoProgram { words.push("-tags=libsqlite3") }
     if kind == .Build {
         words.append_cloned(["-buildmode=exe", "-o", target.outputs[0].clone(), target.entry.clone()])
     } else {

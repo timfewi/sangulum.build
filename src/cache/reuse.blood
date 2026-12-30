@@ -112,6 +112,7 @@ priv fn closed_inputs(rule: sangulum_build.manifest.Rule, action: sangulum_build
     match rule {
         .BloodProgram => closed_blood_inputs(action, files),
         .GoProgram => closed_go_inputs(action.inputs),
+        .CgoProgram => action.inputs.contains("go.mod"),
     }
 }
 

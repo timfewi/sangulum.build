@@ -55,6 +55,9 @@ priv fn declared_environment(tools: Tools) -> Vec<str> {
             .Home => fields.push("empty_home"),
             .Engine => fields.push("engine_directory"),
             .GoCache => fields.push("go_compilation_cache"),
+            .CCache => fields.push("c_object_cache"),
+            .Workspace => fields.push("staged_workspace"),
+            .NativeFlags => fields.append_cloned(["native_input_digest", NATIVE_CFLAGS]),
             .Fixed(value) => fields.append_cloned(["literal", value.clone()]),
         }
     }
@@ -75,12 +78,12 @@ priv fn pinned(path: str) -> bool {
     true
 }
 
-priv fn executable_identity(path: str) -> Option<str> needs { std.sys.Fs } {
+priv fn immutable_file(path: str, executable: bool = true) -> Option<str> needs { std.sys.Fs } {
     if !pinned(path) { return .None }
     let .Some(real) = (try std.sys.Fs.resolve(path)).ok() else { return .None }
     if !pinned(real) { return .None }
     let .Some(stat) = (try std.sys.Fs.lstat(real)).ok() else { return .None }
-    if stat.kind != .File || stat.mode & 0o222 != 0 || stat.mode & 0o111 != 0o111 { return .None }
+    if stat.kind != .File || stat.mode & 0o222 != 0 || (executable && stat.mode & 0o111 != 0o111) { return .None }
     .Some(real)
 }
 
@@ -92,7 +95,7 @@ priv fn locate(dirs: Vec<str>, name: str) -> Option<str> needs { std.sys.Fs } {
         match try std.sys.Fs.lstat(path) {
             .Err(error) if error.kind == .NotFound => continue,
             .Err(_) => return .None,
-            .Ok(_) => return executable_identity(path),
+            .Ok(_) => return immutable_file(path),
         }
     }
     .None
@@ -107,17 +110,25 @@ priv fn recipe(tools: Tools) -> Option<Recipe> needs { std.sys.Fs } {
         let .Some(stat) = (try std.sys.Fs.lstat(real)).ok() else { return .None }
         if stat.kind != .Dir || stat.mode & 0o222 != 0 { return .None }
     }
-    let .Some(env) = executable_identity(tools.env) else { return .None }
+    let .Some(env) = immutable_file(tools.env) else { return .None }
     let identities: Vec<str> = match tools.rule {
         .BloodProgram => {
             let .Some(program) = locate(dirs, "blood") else { return .None }
             let .Some(sh) = locate(dirs, "sh") else { return .None }
-            let .Some(compiler) = executable_identity(tools.compiler) else { return .None }
+            let .Some(compiler) = immutable_file(tools.compiler) else { return .None }
             [program, compiler, env, sh]
         },
         .GoProgram => {
             let .Some(program) = locate(dirs, "go") else { return .None }
             [program, env]
+        },
+        .CgoProgram => {
+            let .Some(program) = locate(dirs, "go") else { return .None }
+            let .Some(compiler) = immutable_file(tools.compiler) else { return .None }
+            let .Some(header) = immutable_file("${tools.sqlite_include}/sqlite3.h", false) else { return .None }
+            let .Some(library) = immutable_file("${tools.sqlite_lib}/libsqlite3.so", false) else { return .None }
+            let .Some(guard) = locate(dirs, "setpriv") else { return .None }
+            ["cgo-sqlite-v1", program, compiler, tools.cached_compiler.clone(), header, library, env, guard]
         },
     }
     // uname_arch otherwise consults the caller's OS variable before probing Linux.
@@ -143,22 +154,38 @@ priv fn valid_digest(text: str) -> bool {
     true
 }
 
+/// Hash each captured file once. A build, its tests and dependent targets may
+/// all read the same vendored sources and native libraries.
+priv fn file_digests(files: Map<str, std.bytes.Bytes>) -> Map<str, str> {
+    let hashes: Map<str, str> = Map.new()
+    for path in files.keys_view() {
+        if files.get_view(path) is .Some(bytes) { hashes.insert(path.clone(), sha256(bytes.view_of())) }
+    }
+    hashes
+}
+
+priv fn input_identity(paths: Vec<str>, hashes: Map<str, str>) -> Option<str> {
+    let inputs: Vec<str> = []
+    for path in paths {
+        let .Some(hash) = hashes.lookup(path) else { return .None }
+        inputs.push(path.clone())
+        inputs.push(hash)
+    }
+    .Some(component(inputs))
+}
+
 /// `action` comes from graph.expand, with unique sorted inputs and needs. Each
 /// dependency build has one output. Tests gate execution but never supply an artifact.
-priv fn identify(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>,
+priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
     completed: Map<str, sangulum_build.verify.Artifact>, settings: Recipe) -> Option<Fingerprint> {
     if action.kind != .Build || action.outputs.len() != 1 || action.command.is_empty() { return .None }
     match (settings.rule, action.command[0]) {
         (.BloodProgram, "blood") => if !action.inputs.contains("package.blood") || !action.inputs.contains("package.lock") { return .None },
         (.GoProgram, "go") => if !action.inputs.contains("go.mod") { return .None },
+        (.CgoProgram, "go") => if !action.inputs.contains("go.mod") || !action.command.contains("-tags=libsqlite3") { return .None },
         _ => return .None,
     }
-    let inputs: Vec<str> = []
-    for path in action.inputs {
-        let .Some(bytes) = files.get_view(path) else { return .None }
-        inputs.push(path.clone())
-        inputs.push(sha256(bytes.view_of()))
-    }
+    let .Some(inputs) = input_identity(action.inputs, hashes) else { return .None }
     let dependencies: Vec<str> = []
     for id in action.needs {
         if id.ends_with(":test") { continue }
@@ -170,7 +197,7 @@ priv fn identify(action: sangulum_build.graph.Action, files: Map<str, std.bytes.
     arguments.append_cloned(action.command)
     .Some(Fingerprint {
         version: 1,
-        inputs: component(inputs),
+        inputs,
         dependencies: component(dependencies),
         tools: component(settings.tools),
         arguments: component(arguments),
@@ -182,10 +209,10 @@ priv fn identify(action: sangulum_build.graph.Action, files: Map<str, std.bytes.
 /// Use only the captured files that Run.execute stages. Missing evidence always
 /// means a fresh build. The caller must still check the stored output on any hit.
 priv fn fingerprint(run: Run, action: sangulum_build.graph.Action,
-    completed: Map<str, sangulum_build.verify.Artifact>) -> Option<Fingerprint> needs { std.sys.Fs } {
+    completed: Map<str, sangulum_build.verify.Artifact>) -> Option<Fingerprint> {
     if action.kind != .Build { return .None }
     let .Some(rule) = run.rules.lookup(action.target) else { return .None }
     let .Some(tools) = run.tools.get_view(rule) else { return .None }
-    let .Some(settings) = recipe(tools) else { return .None }
-    identify(action, run.files, completed, settings)
+    let .Some(settings) = tools.identity else { return .None }
+    identify(action, run.hashes, completed, settings)
 }

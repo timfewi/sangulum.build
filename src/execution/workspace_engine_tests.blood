@@ -1300,7 +1300,7 @@ test "a command has exactly the environment of the recipe" {
                 match source {
                     .ToolPath => assert Option.Some(value.clone()) == std.sys.Env.var("SANGULUM_BLOOD_V1_PATH"),
                     .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
-                    .GoCache => assert false,
+                    .GoCache | .NativeFlags | .CCache | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
                     .Fixed(fixed) => assert value == fixed,
                 }
