@@ -1,5 +1,13 @@
 namespace sangulum_build.verify
 
+/// Writes the example with SQLite as a project of its own.
+priv fn create_sqlite(project: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for path in ["BUILD.sangulum", "go.mod", "main.go", "main_test.go", "message.txt", "include/name.h"] {
+        sangulum_build.workspace.write(project, path, std.sys.Fs.read("examples/hello-sqlite/$path")?)?
+    }
+    sangulum_build.workspace.commit(project)?
+}
+
 /// Exercise the compiler across fresh Engine forks. The header lives outside
 /// the Go package directory and is not one of Go's own header inputs.
 @timeout(ms: 80000)
@@ -9,10 +17,7 @@ test "native builds reuse verified bytes, refresh SQLite tests and track headers
         defer std.test.TempDir.close_quiet(move temp)
         let project = temp.join("project")?
         let home = temp.join("state")?
-        for path in ["BUILD.sangulum", "go.mod", "main.go", "main_test.go", "message.txt", "include/name.h"] {
-            sangulum_build.workspace.write(project, path, std.sys.Fs.read("examples/hello-sqlite/$path")?)?
-        }
-        sangulum_build.workspace.commit(project)?
+        create_sqlite(project)?
         let settings = sangulum_build.workspace.with_home(home)?.set("CGO_ENABLED", "0")?.set("CC", "/missing")?
             .set("CGO_LDFLAGS", "-lmissing")?.set("SANGULUM_BLOOD_V1_PATH", "")?
         provide { std.sys.Env.Overlay(settings) } {
@@ -59,9 +64,22 @@ test "native builds reuse verified bytes, refresh SQLite tests and track headers
             let blocked = verify_target(project, "hello")?
             assert blocked.steps[0].decision == .Failed
             assert std.sys.Stdio.Capture.stderr_text()?.contains("outside.h")
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Go writes a library with SQLite, and a test target needs it" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-native")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        create_sqlite(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?.set("SANGULUM_BLOOD_V1_PATH", "")?) } {
             // The archive is an explicit output, while a native input name
             // remains unsafe for a program or an intermediate directory.
-            sangulum_build.workspace.write(project, "include/name.h", std.sys.Fs.read("examples/hello-sqlite/include/name.h")?)?
             for path in ["main.go", "main_test.go"] {
                 let code = std.sys.Fs.read_text("$project/$path")?.replace("package main", "package hello")
                 sangulum_build.workspace.write(project, path, code)?
@@ -82,7 +100,7 @@ target suite {
 }
 "#)?
             let archive = verify_target(project, "suite", .Some("library"))?
-            assert archive.failures().is_empty() && archive.steps[1].tests == .Some(.Some(expected))
+            assert archive.failures().is_empty() && archive.steps[1].tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
             assert archive.artifacts.len() == 1 && archive.artifacts[0].path == "build/lib.a"
             assert std.sys.Fs.read("$home/outputs/library/build/lib.a")?.view_of().starts_with(b"!<arch>\n")
             assert std.sys.Fs.lstat("$home/outputs/library/build/lib.a")?.mode & 0o111 == 0
@@ -213,6 +231,9 @@ extern service Native {
 pub fn main() -> u8 { provide { Native } { Native.value().to_u8() } }
 
 test "C returns a value" { provide { Native } { assert Native.value() > 0 } }
+test "a test can ask about its own process" {
+    provide { std.sys.SystemFs } { assert std.sys.Fs.read_text("/proc/self/mountinfo")?.contains(" / ") }
+}
 "#)?
     sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target answer {
     rule "blood-program"
@@ -237,7 +258,7 @@ test "Blood compiles declared C sources and cannot read a header of the host" {
         provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?.set("SANGULUM_GO_V1_PATH", "")?) } {
             let built = verify_target(project, "answer", .Some("built"))?
             assert built.failures().is_empty()
-            assert built.steps[1].tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+            assert built.steps[1].tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
             let ran = std.sys.run_bytes(std.sys.command("$home/outputs/built/build/answer"), 0)?
             assert ran.status == .Code(42)
             assert_needs_guard(project, "SANGULUM_BLOOD_V1_PATH")?

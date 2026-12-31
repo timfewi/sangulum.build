@@ -157,7 +157,9 @@ temporary compiler state.
 On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
 before any command of a target with `native` or in C, C++ or Rust runs. The compiler and
 tests can read the staged workspace, the Nix store, their private temporary and cache
-directories, `/dev/null` and `/dev/urandom`. Blood can also read its own mount table.
+directories, `/dev/null` and `/dev/urandom`. Blood can also read its own mount table. A test can read `/proc` as well,
+for example to ask about its own process, and sees which other processes run on the host. A build cannot, because its
+result could then depend on them.
 The content of a header elsewhere on the host cannot reach a build. A kernel that
 refuses the restriction makes the command fail, and without `setpriv` it does not start.
 

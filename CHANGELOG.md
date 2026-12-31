@@ -5,6 +5,11 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Fixed
+
+- Tests in C, C++, Rust or a target with `native` can read `/proc`, also from a program that they start. Before, a
+  Blood program that a test started could not open its own store. Builds still cannot read it.
+
 ## [0.0.16] - 2026-12-31
 
 ### Added

@@ -162,7 +162,7 @@ priv fn stop_command(move command: Command) needs { std.sys.Process, std.sys.Fs 
     std.sys.Fs.close_quiet(move slot)
 }
 
-priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: Vec<str>, inputs: Vec<str>, wait: bool) -> Option<Command>
+priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: Vec<str>, inputs: Vec<str>, is_test: bool, wait: bool) -> Option<Command>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let .Some(slot) = reserve(run, slots(run.budget), wait)? else { return .None }
@@ -174,7 +174,7 @@ priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: 
     let used = tools.to_owned()
     // The caches of the compilers know as little about such files as this one.
     if asks_host(run, toolset, inputs) { used = Tools { identity: .None, ..used } }
-    let words = close_environment(used, branch, run.store.home, inputs, run.hashes)?
+    let words = close_environment(used, branch, run.store.home, inputs, run.hashes, is_test)?
     words.append_cloned(command)
     run.claim.prove()?
     stage(branch.workspace, run.files, inputs) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)), _ => ? }

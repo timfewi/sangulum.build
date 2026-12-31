@@ -240,7 +240,7 @@ priv fn read_search_path(name: str) -> str needs { std.sys.Env } fails { sangulu
 
 /// The words that start a command of `branch` in the closed environment.
 priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root: str, inputs: Vec<str>,
-    hashes: Map<str, str>) -> Vec<str>
+    hashes: Map<str, str>, is_test: bool) -> Vec<str>
     needs { std.sys.Fs } fails { sangulum_build.Problem } {
     let words: Vec<str> = [tools.env.clone(), "-i"]
     let private: Vec<str> = []
@@ -252,7 +252,7 @@ priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root
         if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
-    if is_restricted(tools) { restrict_reads(mut words, tools.toolset.rule, private) }
+    if is_restricted(tools) { restrict_reads(mut words, tools.toolset.rule, private, is_test) }
     words
 }
 

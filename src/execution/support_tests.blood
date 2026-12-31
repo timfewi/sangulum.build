@@ -90,7 +90,7 @@ layer Raised(move marker: str, signal: std.sys.Signal): std.sys.Signals needs { 
 pub fn Run.execute(mut run: Run, rule: sangulum_build.manifest.Rule, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    let .Some(child) = launch(mut run, sangulum_build.manifest.Toolset { rule }, command, inputs, true)? else { fail invalid("no command slot") }
+    let .Some(child) = launch(mut run, sangulum_build.manifest.Toolset { rule }, command, inputs, false, true)? else { fail invalid("no command slot") }
     defer stop_command(move child)
     loop {
         if poll_command(run, mut child, outputs, 50000000)? is .Some(result) { return result }
