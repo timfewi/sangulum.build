@@ -35,6 +35,8 @@
         };
       };
 
+      # Blood takes the newest versioned linker that it finds, also one of the host in /usr/bin. Clang from
+      # Nix cannot use that one, so the matching version stands beside Blood, wherever Blood is on PATH.
       mkBlood =
         pkgs: release:
         pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
@@ -53,6 +55,7 @@
             mkdir -p "$out/bin" "$out/libexec/blood"
             cp -r blood std-store share LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt "$out/libexec/blood/"
             ln -s "$out/libexec/blood/blood" "$out/bin/blood"
+            ln -s "${pkgs.lld}/bin/ld.lld" "$out/bin/ld.lld-${pkgs.lib.versions.major pkgs.lld.version}"
           '';
           postFixup = ''
             autoPatchelf "$out/libexec/blood/blood"
@@ -105,15 +108,6 @@
           meta.mainProgram = "sangulum-engine";
         };
 
-      # Blood takes the newest versioned linker that it finds, also one of the host in /usr/bin. Clang from
-      # Nix cannot use that one, so the matching version has to come first.
-      mkLinker =
-        pkgs:
-        pkgs.runCommand "lld-versioned-${pkgs.lld.version}" { } ''
-          mkdir -p "$out/bin"
-          ln -s "${pkgs.lld}/bin/ld.lld" "$out/bin/ld.lld-${pkgs.lib.versions.major pkgs.lld.version}"
-        '';
-
       # What `verify` needs for each language, see docs/cli.md. The installed program and the development shell use the same.
       mkToolchains =
         pkgs: release:
@@ -147,7 +141,6 @@
           SANGULUM_SQLITE3_LIB = "${pkgs.lib.getLib pkgs.sqlite}/lib";
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
             (mkBlood pkgs release)
-            (mkLinker pkgs)
             pkgs.clang
             pkgs.bash
             pkgs.coreutils
@@ -239,7 +232,6 @@
             packages = [
               blood
               engine
-              (mkLinker pkgs)
               pkgs.clang
               pkgs.bashInteractive
               pkgs.coreutils

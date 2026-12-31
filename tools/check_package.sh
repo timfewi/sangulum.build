@@ -32,7 +32,7 @@ pick() { python3 -I -c "import json, sys; answer = json.load(sys.stdin); print($
 
 # The Engine on its own builds a Blood package, which must name its entry for that.
 base=$(isolated SANGULUM_HOME="$work/engine" "$package/bin/sangulum-engine" \
-    prepare --source ../recipe --rev HEAD --name hello --recipe blood-v1 --json)
+    prepare --source ../recipe --rev HEAD --name hello --recipe blood-v1 --json) || { printf '%s\n' "$base" >&2; exit 1; }
 greeting=$("$(pick 'answer["env"]["SANGULUM_OUTPUT_DIR"]' <<< "$base")/program")
 [[ $greeting == "Hello, Sangulum!" ]] || { printf 'error: the program of the Engine printed %s\n' "$greeting" >&2; exit 1; }
 
