@@ -36,11 +36,20 @@ sangulum lang --version
 # Prints a value of the JSON object on stdin, found by the Python expression $1.
 pick() { python3 -I -c "import json, sys; answer = json.load(sys.stdin); print($1)"; }
 
-# The Engine on its own builds a Blood package, which must name its entry for that.
-base=$(isolated SANGULUM_HOME="$work/engine" "$package/bin/sangulum-engine" \
-    prepare --source ../recipe --rev HEAD --name hello --recipe blood-v1 --json) || { printf '%s\n' "$base" >&2; exit 1; }
-greeting=$("$(pick 'answer["env"]["SANGULUM_OUTPUT_DIR"]' <<< "$base")/program")
-[[ $greeting == "Hello, Sangulum!" ]] || { printf 'error: the program of the Engine printed %s\n' "$greeting" >&2; exit 1; }
+# The Engine on its own builds a Blood package, which must name its entry for that. It shares a build only if it finds
+# all tools of the package in the Nix store.
+for expected in built hit; do
+    base=$(isolated SANGULUM_HOME="$work/engine" "$package/bin/sangulum-engine" prepare --source ../recipe --rev HEAD \
+        --name "$expected" --recipe blood-v1 --reuse artifact --json) || { printf '%s\n' "$base" >&2; exit 1; }
+    found=$(pick 'answer["work"]["status"]' <<< "$base")
+    [[ $found == "$expected" ]] || {
+        printf 'error: the recipe of the Engine was %s, not %s: %s\n' "$found" "$expected" "$(pick 'answer["work"]["reason"]' <<< "$base")" >&2
+        exit 1
+    }
+    greeting=$("$(pick 'answer["env"]["SANGULUM_OUTPUT_DIR"]' <<< "$base")/program")
+    [[ $greeting == "Hello, Sangulum!" ]] || { printf 'error: the program of the Engine printed %s\n' "$greeting" >&2; exit 1; }
+    printf 'recipe: %s\n' "$expected"
+done
 
 for project in hello-*; do
     for expected in executed reused; do

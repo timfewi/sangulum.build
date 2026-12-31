@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- The package and the development shell have Sangulum Engine 0.1.10. `sangulum engine prepare --recipe blood-v1
+  --reuse artifact` now shares equal builds. With the tools of the package, each one ran again before, with the
+  reason `unverified_toolchain`. `--brief` shortens the answers of the Engine, and its errors after typical mistakes
+  name the next step.
+
 ## [0.0.14] - 2026-12-31
 
 ### Added
@@ -148,35 +155,3 @@ User-visible changes appear here, newest first. For older entries, see
 - `verify --stats` keeps its counters when an action and the cleanup of its workspace both fail.
 - Blood sources with an attribute or a native declaration behind a string or character on
   the same line are no longer taken for closed, so `verify` builds them again.
-
-## [0.0.2] - 2026-12-30
-
-### Added
-
-- `blood-program` builds and tests [workspaces](docs/manifest.md#blood-workspaces) with several
-  packages, including native code and members in Git submodules. Declare `workspace.blood`
-  and the files of every member. `verify` never reuses these builds.
-- `profile "release"` builds a Blood program with `--release`. Without it, targets
-  keep using `--dev`.
-- `cgo-program` builds and tests Go with a C compiler and SQLite. Eligible
-  requests share Go packages, C objects and verified executables across workspaces.
-  Headers, libraries, embedded data and linker options affect reuse. Tests
-  still run on every request.
-- Build and test Go programs with `go-program`. Blood and Go targets can
-  share a manifest. Go builds reuse eligible executables and compiler
-  results. Editing a Go test alone reruns tests without rebuilding the program.
-- `BUILD.sangulum` can name files and directories that no target needs in one
-  `excluded` list outside of the targets.
-
-### Changed
-
-- If a target declares `workspace.blood`, `plan` and `verify` search all packages of the
-  project for undeclared sources and require that every Blood target declares it.
-  Before, directories with their own `package.blood` or `BUILD.sangulum` were skipped.
-- `plan` and `verify` refuse a source file that no target declares, with the new error
-  code `undeclared_source`. Before, a forgotten test did not run and `verify` still
-  succeeded. Declare the file or list it in `excluded`. The search covers the languages
-  that have a target and skips [some directories](docs/manifest.md#excluded-files).
-- The `sangulum-build` CLI and its self-build target are now `sangulum`.
-  The development shell runs the Build CLI by name and selects the Engine
-  through `SANGULUM_ENGINE`.
