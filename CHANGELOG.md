@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.23] - 2026-12-31
+
 ### Changed
 
 - Java targets start their commands faster. Build compiles the
