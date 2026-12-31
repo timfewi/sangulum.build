@@ -167,7 +167,7 @@ in these points:
 | `native ["c"]` | Yes | Yes |
 | `native ["c", "sqlite3"]` | Not available | Yes |
 | [Reuse](#build-reuse) of builds | Single packages without C | Yes, also with C |
-| Compiler cache across requests | None | Go's cache, and `ccache` for C |
+| Compiler cache across requests | Blood's object cache, without C | Go's cache, and `ccache` for C |
 
 ### Rule
 
@@ -940,6 +940,16 @@ fixtures, contributes to the fingerprint. Workspaces, unrecognized package
 fields, native declarations and unsupported directives trigger fresh builds.
 Blood, Clang, env, the shell and all tool paths must come from the immutable
 Nix store on Linux.
+
+A Blood build that has to run again does not start from nothing. The compiler
+keeps the objects of single modules in the private `blood-cache/` directory,
+which all workspaces share, and only compiles what an edit affects. It checks
+each object before it takes it over and removes the oldest ones above 1 GiB.
+Tests compile faster in the same way, but all of them still run. With mutable
+tools, or if the directory cannot be kept private, every command gets an empty
+cache. So does a target with [`native`](#native-code), because the compiler
+would have to list all directories above a shared one, which the read
+restriction below does not allow.
 
 To reuse the two CLI binaries during development, run the following in
 `nix develop` at the repository root after `just build`.

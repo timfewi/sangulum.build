@@ -543,7 +543,7 @@ test "an input without read permission is refused" {
 /// the look at an entry and its opening.
 layer Swapped: std.sys.Fs needs { std.sys.Fs } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
-        std.sys.Fs.open(path.replace("before", "after"), how)?
+        std.sys.Fs.open(path.replace("/before-", "/after-"), how)?
     }
     ..
 }
