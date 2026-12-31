@@ -1,0 +1,8 @@
+target hello {
+    rule "blood-program"
+    entry "hello.main"
+    inputs ["package.blood", "package.lock", "src/main.blood", "src/main_tests.blood"]
+    tests ["src/main_tests.blood"]
+    outputs ["build/hello"]
+    needs []
+}

@@ -24,26 +24,33 @@ def file_id(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def toolchain(programs):
+def toolchain(toolsets):
+    """The files that `verify` can use for each toolset, a language with the entries of `native`.
+
+    A run need not use all of them, for example setpriv if another tool can change. They are recorded
+    anyway, so that a change to one of them always needs a new approval.
+    """
     tools = {key: os.environ[key] for key in ("SANGULUM_BUILD", "SANGULUM_ENGINE")}
-    if "blood" in programs:
-        path = os.environ["SANGULUM_BLOOD_V1_PATH"]
-        tools["BLOOD_CC"] = os.environ["BLOOD_CC"]
-        for name in ("blood", "bash", "env", "git"):
-            tools[name] = shutil.which(name, path=path)
-    if "go" in programs:
-        path = os.environ["SANGULUM_GO_V1_PATH"]
-        tools["go"] = shutil.which("go", path=path)
-        tools["go_env"] = shutil.which("env", path=path)
-    if "cgo" in programs:
-        path = os.environ["SANGULUM_CGO_V1_PATH"]
-        for name in ("go", "env", "setpriv"):
-            tools[f"cgo_{name}"] = shutil.which(name, path=path)
-        if driver := shutil.which("sangulum-cc", path=path):
-            tools["cgo_cached_compiler"] = driver
-        tools["SANGULUM_CGO_CC"] = os.environ["SANGULUM_CGO_CC"]
-        tools["sqlite_header"] = os.path.join(os.environ["SANGULUM_CGO_SQLITE_INCLUDE"], "sqlite3.h")
-        tools["sqlite_library"] = os.path.join(os.environ["SANGULUM_CGO_SQLITE_LIB"], "libsqlite3.so")
+    for language, native in sorted(toolsets):
+        path = os.environ[f"SANGULUM_{language.upper()}_V1_PATH"]
+        if "c" in native:
+            path = os.pathsep.join((path, os.environ["SANGULUM_C_V1_PATH"]))
+            if guard := shutil.which("setpriv", path=path):
+                tools[f"{language}_setpriv"] = guard
+        if language == "blood":
+            tools["BLOOD_CC"] = os.environ["BLOOD_CC"]
+            for name in ("blood", "bash", "env", "git"):
+                tools[name] = shutil.which(name, path=path)
+        else:
+            tools["go"] = shutil.which("go", path=path)
+            tools["go_env"] = shutil.which("env", path=path)
+            if "c" in native:
+                tools["SANGULUM_CC"] = os.environ["SANGULUM_CC"]
+                if driver := shutil.which("sangulum-cc", path=path):
+                    tools["cached_compiler"] = driver
+        if "sqlite3" in native:
+            tools["sqlite3_header"] = os.path.join(os.environ["SANGULUM_SQLITE3_INCLUDE"], "sqlite3.h")
+            tools["sqlite3_library"] = os.path.join(os.environ["SANGULUM_SQLITE3_LIB"], "libsqlite3.so")
     if any(not tool or not Path(tool).is_absolute() for tool in tools.values()):
         raise ValueError("use absolute tool paths")
     return {key: {"path": tool, "sha256": file_id(tool)} for key, tool in tools.items()}
@@ -90,25 +97,27 @@ def review(project, target):
     for name in inputs:
         if Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("invalid input path")
-    programs = set()
+    toolsets = set()
     for action in plan["actions"]:
         command = action["command"]
         if command[0] not in ("blood", "go"):
             raise ValueError("unsupported toolchain in plan")
-        native = command[0] == "go" and "-tags=libsqlite3" in command
-        programs.add("cgo" if native else command[0])
+        toolsets.add((command[0], tuple(action.get("native", []))))
+    programs = {name for language, native in toolsets for name in (language, *native)}
     keys = ["SANGULUM_BUILD_HOME"]
     if "blood" in programs:
         keys.extend(["SANGULUM_BLOOD_V1_PATH", "BLOOD_STD_STORE", "BLOOD_TOOLCHAIN_AUTO", "BLOOD_CPU"])
     if "go" in programs:
         keys.append("SANGULUM_GO_V1_PATH")
-    if "cgo" in programs:
-        keys.extend(["SANGULUM_CGO_V1_PATH", "SANGULUM_CGO_SQLITE_INCLUDE", "SANGULUM_CGO_SQLITE_LIB"])
+    if "c" in programs:
+        keys.append("SANGULUM_C_V1_PATH")
+    if "sqlite3" in programs:
+        keys.extend(["SANGULUM_SQLITE3_INCLUDE", "SANGULUM_SQLITE3_LIB"])
     environment = {key: os.environ.get(key) for key in keys}
     return {
         "version": 1,
         "plan": plan,
-        "toolchain": toolchain(programs),
+        "toolchain": toolchain(toolsets),
         "environment": environment,
         "inputs": {name: file_id(project / name) for name in sorted(inputs)},
     }

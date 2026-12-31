@@ -14,6 +14,7 @@ pub fn problem(code: str, message: str) -> Problem {
 /// The parsed command line. `operation` is the first operand token, even an unknown one.
 priv struct Request {
     json: bool = false,
+    stats: bool = false,
     project: str = ".",
     /// The values of `--changed` as they were given.
     changed: Vec<str> = [],
@@ -60,6 +61,9 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
     if request.keep_outputs.is_some() && request.operation != "verify" {
         fail problem("usage", "operation `${request.operation}` does not accept `--keep-outputs`")
     }
+    if request.stats && request.operation != "verify" {
+        fail problem("usage", "operation `${request.operation}` does not accept `--stats`")
+    }
     check_project(request.project)?
     check_home()?
     let output = match request.operation {
@@ -69,7 +73,8 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
             reply(request, ["${info.path}: backend ${info.backend} is available"]) { w => w.field("engine", info) }
         },
         "plan" => {
-            let (_, actions) = read_plan(request)?
+            let graph = read_graph(request)?
+            let actions = sangulum_build.graph.expand(graph, request.operands[0])?
             let ids = actions.map { action => action.id.clone() }
             reply(request, ids) { w =>
                 w.field("target", request.operands[0])
@@ -114,16 +119,23 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
 priv fn verify(request: Request) -> Answer
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Problem, sangulum_build.engine.Interrupted } {
-    let (graph, actions) = read_plan(request)?
+    let start = std.sys.Clock.now()
+    let graph = read_graph(request)?
     let target = request.operands[0]
-    let report = sangulum_build.verify.run(request.project, graph.manifest.targets, actions, request.keep_outputs)?
+    let report = sangulum_build.verify.target(request.project, graph, target, request.keep_outputs, start)?
     let lines = report.describe()
+    if request.stats && !request.json {
+        let stats = report.stats
+        lines.push("planning: ${stats.state}, ${stats.changes.reused.len()} reused, ${stats.changes.invalidated.len()} invalidated, ${stats.changes.removed.len()} removed")
+        lines.push("execution: ${stats.commands} commands, ${stats.build_hits} build hits, ${stats.build_misses} build misses, peak ${stats.peak_commands}")
+    }
     let failures = report.failures()
     if failures.is_empty() {
         let output = reply(request, lines) { w =>
             w.field("target", target)
             w.field("actions", report.steps)
             w.field("artifacts", report.artifacts)
+            if request.stats { w.field("stats", report.stats) }
         }
         return Answer { output }
     }
@@ -133,6 +145,7 @@ priv fn verify(request: Request) -> Answer
             w.field("error", error)
             w.field("target", target)
             w.field("actions", report.steps)
+            if request.stats { w.field("stats", report.stats) }
         }
     } else {
         printable(lines)
@@ -167,6 +180,8 @@ priv fn parse(args: Vec<str>, mut request: Request) -> Vec<Problem> {
         if arg != "--changed" && options.contains(arg) { problems.push(problem("usage", "repeated option `$arg`")) }
         if arg == "--json" {
             request.json = true
+        } else if arg == "--stats" {
+            request.stats = true
         } else if arg == "--project" {
             if next < args.len() && !args[next].starts_with("-") {
                 request.project = args[next].clone()
@@ -248,16 +263,14 @@ priv fn check_operands(request: Request, names: [str]) fails { Problem } {
     }
 }
 
-/// The graph of the project, whose inputs all exist and which has no undeclared source, and the actions
-/// of the requested target.
-priv fn read_plan(request: Request) -> (sangulum_build.graph.Graph, Vec<sangulum_build.graph.Action>)
+/// Both plan and verify validate the current project before any reuse.
+priv fn read_graph(request: Request) -> sangulum_build.graph.Graph
     needs { std.sys.Fs } fails { Problem } {
     expect_operands(request, ["TARGET"])?
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
     sangulum_build.manifest.check_inputs(request.project, graph.manifest)?
     sangulum_build.undeclared.check(request.project, graph.manifest)?
-    let actions = sangulum_build.graph.expand(graph, request.operands[0])?
-    (graph, actions)
+    graph
 }
 
 /// The graph of the project, the changed paths in the form of declared inputs and what they select.

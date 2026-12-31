@@ -47,9 +47,9 @@ test "sources of the languages in use must be declared" {
     assert find_in(both, [])?.is_empty()
 }
 
-test "CGo checks native package sources and observes the Go module boundaries" {
-    let cgo = GO.replace("go-program", "cgo-program")
-    let native: Vec<str> = ["bridge.c", "data.syso", "include/name.h", "lib/a.S", "lib/b.s"]
+test "Go with C checks native package sources and observes the Go module boundaries" {
+    let cgo = GO.replace("entry", "native [\"c\"] entry")
+    let native: Vec<str> = ["api.swigcxx", "bridge.c", "data.syso", "helper.cc", "helper.m", "include/name.h", "include/name.hpp", "lib/a.S", "lib/b.s"]
     assert find_in(GO, native)?.is_empty()
     assert find_in(cgo, native)? == native
     let ignored: Vec<str> = ["vendor/x.c", "_gen.h", ".old.c", "testdata/x.go", "sub/go.mod", "sub/more.c", "message.txt"]
@@ -58,6 +58,15 @@ test "CGo checks native package sources and observes the Go module boundaries" {
     // Sharing a module with a Go target must not report a forgotten source twice.
     let other = GO.replace("target tool", "target other").replace("build/tool", "build/other")
     assert find_in("$cgo\n$other", ["new_test.go", "bridge.c"])? == ["bridge.c", "new_test.go"]
+}
+
+test "Blood with C checks native sources too and observes the package boundaries" {
+    let blood = sangulum_build.manifest.VALID
+    let native = blood.replace("entry \"demo.app.main\"", "native [\"c\"] entry \"demo.app.main\"")
+    let files: Vec<str> = ["src/native/a.S", "src/native/a.cxx", "src/native/a.sx", "src/native/answer.c", "src/native/answer.h"]
+    assert find_in(blood, files)?.is_empty()
+    assert find_in(native, files)? == files
+    assert find_in(native, ["api.swig", "data.syso", "sub/package.blood", "sub/more.c", ".old/a.c"])?.is_empty()
 }
 
 test "an excluded file or directory may hold sources and need not exist" {
@@ -206,12 +215,14 @@ priv fn passes(source: str) -> bool needs { std.sys.Fs } {
     result.is_ok()
 }
 
-test "CGo hints distinguish native inputs from Go tests and accept the suggested declaration" {
-    let source = GO.replace("go-program", "cgo-program")
+test "hints distinguish native inputs from Go tests and accept the suggested declaration" {
+    let source = GO.replace("entry", "native [\"c\"] entry")
     let manifest = sangulum_build.manifest.parse(source)?
     for (path, hint) in [
         ("bridge.c", "add to `inputs` of `tool`"),
-        ("include/helper.h", "add to `inputs` of a `cgo-program` target"),
+        ("start.sx", "add to `inputs` of `tool`"),
+        ("include/helper.h", "add to `inputs` of a `go-program` target with `native [\"c\"]`"),
+        ("objects/data.syso", "add to `inputs` of a `go-program` target with `native [\"c\"]`"),
         ("new_test.go", "add to `inputs` and `tests` of `tool`"),
     ] {
         provide { std.sys.MemFs } {

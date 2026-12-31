@@ -67,6 +67,47 @@ test "verify reports a failed command with all planned actions and no artifacts"
     }
 }
 
+test "planning snapshots survive a failed test and an interrupted request without reusing test results" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-history")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let args = ["verify", "core", "--stats", "--json"].to_vec()
+        assert request(project, ["plan", "core"])?.status == 0
+        assert !std.sys.Fs.exists(project.home)?
+        let cold = request(project, args)?
+        assert cold.status == 0 && cold.stdout.contains("\"state\":\"missing\",\"stored\":true")
+        let dir = "${project.home}/incremental"
+        let files = std.sys.Fs.list(dir)?
+        assert files.len() == 1
+        let path = "$dir/${files[0].name}"
+        let snapshot = std.sys.Fs.read_text(path)?
+        let warm = request(project, args)?
+        assert warm.status == 0 && warm.stdout.contains("\"state\":\"loaded\",\"stored\":true")
+        assert warm.stdout.contains("\"reverse_reused\":true") && warm.stdout.contains("\"order_reused\":true")
+        // A mutable tool wrapper gives no trustworthy toolchain identity.
+        assert warm.stdout.contains("\"invalidated\":[\"core:build\",\"core:test\"]")
+        assert warm.stdout.contains("\"commands\":2") && warm.stdout.contains("\"peak_commands\":2")
+        sangulum_build.workspace.write(project.dir, "src/core.blood", "failing\n")?
+        let failed = request(project, args)?
+        assert failed.status == 1 && failed.stdout.contains("\"stored\":false") && failed.stdout.contains("check_failed")
+        assert std.sys.Fs.read_text(path)? == snapshot
+        std.sys.Fs.remove(project.log)?
+        sangulum_build.workspace.write(project.dir, "src/core.blood", "edited\n")?
+        provide { sangulum_build.workspace.Raised(project.log.clone(), .Term) } {
+            let stopped = request(project, args)?
+            assert stopped.status == 143 && stopped.stdout.contains("interrupted")
+        }
+        assert std.sys.Fs.read_text(path)? == snapshot
+        std.sys.write_text(path, "{")?
+        let repaired = request(project, args)?
+        assert repaired.status == 0 && repaired.stdout.contains("\"state\":\"invalid\",\"stored\":true")
+        let again = request(project, ["verify", "core", "--stats"])?
+        assert again.status == 0 && again.stdout.contains("planning: loaded") && again.stdout.contains("execution: 2 commands")
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
 test "a signal ends verify with its number and leaves nothing" {
     provide { sangulum_build.workspace.Machine } {
         let calls: Vec<(std.sys.Signal, Vec<str>)> = [(.Int, ["verify", "core"]), (.Term, ["verify", "core", "--json"])]
@@ -118,7 +159,8 @@ test "cleanup failure preserves a failed check or an interruption and allows rec
                     stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"cleanup_failed\",\"message\":\"$trouble\"}}\n",
                     stderr: "$trouble\n",
                 }
-                let failed = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
+                let failed = request(project, ["verify", "compiler", "--json", "--stats", "--keep-outputs", "failed"])?
+                assert failed.stdout.contains("\"stored\":false") && failed.stdout.contains("\"commands\":5")
                 assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
                 assert failed.status == 1
                 assert failed.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")

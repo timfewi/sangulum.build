@@ -1,10 +1,10 @@
-/// Select the tools of the planned rules only. Execution and fingerprints
+/// Select the tools of the planned targets only. Execution and fingerprints
 /// both expand the same list of variables.
 namespace sangulum_build.workspace
 
 /// What the closed environment takes from the caller.
 priv struct Tools {
-    rule: sangulum_build.manifest.Rule,
+    toolset: sangulum_build.manifest.Toolset,
     /// The program `env` that starts every command.
     env: str,
     path: str,
@@ -12,15 +12,17 @@ priv struct Tools {
     sqlite_include: str = "",
     sqlite_lib: str = "",
     cached_compiler: str = "",
-    /// Both caches require the same immutable toolchain.
+    /// What these tools consist of. Empty if any part could change.
+    pins: Vec<str> = [],
+    /// Both caches require pinned tools on a known platform.
     identity: Option<Recipe> = .None,
 }
 
 /// Where a variable of the closed environment has its value from.
 priv enum Source {
-    /// The search path for this rule.
+    /// The search path for this toolset.
     ToolPath
-    /// The compiler selected for Blood or CGo.
+    /// The compiler selected for Blood or for C.
     Compiler
     /// A new empty directory.
     Home
@@ -32,8 +34,10 @@ priv enum Source {
     CCache
     /// The current fork. ccache can compare inputs across different forks.
     Workspace
-    /// The compiler flags derived from the native recipe and staged bytes.
+    /// The flags for the C compiler, derived from the native recipe and staged bytes.
     NativeFlags
+    /// The same digest in the flags for Go's own assembler.
+    AssemblerFlags
     Fixed { value: str }
 }
 
@@ -77,59 +81,63 @@ priv const GO_RECIPE: [(str, Source); 13] = [
 ]
 
 priv fn variables(tools: Tools) -> Vec<(str, Source)> {
-    match tools.rule {
+    match tools.toolset.rule {
         .BloodProgram => BLOOD_RECIPE.to_vec(),
-        .GoProgram => GO_RECIPE.to_vec(),
-        .CgoProgram => {
-            let values = GO_RECIPE.to_vec().filter { pair => pair.0 != "CGO_ENABLED" }
-            values.push(("CGO_ENABLED", .Fixed("1")))
-            if tools.cached_compiler.is_empty() {
-                values.push(("CC", .Compiler))
-            } else {
-                values.push(("CC", .Fixed(tools.cached_compiler.clone())))
-                values.push(("SANGULUM_CGO_CC", .Compiler))
-                values.push(("CCACHE_DIR", .CCache))
-                values.push(("CCACHE_BASEDIR", .Workspace))
-                values.push(("CCACHE_CONFIGPATH", .Fixed("/dev/null")))
-                values.push(("CCACHE_COMPILERCHECK", .Fixed("content")))
-                values.push(("CCACHE_MAXSIZE", .Fixed("512Mi")))
-                // Preprocess even on a hit so newly visible headers affect the lookup.
-                values.push(("CCACHE_NODIRECT", .Fixed("1")))
-            }
-            values.push(("CGO_CPPFLAGS", .Fixed("-I${tools.sqlite_include}")))
-            values.push(("CGO_CFLAGS", .NativeFlags))
-            values.push(("CGO_LDFLAGS", .Fixed("-L${tools.sqlite_lib} -Wl,-rpath,${tools.sqlite_lib} -lsqlite3")))
-            values
-        },
+        .GoProgram => if tools.toolset.native.c { native_go_variables(tools) } else { GO_RECIPE.to_vec() },
     }
 }
 
+priv fn native_go_variables(tools: Tools) -> Vec<(str, Source)> {
+    let values = GO_RECIPE.to_vec().filter { pair => pair.0 != "CGO_ENABLED" }
+    values.push(("CGO_ENABLED", .Fixed("1")))
+    if tools.cached_compiler.is_empty() {
+        values.push(("CC", .Compiler))
+    } else {
+        values.push(("CC", .Fixed(tools.cached_compiler.clone())))
+        values.push(("SANGULUM_CC", .Compiler))
+        values.push(("CCACHE_DIR", .CCache))
+        values.push(("CCACHE_BASEDIR", .Workspace))
+        values.push(("CCACHE_CONFIGPATH", .Fixed("/dev/null")))
+        values.push(("CCACHE_COMPILERCHECK", .Fixed("content")))
+        values.push(("CCACHE_MAXSIZE", .Fixed("512Mi")))
+        // Preprocess even on a hit so newly visible headers affect the lookup.
+        values.push(("CCACHE_NODIRECT", .Fixed("1")))
+    }
+    values.push(("CGO_CFLAGS", .NativeFlags))
+    values.push(("GOFLAGS", .AssemblerFlags))
+    if tools.toolset.native.sqlite3 {
+        values.push(("CGO_CPPFLAGS", .Fixed("-I${tools.sqlite_include}")))
+        values.push(("CGO_LDFLAGS", .Fixed("-L${tools.sqlite_lib} -Wl,-rpath,${tools.sqlite_lib} -lsqlite3")))
+    }
+    values
+}
+
 /// The tools must come from the caller, because an environment without them builds something else.
-priv fn find_tools(rule: sangulum_build.manifest.Rule) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
-    let name = match rule {
+/// C comes with a search path of its own, which follows the one of the language.
+priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let native = toolset.native
+    let name = match toolset.rule {
         .BloodProgram => "SANGULUM_BLOOD_V1_PATH",
         .GoProgram => "SANGULUM_GO_V1_PATH",
-        .CgoProgram => "SANGULUM_CGO_V1_PATH",
     }
-    let path = read_variable(name)?
-    let compiler = match rule {
+    let path = read_search_path(name)?
+    if native.c { path = "$path:${read_search_path("SANGULUM_C_V1_PATH")?}" }
+    let compiler = match toolset.rule {
         .BloodProgram => read_path("BLOOD_CC")?,
-        .GoProgram => "",
-        .CgoProgram => native_compiler()?,
+        .GoProgram => if native.c { native_compiler()? } else { "" },
     }
     let entries = path.split(":")
     for entry in entries {
-        if !std.path.is_abs(entry) { fail usage("every entry of $name must be an absolute path, got `$path`") }
-    }
-    for entry in entries {
         let env = std.path.join(entry, "env")
         if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(env))) is .Ok(found) && found.kind == .File {
-            let tools = Tools { rule, env, path, compiler }
-            if rule == .CgoProgram {
-                tools.sqlite_include = sqlite_dir("SANGULUM_CGO_SQLITE_INCLUDE", "sqlite3.h")?
-                tools.sqlite_lib = sqlite_dir("SANGULUM_CGO_SQLITE_LIB", "libsqlite3.so")?
-                tools.cached_compiler = locate(entries, "sangulum-cc") ?? ""
+            let tools = Tools { toolset, env, path, compiler }
+            if native.sqlite3 {
+                tools.sqlite_include = sqlite_dir("SANGULUM_SQLITE3_INCLUDE", "sqlite3.h")?
+                tools.sqlite_lib = sqlite_dir("SANGULUM_SQLITE3_LIB", "libsqlite3.so")?
             }
+            if native.c { tools.cached_compiler = locate(entries, "sangulum-cc") ?? "" }
+            tools.pins = pins(tools) ?? []
+            if is_restricted(tools) { tools.pins.push(find_guard(entries)?) }
             tools.identity = recipe(tools)
             return tools
         }
@@ -137,20 +145,29 @@ priv fn find_tools(rule: sangulum_build.manifest.Rule) -> Tools needs { std.sys.
     fail usage("no entry of $name has the program `env`, got `$path`")
 }
 
+priv fn read_search_path(name: str) -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let path = read_variable(name)?
+    for entry in path.split(":") {
+        if !std.path.is_abs(entry) { fail usage("every entry of $name must be an absolute path, got `$path`") }
+    }
+    path
+}
+
 /// The words that start a command of `branch` in the closed environment.
 priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root: str, inputs: Vec<str>,
     hashes: Map<str, str>) -> Vec<str>
     needs { std.sys.Fs } fails { sangulum_build.Problem } {
     let words: Vec<str> = [tools.env.clone(), "-i"]
-    let caches: Vec<str> = []
+    let private: Vec<str> = []
+    let temporary = branch.variable("TMPDIR")?
     for (name, source) in variables(tools) {
         let value = find_value(name, source, tools, branch, root, inputs, hashes)?
-        if source is .GoCache | .CCache { caches.push(value.clone()) }
+        // A cache below the temporary directory does not exist yet, and the rule for that directory covers it.
+        let is_kept = (source is .GoCache | .CCache) && !std.path.is_under_in(.Posix, value, temporary)
+        if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
-    if tools.rule == .CgoProgram && tools.identity.is_some() {
-        restrict_reads(mut words, branch, caches)?
-    }
+    if is_restricted(tools) { restrict_reads(mut words, tools.toolset.rule, private) }
     words
 }
 
@@ -175,7 +192,7 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
         .GoCache => {
             let temporary = std.path.join(branch.variable("TMPDIR")?, "go-cache")
             if tools.identity.is_none() { return temporary }
-            if tools.rule == .CgoProgram {
+            if tools.toolset.native.c {
                 return private_cache(root, "cgo-cache") ?? temporary
             }
             if !closed_go_inputs(inputs) { return temporary }
@@ -184,6 +201,10 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
         .NativeFlags => {
             let .Some(settings) = tools.identity else { return "-O2" }
             native_flags(settings, inputs, hashes)?
+        },
+        .AssemblerFlags => {
+            let .Some(settings) = tools.identity else { return "" }
+            assembler_flags(native_key(settings, inputs, hashes)?)
         },
         .Fixed(value) => value.clone(),
     }

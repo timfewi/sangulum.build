@@ -1,11 +1,11 @@
 namespace sangulum_build.verify
 
 /// Verifies `name` in `project` with the test tool path.
-priv fn verify(project: Project, name: str) -> Report
+priv fn verify(project: Project, name: str, parallel: bool = true) -> Report
     needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
     provide { std.sys.Env.Overlay(environment(project)?) } {
         let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-        run(project.dir, graph.manifest.targets, sangulum_build.graph.expand(graph, name)?)?
+        run(project.dir, graph.manifest.targets, sangulum_build.graph.expand(graph, name)?, .None, parallel)?
     }
 }
 
@@ -26,7 +26,66 @@ priv fn summarize(report: Report) -> Vec<str> {
     }
 }
 
-test "every action of the plan runs once and in its order" {
+/// Compare the exact multiset of invocations. The observable plan order
+/// is independent of which child reaches the tool first.
+priv fn check_calls(path: str, expected: Vec<str>) needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let calls = std.sys.Fs.read_text(path)?.lines()
+    let wanted = expected.clone()
+    calls.sort()
+    wanted.sort()
+    assert calls == wanted
+}
+
+/// The first test cannot finish until a build and then a third action
+/// have started. The third action must reuse the freed slot. A sequential
+/// executor or a barrier between pairs times out with a failed test.
+priv const OVERLAP: str = r#"case "$2 $4 $6" in
+    "test src/compiler.blood "*)
+        : > "$0.first"
+        i=0
+        while [ ! -f "$0.third" ]; do
+            i=$((i + 1))
+            [ "$i" -lt 500 ] || exit 92
+            sleep 0.01
+        done
+        ;;
+    "build "*" build/core")
+        : > "$0.core"
+        ;;
+    "test src/core.blood "*)
+        [ -f "$0.core" ] || exit 93
+        : > "$0.third"
+        ;;
+    "build "*" build/parser")
+        [ -f "$0.core" ] && [ -f "$0.third" ] || exit 94
+        : > "$0.parser"
+        ;;
+    "build "*" build/compiler")
+        [ -f "$0.parser" ] || exit 95
+        ;;
+esac
+"#
+
+test "independent actions overlap and yield the same steps, counters and artifacts as a sequential run" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = create_project(temp, [])?
+        let serial = verify(project, "compiler", false)?
+        assert serial.failures().is_empty()
+        let marker = r#"if [ "$2" = build ]; then"#
+        let gated = BLOOD.replace(marker, "$OVERLAP$marker").replace("LOG", project.log)
+        sangulum_build.workspace.install(project.path, "blood", gated)?
+        let concurrent = verify(project, "compiler")?
+        assert std.sys.Fs.exists("${project.path}/blood.first")?
+        assert std.sys.Fs.exists("${project.path}/blood.third")?
+        assert concurrent.steps == serial.steps && concurrent.artifacts == serial.artifacts
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
+test "every action runs once and appears in plan order" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
@@ -40,11 +99,11 @@ test "every action of the plan runs once and in its order" {
         ]
         let plan = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?, "compiler")?
         assert report.steps.map { step => step.action.clone() } == plan
-        assert std.sys.Fs.read_text(project.log)?.trim().split("\n") == [
+        check_calls(project.log, [
             "--frozen test --json src/compiler.blood", "--frozen build diamond.core.main --dev -o build/core",
             "--frozen test --json src/core.blood", "--frozen build diamond.parser.main --dev -o build/parser",
             "--frozen test --json src/parser.blood", "--frozen build diamond.compiler.main --dev -o build/compiler",
-        ]
+        ])?
         let digests: Vec<Artifact> = [
             Artifact { path: "build/compiler", sha256: digest(std.bytes.of_str("compiler\ncore\nedited\n")) },
             Artifact { path: "build/core", sha256: digest(std.bytes.of_str("core\n")) },
@@ -174,25 +233,25 @@ test "warm verification skips a real build but executes its tests and repairs da
             let actions = sangulum_build.graph.expand(graph, "core")?
             let cold = run(project.dir, graph.manifest.targets, actions)?
             assert cold.failures().is_empty()
-            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\n"
+            check_calls("$engine.calls", "build\ntest\n".lines())?
             sangulum_build.workspace.write(project.dir, "README.md", "documentation only")?
             let warm = run(project.dir, graph.manifest.targets, actions)?
             assert warm.artifacts == cold.artifacts && warm.failures().is_empty()
             if !pinned_tools() {
                 assert warm.steps[0].reason == "unverified_recipe"
-                assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\nbuild\ntest\n"
+                check_calls("$engine.calls", "build\ntest\nbuild\ntest\n".lines())?
                 return
             }
             assert cold.steps[0].reason == "not_indexed"
             assert summarize(warm) == ["core:build reused cache_hit -", "core:test executed tests_always_run 0"]
             assert warm.steps[1].tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
-            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\n"
+            check_calls("$engine.calls", "build\ntest\ntest\n".lines())?
             let path = "${project.home}/objects/${cold.artifacts[0].sha256}"
             std.sys.write_text(path, "damaged")?
             let repaired = run(project.dir, graph.manifest.targets, actions)?
             assert repaired.artifacts == cold.artifacts
             assert repaired.steps[0].reason == "object_unavailable"
-            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\nbuild\ntest\n"
+            check_calls("$engine.calls", "build\ntest\ntest\nbuild\ntest\n".lines())?
             assert digest(std.sys.Fs.read(path)?) == cold.artifacts[0].sha256
             std.sys.Fs.remove("${project.dir}/src/core.blood")?
             let failure = try { "accepted ${run(project.dir, graph.manifest.targets, actions)?.steps.len()} actions" } catch {
@@ -200,7 +259,7 @@ test "warm verification skips a real build but executes its tests and repairs da
                 sangulum_build.engine.Interrupted { .. } => "interrupted",
             }
             assert failure == "invalid_manifest"
-            assert std.sys.Fs.read_text("$engine.calls")? == "build\ntest\ntest\nbuild\ntest\n"
+            check_calls("$engine.calls", "build\ntest\ntest\nbuild\ntest\n".lines())?
         }
     }
 }
@@ -239,7 +298,7 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
             assert warm.steps.filter { step => step.decision == .Reused }.map { step => step.action.id.clone() }
                 == ["core:build", "parser:build", "compiler:build"]
             let tests = "--frozen test --json src/compiler.blood\n--frozen test --json src/core.blood\n--frozen test --json src/parser.blood\n"
-            assert std.sys.Fs.read_text(project.log)? == tests
+            check_calls(project.log, tests.lines())?
             std.sys.write_text(project.log, "")?
             sangulum_build.workspace.write(project.dir, "src/parser.blood", "edited\n")?
             let edited = run(project.dir, graph.manifest.targets, actions)?
@@ -249,18 +308,18 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
             ]
             assert edited.artifacts[1] == cold.artifacts[1]
             assert edited.artifacts[0] != cold.artifacts[0] && edited.artifacts[2] != cold.artifacts[2]
-            assert std.sys.Fs.read_text(project.log)?.trim().split("\n") == [
+            check_calls(project.log, [
                 "--frozen test --json src/compiler.blood", "--frozen test --json src/core.blood",
                 "--frozen build diamond.parser.main --dev -o build/parser", "--frozen test --json src/parser.blood",
                 "--frozen build diamond.compiler.main --dev -o build/compiler",
-            ]
+            ])?
             // Fail the test without changing a single byte of the indexed build inputs.
             std.sys.write_text(project.log, "")?
             std.sys.write_text("${project.path}/blood.fail", "")?
             let failed = run(project.dir, graph.manifest.targets, actions)?
             assert failed.failures() == ["parser:test"]
             assert summarize(failed)[5] == "compiler:build skipped need_failed -"
-            assert std.sys.Fs.read_text(project.log)? == tests
+            check_calls(project.log, tests.lines())?
         }
     }
 }
@@ -432,6 +491,7 @@ test "a failed build stops every build that needs it, also through another one" 
             assert step.tests == counters
         }
         let shown = std.sys.Stdio.Capture.stderr_text()?
+        assert shown.starts_with("`compiler:test` failed with exit code 3\nno report\n`core:build`")
         assert shown.contains("`core:build` failed with exit code 4\ncannot build build/core\n\\u001b[31mred\n")
         assert shown.contains("`compiler:test` failed with exit code 3\nno report\n")
         assert shown.contains("`parser:test` failed with exit code 2\ntypo: unknown name\n")

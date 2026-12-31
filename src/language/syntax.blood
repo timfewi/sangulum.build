@@ -4,13 +4,14 @@
 /// ```text
 /// file     = { target | excluded }
 /// target   = "target" name "{" { field } "}"
-/// field    = "rule" string | "profile" string | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
+/// field    = "rule" string | "profile" string | "native" strings | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
 /// excluded = "excluded" strings
 /// strings  = "[" [ string { "," string } [ "," ] ] "]"
 /// names    = "[" [ name { "," name } [ "," ] ] "]"
 /// ```
 ///
-/// Each field appears exactly once, in any order. Only `profile` may be absent. `excluded` appears at most once, anywhere between targets.
+/// A field appears at most once. Program, library and test declarations differ in
+/// which fields can be omitted. `excluded` appears at most once between targets.
 /// A string is a JSON string. A comment starts with `//` and has a line of its own above a target, a field,
 /// `excluded`, an entry of a list or a closing bracket.
 namespace sangulum_build.language
@@ -40,6 +41,8 @@ pub struct Text {
 /// The value of a list field.
 @derive(Eq, Show)
 pub struct List {
+    /// An omitted optional list stays omitted when formatting.
+    pub present: bool = true,
     pub items: Vec<Text>,
     /// The comments above the field itself.
     pub comments: Vec<str>,
@@ -51,13 +54,29 @@ pub struct List {
     pub tail: u64,
 }
 
+/// Determines which fields the grammar requires. The rule registry checks
+/// the complete spelling and the meaning of the fields.
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Program
+    Library
+    Test
+}
+
+pub fn role(rule: str) -> Role {
+    if rule.ends_with("-test") { return .Test }
+    if rule.ends_with("-library") { return .Library }
+    .Program
+}
+
 /// One `target` block. The comments above it belong to its name.
 @derive(Eq, Show)
 pub struct Declaration {
     pub name: Text,
     pub rule: Text,
     pub profile: Option<Text>,
-    pub entry: Text,
+    pub native: List,
+    pub entry: Option<Text>,
     pub inputs: List,
     pub tests: List,
     pub outputs: List,
@@ -84,7 +103,7 @@ pub struct Source {
 }
 
 /// The fields of a target in the order in which `format` writes them.
-const FIELDS: [str; 7] = ["rule", "profile", "entry", "inputs", "tests", "outputs", "needs"]
+const FIELDS: [str; 8] = ["rule", "profile", "native", "entry", "inputs", "tests", "outputs", "needs"]
 
 /// The position in a source text and what surrounds it.
 priv struct Reader {
@@ -98,6 +117,7 @@ priv struct Reader {
 priv struct Draft {
     rule: Option<Text> = .None,
     profile: Option<Text> = .None,
+    native: Option<List> = .None,
     entry: Option<Text> = .None,
     inputs: Option<List> = .None,
     tests: Option<List> = .None,
@@ -171,6 +191,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     let is_repeated = match word {
         "rule" => draft.rule.is_some(),
         "profile" => draft.profile.is_some(),
+        "native" => draft.native.is_some(),
         "entry" => draft.entry.is_some(),
         "inputs" => draft.inputs.is_some(),
         "tests" => draft.tests.is_some(),
@@ -181,6 +202,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     match word {
         "rule" => draft.rule = .Some(r.string(comments)?),
         "profile" => draft.profile = .Some(r.string(comments)?),
+        "native" => draft.native = .Some(r.list(comments, false)?),
         "entry" => draft.entry = .Some(r.string(comments)?),
         "inputs" => draft.inputs = .Some(r.list(comments, false)?),
         "tests" => draft.tests = .Some(r.list(comments, false)?),
@@ -191,15 +213,18 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
 
 /// Requires that `draft` has every field that must be there.
 priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>) -> Declaration fails { Fault } {
-    let Draft { rule, profile, entry, inputs, tests, outputs, needs } = move draft
+    let Draft { rule, profile, native, entry, inputs, tests, outputs, needs } = move draft
+    let rule = rule ?? fail missing(r, name, "rule")
+    let shape = role(rule.value)
+    let source_library = rule.value == "blood-library"
+    if entry.is_none() && shape != .Test && !source_library { fail missing(r, name, "entry") }
+    let inputs = inputs ?? fail missing(r, name, "inputs")
+    if tests.is_none() && shape != .Library { fail missing(r, name, "tests") }
+    if outputs.is_none() && shape != .Test && !source_library { fail missing(r, name, "outputs") }
+    let omitted = List { present: false, items: [], comments: [], trailing: [], start: name.start, tail: name.end }
     Declaration {
-        name: name.clone(),
-        rule: rule ?? fail missing(r, name, "rule"),
-        profile,
-        entry: entry ?? fail missing(r, name, "entry"),
-        inputs: inputs ?? fail missing(r, name, "inputs"),
-        tests: tests ?? fail missing(r, name, "tests"),
-        outputs: outputs ?? fail missing(r, name, "outputs"),
+        name: name.clone(), rule, profile, native: native ?? omitted.clone(), entry, inputs,
+        tests: tests ?? omitted.clone(), outputs: outputs ?? omitted.clone(),
         needs: needs ?? fail missing(r, name, "needs"),
         trailing,
     }

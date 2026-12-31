@@ -1,0 +1,101 @@
+namespace sangulum_build.incremental
+
+priv fn step(id: str, inputs: Vec<str>, needs: Vec<str> = []) -> sangulum_build.graph.Action {
+    let build = id.ends_with(":build")
+    sangulum_build.graph.Action {
+        id: id.clone(), kind: if build { .Build } else { .Test }, target: id.split(":")[0].clone(),
+        inputs: inputs.clone(), needs: needs.clone(), outputs: if build { ["build/app"] } else { [] },
+        command: if build { ["go", "build"] } else { ["go", "test"] },
+    }
+}
+
+priv fn example() -> (Vec<sangulum_build.graph.Action>, Map<str, str>, Map<str, str>) {
+    let actions = [
+        step("base:build", ["base.go"]),
+        step("suite:test", ["base.go", "suite_test.go"], ["base:build"]),
+        step("app:build", ["app.go", "base.go"], ["base:build", "suite:test"]),
+        step("other:build", ["other.go"]),
+        step("all:build", ["all.go"], ["app:build", "other:build"]),
+    ].to_vec()
+    let hashes: Map<str, str> = Map.new()
+    let recipes: Map<str, str> = Map.new()
+    for action in actions {
+        recipes.insert(action.target.clone(), digest("tools"))
+        for path in action.inputs { hashes.insert(path.clone(), digest(path)) }
+    }
+    (actions, hashes, recipes)
+}
+
+test "a clean request reuses all derived keys and reverse edges without storing test verdicts" {
+    let (actions, hashes, recipes) = example()
+    let layout = sangulum_build.graph.Layout {}
+    let (cold, first) = evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?
+    assert !first.reverse_reused && first.reused.is_empty() && first.invalidated.len() == 5 && first.changed_files == 5
+    assert cold.users == [[1, 2], [2], [4], [4], []]
+    let (warm, second) = evaluate(actions, hashes, recipes, cold, layout.clone())?
+    assert cold == warm
+    assert second.reverse_reused && second.invalidated.is_empty() && second.reused.len() == 5 && second.changed_files == 0
+    hashes.insert("suite_test.go", digest("changed"))
+    let (edited, changes) = evaluate(actions, hashes, recipes, warm, layout.clone())?
+    assert changes.invalidated == ["suite:test"] && changes.changed_files == 1
+    assert edited.nodes[2] == cold.nodes[2] && edited.nodes[1].inputs != cold.nodes[1].inputs
+    assert edited == evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?.0
+}
+
+test "source, tool, recipe and dependency edits invalidate their transitive data consumers" {
+    let (actions, hashes, recipes) = example()
+    let layout = sangulum_build.graph.Layout {}
+    let (cold, _) = evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?
+    let affected: Vec<str> = ["base:build", "suite:test", "app:build", "all:build"]
+    for change in ["source", "tool", "command", "output", "unverified"] {
+        let items = actions.clone()
+        let files = hashes.clone()
+        let tools = recipes.clone()
+        match change {
+            "source" => files.insert("base.go", digest("edited")),
+            "tool" => tools.insert("base", digest("other tool")),
+            "command" => items[0].command.push("-tags=changed"),
+            "output" => items[0].outputs = ["build/new"],
+            _ => tools.insert("base", ""),
+        }
+        let (edited, result) = evaluate(items, files, tools, cold, layout.clone())?
+        assert result.invalidated == affected && result.reused == ["other:build"]
+        assert edited == evaluate(items, files, tools, Snapshot {}, layout.clone())?.0
+    }
+    let changed = actions.clone()
+    changed[2].needs = ["suite:test"]
+    let (new, changes) = evaluate(changed, hashes, recipes, cold, layout.clone())?
+    assert !changes.reverse_reused && changes.invalidated == ["app:build", "all:build"]
+    assert new.users[0] == [1]
+}
+
+test "renaming, deleting and removing an action invalidate exact inputs and report removals" {
+    let (actions, hashes, recipes) = example()
+    let layout = sangulum_build.graph.Layout {}
+    let (old, _) = evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?
+    hashes.insert("renamed.go", digest("app.go"))
+    actions[2].inputs = ["base.go", "renamed.go"]
+    let (renamed, first) = evaluate(actions, hashes, recipes, old, layout.clone())?
+    assert first.changed_files == 2 && first.invalidated == ["app:build", "all:build"]
+    assert old.nodes[2].inputs != renamed.nodes[2].inputs
+    actions[2].inputs = ["base.go"]
+    let _ = actions.pop()?
+    let (smaller, changes) = evaluate(actions, hashes, recipes, renamed, layout.clone())?
+    assert changes.removed == ["all:build"] && changes.changed_files == 2
+    assert changes.invalidated == ["app:build"] && !changes.reverse_reused
+    assert smaller == evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?.0
+    actions[2].inputs = ["deleted.go"]
+    assert (try evaluate(actions, hashes, recipes, smaller, layout.clone())).is_err()
+}
+
+test "a damaged reverse index is rebuilt and a bad schedule never becomes runnable" {
+    let (actions, hashes, recipes) = example()
+    let layout = sangulum_build.graph.Layout {}
+    let (old, _) = evaluate(actions, hashes, recipes, Snapshot {}, layout.clone())?
+    let damaged = old.clone()
+    damaged.users[0] = [1000, 0]
+    let (recovered, changes) = evaluate(actions, hashes, recipes, damaged, layout.clone())?
+    assert recovered == old && !changes.reverse_reused
+    actions[0].needs = ["all:build"]
+    assert (try evaluate(actions, hashes, recipes, old, layout.clone())).err() == .Some(invalid_plan())
+}

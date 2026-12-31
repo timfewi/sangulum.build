@@ -61,8 +61,9 @@ priv fn find_build(store: ObjectStore, id: str, current: Fingerprint) -> Lookup
     .Hit { digest: record.digest, bytes: program }
 }
 
-/// The first supported recipe is a package with bundled std only. Match the
-/// complete declaration so unrecognized fields force a fresh build.
+/// Accept only single packages with bundled std, a fixed source root
+/// and no dependencies or link inputs. An empty symbol grant lets a
+/// program provide std.os.Libc without importing any external symbols.
 priv fn standalone(text: str) -> bool {
     let tokens = std.text.split_whitespace(text)
     let name = (tokens.get_cloned(3) ?? "").replace("\"", "")
@@ -72,30 +73,159 @@ priv fn standalone(text: str) -> bool {
     }
     let package = std.text.join(tokens, " ")
     let start = "Package { name: \"$name\" toolchain: \"0.0.26\" src: \"src\""
-    for caps in ["", " caps: []", " caps: [.Stdio]", " caps: [.Env]", " caps: [.Env, .Stdio]"] {
-        if package == "$start$caps }" { return true }
+    if tokens.get_cloned(8) == .Some("entry:") {
+        let entry = (tokens.get_cloned(9) ?? "").replace("\"", "")
+        for part in entry.split(".") {
+            if part.is_empty() { return false }
+            for byte in std.bytes.of_str(part) {
+                if !std.text.is_ascii_alnum(byte) && byte != '_' { return false }
+            }
+        }
+        start.push(" entry: \"$entry\"")
+    }
+    if !package.starts_with(start) { return false }
+    let rest = package[start.len()..].clone()
+    for ending in [" }", " ffi: Ffi { symbols: [] } }"] {
+        if rest == ending { return true }
+        let prefix = " caps: ["
+        let suffix = "]$ending"
+        if !rest.starts_with(prefix) || !rest.ends_with(suffix) { continue }
+        let list = rest[prefix.len()..rest.len() - suffix.len()].clone()
+        if list.is_empty() { return true }
+        return list.split(", ").all { cap => cap is ".Clock" | ".Env" | ".Fs" | ".Process" | ".Stdio" }
     }
     false
 }
 
-/// The fork contains exactly the captured files. Be conservative about nested
-/// package roots, native linkage and compiler directives that may add inputs.
+/// Whether the code in `text` can only read the package itself. Allow the built-in derivations, JSON field
+/// annotations and test timeouts used by ordinary packages. Literals and comments may contain anything.
+priv fn closed_source(text: str) -> bool { skip_code(text, 0, 0).is_some() }
+
+/// How many strings can stand inside of each other. Ordinary code has a few.
+priv const MAX_LEVEL: u64 = 32
+
+/// Reads code from the byte `start` to the end of `text`. On a `level` above 0 it stands in a hole of a string and
+/// ends behind the brace that closes it. Nothing if the code has another attribute or a native declaration, or
+/// if a literal does not end.
+priv fn skip_code(text: str, start: u64, level: u64) -> Option<u64> {
+    if level > MAX_LEVEL { return .None }
+    let at = start
+    let depth: u64 = 0
+    let is_word = false
+    while at < text.len() {
+        let byte = text.byte(at)
+        let is_start = !is_word
+        is_word = std.text.is_ascii_alnum(byte) || byte == '_'
+        if byte == '"' {
+            at = skip_string(text, at, level)?
+        } else if byte == '\'' {
+            at = skip_character(text, at)?
+        } else if byte == '/' && text[at..].starts_with("//") {
+            // A hole has no comments.
+            if level > 0 { return .None }
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+        } else if byte == 'r' && is_start && raw_hashes(text, at + 1) is .Some(hashes) {
+            let ending = "\"${std.text.repeat("#", hashes)}"
+            let body = at + hashes + 2
+            at = body + (try text[body..].find(ending)).ok()? + ending.len()
+            is_word = false
+        } else {
+            if byte == '{' { depth += 1 }
+            if byte == '}' && depth > 0 {
+                depth -= 1
+            } else if byte == '}' && level > 0 { return .Some(at + 1) }
+            if byte == 'e' && is_start && text[at..].starts_with("extern") { return .None }
+            if byte == '@' && !text[at..].starts_with("@derive(") && !text[at..].starts_with("@std.Json(")
+                && !text[at..].starts_with("@timeout(") { return .None }
+            at += 1
+        }
+    }
+    if level > 0 { .None } else { .Some(at) }
+}
+
+/// The number of `#` between the `r` of a raw string and its quote. Nothing if this is another word.
+priv fn raw_hashes(text: str, start: u64) -> Option<u64> {
+    let at = start
+    while at < text.len() && text.byte(at) == '#' { at += 1 }
+    if at < text.len() && text.byte(at) == '"' { .Some(at - start) } else { .None }
+}
+
+/// Reads a string or a block string. Only `${` starts code in it, `$$` stands for a dollar sign.
+priv fn skip_string(text: str, start: u64, level: u64) -> Option<u64> {
+    let quote = if text[start..].starts_with("\"\"\"") { "\"\"\"" } else { "\"" }
+    let at = start + quote.len()
+    while at < text.len() {
+        let byte = text.byte(at)
+        if byte == '"' && text[at..].starts_with(quote) { return .Some(at + quote.len()) }
+        if byte == '$' && text[at..].starts_with("$${") {
+            at = skip_code(text, at + 2, level + 1)?
+        } else {
+            at += if byte == '\\' || byte == '$' && text[at..].starts_with("$$$$") { 2 } else { 1 }
+        }
+    }
+    .None
+}
+
+/// Reads a character such as `'"'`, `'\''`, `'\x1b'`, `'\u{1f}'` or `'é'`. Its quote must follow at once.
+priv fn skip_character(text: str, start: u64) -> Option<u64> {
+    let at = start + 1
+    if at >= text.len() { return .None }
+    if text.byte(at) == '\\' {
+        let rest = text[at + 1..]
+        if rest.starts_with("x") {
+            if hex_digits(text, at + 2) < 2 { return .None }
+            at += 4
+        } else if rest.starts_with("u{") {
+            let digits = hex_digits(text, at + 3)
+            at += 3 + digits
+            if digits == 0 || at == text.len() || text.byte(at) != '}' { return .None }
+            at += 1
+        } else { at += 2 }
+    } else {
+        at += std.text.decode_char(text, at).len
+    }
+    if at < text.len() && text.byte(at) == '\'' { .Some(at + 1) } else { .None }
+}
+
+/// How many hexadecimal digits stand at `start`.
+priv fn hex_digits(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() && std.text.is_ascii_hexdigit(text.byte(at)) { at += 1 }
+    at - start
+}
+
+/// A module can share a filename with the workspace descriptor. Only
+/// accept a source namespace after leading blank lines and comments.
+priv fn namespace_source(text: str) -> bool {
+    for line in text.lines() {
+        let visible = line.trim()
+        if visible.is_empty() || visible.starts_with("//") { continue }
+        return visible.starts_with("namespace ")
+    }
+    false
+}
+
+/// Files in sibling directories are data for the tests. Even a nested
+/// package there is outside the compiler's fixed src/ tree. All their
+/// paths and bytes are still bound by the build fingerprint.
 priv fn closed_blood_inputs(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+    if !action.inputs.contains("package.blood") || !action.inputs.contains("package.lock") { return false }
     let source = false
     for path in action.inputs {
         let .Some(bytes) = files.get_view(path) else { return false }
-        if (path == "package.blood" || path == "package.lock") && bytes.len() > 4096 { return false }
-        let .Some(text) = (try bytes.to_str()).ok() else { return false }
-        if path == "package.blood" {
-            if !standalone(text) { return false }
-        } else if path == "package.lock" {
-            if std.text.join(std.text.split_whitespace(text), " ") != "Lock { deps: [] }" { return false }
-        } else {
-            if !path.starts_with("src/") || !path.ends_with(".blood")
-                || path.ends_with("/package.blood") || path.ends_with("/workspace.blood") { return false }
-            if text.contains("extern") || text.replace("@derive(", "").contains("@") { return false }
+        if path is "package.blood" | "package.lock" {
+            if bytes.len() > 4096 { return false }
+            let .Some(text) = (try bytes.to_str()).ok() else { return false }
+            if path == "package.blood" {
+                if !standalone(text) { return false }
+            } else if std.text.join(std.text.split_whitespace(text), " ") != "Lock { deps: [] }" { return false }
+        } else if path.starts_with("src/") {
+            if !path.ends_with(".blood") || path.ends_with("/package.blood") { return false }
+            let .Some(text) = (try bytes.to_str()).ok() else { return false }
+            if path.ends_with("/workspace.blood") && !namespace_source(text) { return false }
+            if !closed_source(text) { return false }
             source = true
-        }
+        } else if !path.contains("/") || path.starts_with(".") { return false }
     }
     source
 }
@@ -108,58 +238,90 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
     }
 }
 
-priv fn closed_inputs(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
-    match rule {
+/// Go with C has no closed set of names. Its reads are restricted instead.
+priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+    match toolset.rule {
         .BloodProgram => closed_blood_inputs(action, files),
-        .GoProgram => closed_go_inputs(action.inputs),
-        .CgoProgram => action.inputs.contains("go.mod"),
+        .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }
 }
 
-pub enum Build {
-    Reused { digest: str }
-    Joined { digest: str }
-    Ran { outcome: Outcome, reason: str }
+/// An in-flight action owns its workspace slot and, for reusable builds,
+/// a reservation until the verified output has been published.
+pub linear struct Job {
+    pub at: u64,
+    pub reason: str,
+    priv child: Command,
+    priv key: Option<Fingerprint>,
+    priv lock: Option<std.os.Fd>,
 }
 
-/// Only a successful build can publish an object. A bad or inaccessible cache
-/// must never make the caller accept a stale result or lose a valid fresh one.
-pub fn Run.build(mut run: Run, action: sangulum_build.graph.Action,
-    completed: Map<str, sangulum_build.verify.Artifact>, outputs: Option<Outputs>) -> Build
+pub fn Job.stop(move job: Job) needs { std.sys.Fs, std.sys.Process } {
+    let Job { child, lock, .. } = move job
+    stop_command(move child)
+    if move lock is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+pub enum Admission {
+    Hit { digest: str, joined: bool }
+    Started
+    /// Another producer holds this build key. Try unrelated actions.
+    Pending
+    /// Both command slots are occupied.
+    Busy
+}
+
+/// A cache check needs no command slot. Try both reservations without
+/// blocking while the coordinator has other children to service.
+pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, words: Vec<str>,
+    completed: Map<str, sangulum_build.verify.Artifact>, outputs: Option<Outputs>, mut jobs: Vec<Job>, more_ready: bool) -> Admission
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     check_active(run)?
-    let rule = run.rule(action.target)?
-    let .Some(value) = fingerprint(run, action, completed) else {
-        return .Ran { outcome: run.execute(rule, action.command, action.inputs, action.outputs)?, reason: "unverified_recipe" }
-    }
-    if !closed_inputs(rule, action, run.files) {
-        return .Ran { outcome: run.execute(rule, action.command, action.inputs, action.outputs)?, reason: "unsupported_inputs" }
-    }
-    let lookup = find_build(run.store, action.id, value) ?? .Miss("cache_unavailable")
-    if lookup is .Hit { digest, bytes } {
-        check_active(run)?
-        keep(outputs, action.outputs[0], bytes.view_of())?
-        return .Reused(digest.clone())
-    }
-    // Only the holder may build and publish. A producer may have finished
-    // between our miss and the lock, or died without publishing anything.
-    let job = reserve(run, build_lock(value))?
-    defer std.sys.Fs.close_quiet(move job)
-    let reason = match find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable") {
-        .Hit { digest, bytes } => {
-            check_active(run)?
-            keep(outputs, action.outputs[0], bytes.view_of())?
-            return .Joined(digest.clone())
-        },
-        .Miss(why) => why.clone(),
-    }
-    let outcome = run.execute(rule, action.command, action.inputs, action.outputs)?
-    if outcome.exit_code == 0 {
-        check_active(run)?
-        if !(remember(run.store, action.id, value, outcome.outputs[0].view_of()) ?? false) {
-            return .Ran { outcome, reason: "not_stored" }
+    let toolset = run.toolset(action.target)?
+    let wait = jobs.is_empty_linear()
+    let reason = if action.kind == .Test { "tests_always_run" } else if action.outputs.is_empty() { "source_check" } else { "unverified_recipe" }
+    if fingerprint(run, action, completed) is .Some(value) {
+        if closed_inputs(toolset, action, run.files) {
+            if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {
+                check_active(run)?
+                keep_build(outputs, action, bytes.view_of())?
+                return .Hit { digest: digest.clone(), joined: false }
+            }
+            let .Some(lock) = reserve(run, build_lock(value), wait && !more_ready)? else { return .Pending }
+            errdefer std.sys.Fs.close_quiet(move lock)
+            // A producer can finish or die between our first lookup and the lock.
+            let miss = match find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable") {
+                .Hit { digest, bytes } => {
+                    check_active(run)?
+                    keep_build(outputs, action, bytes.view_of())?
+                    std.sys.Fs.close_quiet(move lock)
+                    return .Hit { digest: digest.clone(), joined: true }
+                },
+                .Miss(why) => why.clone(),
+            }
+            let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else {
+                std.sys.Fs.close_quiet(move lock)
+                return .Busy
+            }
+            jobs.push_linear(Job { at, reason: miss, child, key: .Some(value.clone()), lock: .Some(move lock) })
+            return .Started
         }
+        reason = "unsupported_inputs"
     }
-    .Ran { outcome, reason }
+    let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else { return .Busy }
+    jobs.push_linear(Job { at, reason, child, key: .None, lock: .None })
+    .Started
+}
+
+/// A cache write failure cannot erase a successful fresh build.
+pub fn Run.collect(run: Run, mut job: Job, action: sangulum_build.graph.Action, timeout_ns: u64) -> Option<Outcome>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let .Some(outcome) = poll_command(run, mut job.child, action.outputs, timeout_ns)? else { return .None }
+    if outcome.exit_code == 0 && job.key is .Some(value) {
+        check_active(run)?
+        if !(remember(run.store, action.id, value, outcome.outputs[0].view_of()) ?? false) { job.reason = "not_stored" }
+    }
+    .Some(outcome)
 }

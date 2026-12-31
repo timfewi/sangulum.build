@@ -1,0 +1,151 @@
+/// Versioned planning state, separate from the verified artifact index.
+/// One atomic file per canonical project and requested target. A racing
+/// writer can displace useful state, never complete a pending request.
+namespace sangulum_build.workspace
+
+priv const MAX_SNAPSHOT: u64 = 16_777_216
+priv const SNAPSHOT_VERSION: u64 = 1
+
+@derive(std.Json)
+priv struct Saved {
+    version: u64,
+    state: sangulum_build.incremental.Snapshot,
+    check: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Statistics {
+    pub state: str = "missing",
+    pub stored: bool = false,
+    pub sources_reused: bool = false,
+    pub order_reused: bool = false,
+    pub planning_ns: u64 = 0,
+    pub invalidation_ns: u64 = 0,
+    pub changes: sangulum_build.incremental.Changes = sangulum_build.incremental.Changes {},
+    pub commands: u64 = 0,
+    pub build_hits: u64 = 0,
+    pub build_misses: u64 = 0,
+    pub peak_commands: u64 = 0,
+}
+
+pub struct History {
+    priv home: str = "",
+    priv slot: str = "",
+    priv run_id: str = "",
+    priv prior: sangulum_build.incremental.Snapshot = sangulum_build.incremental.Snapshot {},
+    priv next: sangulum_build.incremental.Snapshot = sangulum_build.incremental.Snapshot {},
+    pub stats: Statistics = Statistics {},
+}
+
+/// Pre-expanded plans supplied by adapters need no persistent state.
+pub fn transient() -> History { History {} }
+
+priv fn seal(slot: str, state: sangulum_build.incremental.Snapshot) -> str {
+    component(["incremental-$SNAPSHOT_VERSION", slot.clone(), sha256(std.json.encode(state))])
+}
+
+/// Consult only an existing private directory. The first write comes
+/// after successful execution, cleanup and requested output publication.
+priv fn read_snapshot(mut history: History) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(history.home, "incremental")
+    let info = std.sys.Fs.lstat(dir)?
+    if info.kind != .Dir || info.mode & 0o077 != 0 || std.sys.Fs.resolve(dir)? != dir { return "unavailable" }
+    let path = "$dir/${history.slot}.json"
+    let entry = std.sys.Fs.lstat(path)?
+    if entry.kind != .File || entry.nlink != 1 || entry.mode & 0o077 != 0 { return "unavailable" }
+    if entry.len > MAX_SNAPSHOT { return "invalid" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_SNAPSHOT)?
+    let .Some(text) = (try bytes.to_str()).ok() else { return "invalid" }
+    let .Some(saved) = (try std.json.decode<Saved>(text)).ok() else { return "invalid" }
+    if saved.version != SNAPSHOT_VERSION { return "incompatible" }
+    if std.json.encode(saved) != text || saved.check != seal(history.slot, saved.state) { return "invalid" }
+    for node in saved.state.nodes {
+        if !valid_digest(node.shape) || !valid_digest(node.inputs) || !node.recipe.is_empty() && !valid_digest(node.recipe) { return "invalid" }
+    }
+    for file in saved.state.files {
+        if !valid_digest(file.digest) { return "invalid" }
+    }
+    let Saved { state, .. } = move saved
+    history.prior = state
+    "loaded"
+}
+
+pub fn prepare_plan(project: str, graph: sangulum_build.graph.Graph, name: str, start: u64)
+    -> (Vec<sangulum_build.graph.Action>, History)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { sangulum_build.Problem } {
+    let _ = sangulum_build.graph.find_target(graph, name)?
+    let source = std.sys.Fs.resolve(project) catch { error => fail unusable(error) }
+    let home = find_root(source, false)?
+    let history = History { home, slot: component([source, name.clone()]) }
+    let status = read_snapshot(mut history) catch {
+        std.sys.IoError { kind: .NotFound, .. } => "missing",
+        std.sys.IoError { .. } => "unavailable",
+    }
+    let plan = sangulum_build.graph.prepare(graph, name, history.prior.layout.clone())?
+    let sangulum_build.graph.Expansion { actions, layout, sources_reused, order_reused } = move plan
+    history.next.layout = layout
+    history.stats = Statistics { state: status, sources_reused, order_reused, planning_ns: std.sys.Clock.now() - start }
+    (actions, history)
+}
+
+/// The key covers exact resolved tools, flags and platform. Unverified
+/// wrappers can run, but their derived computations stay dirty.
+priv fn tool_keys(run: Run) -> Map<str, str> {
+    let identities: Map<sangulum_build.manifest.Toolset, str> = Map.new()
+    for toolset in run.tools.keys_view() {
+        if run.tools.get_view(toolset) is .Some(tools) && tools.identity is .Some(recipe) {
+            identities.insert(toolset, component([component(recipe.tools), component(recipe.environment), component(recipe.platform)]))
+        }
+    }
+    let result: Map<str, str> = Map.new()
+    for name in run.toolsets.keys_view() {
+        if run.toolsets.lookup(name) is .Some(toolset) && identities.lookup(toolset) is .Some(key) {
+            result.insert(name.clone(), key)
+        }
+    }
+    result
+}
+
+pub fn Run.analyze(mut run: Run, actions: Vec<sangulum_build.graph.Action>, mut history: History)
+    -> Vec<Vec<u64>> needs { std.sys.Clock } fails { sangulum_build.Problem } {
+    if history.slot.is_empty() { return sangulum_build.incremental.reverse(actions)? }
+    if history.home != run.store.home { fail usage("the state directory changed during planning") }
+    history.run_id = run.claim.id.clone()
+    let start = std.sys.Clock.now()
+    let (current, changes) = sangulum_build.incremental.evaluate(actions, run.hashes, tool_keys(run), history.prior, history.next.layout.clone())?
+    for node in current.nodes { run.input_keys.insert(node.id.clone(), node.inputs.clone()) }
+    history.next = current
+    history.stats.changes = changes
+    history.stats.invalidation_ns = std.sys.Clock.now() - start
+    history.next.users.clone()
+}
+
+priv fn store_snapshot(history: History) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if history.slot.is_empty() || history.stats.state == "unavailable" { return false }
+    if history.stats.state == "loaded" && history.next == history.prior { return true }
+    let dir = std.path.join(history.home, "incremental")
+    if std.sys.Fs.resolve(history.home)? != history.home { return false }
+    private_directory(dir, true)?
+    let path = "$dir/${history.slot}.json"
+    match try std.sys.Fs.lstat(path) {
+        .Ok(entry) => if entry.kind != .File || entry.nlink != 1 || entry.mode & 0o077 != 0 { return false },
+        .Err(error) if error.kind != .NotFound => return false,
+        _ => (),
+    }
+    let saved = Saved { version: SNAPSHOT_VERSION, state: history.next.clone(), check: seal(history.slot, history.next) }
+    let text = std.json.encode(saved)
+    if text.len() > MAX_SNAPSHOT { return false }
+    // write_atomic uses the caller's umask. Create a private file even
+    // under 0022 and rename only after a complete, flushed write.
+    let pending = "$dir/.pending-${history.run_id}"
+    write_copy(pending, text, false, true)?
+    errdefer std.sys.Fs.remove(pending) ?? ()
+    std.sys.Fs.rename(pending, path)?
+    true
+}
+
+/// Persistence is an optimization. Failure cannot erase a verified result.
+pub fn save_history(mut history: History) needs { std.sys.Fs } {
+    let stored = store_snapshot(history) ?? false
+    history.stats.stored = stored
+}

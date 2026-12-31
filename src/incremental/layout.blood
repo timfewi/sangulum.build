@@ -1,0 +1,57 @@
+/// Reusable indexes into the current, validated declarations. These are
+/// permutations, never file names, commands, flags or verdicts.
+namespace sangulum_build.graph
+
+@derive(Eq, Show, std.Json)
+pub struct Layout {
+    pub sources: Vec<u64> = [],
+    pub steps: Vec<u64> = [],
+}
+
+pub struct Expansion {
+    pub actions: Vec<Action>,
+    pub layout: Layout,
+    pub sources_reused: bool,
+    pub order_reused: bool,
+}
+
+/// A position refers to one (path, owner) pair, unique by construction.
+/// A strictly increasing sequence of the right length proves that every
+/// pair occurs exactly once. A renamed file can keep its position.
+priv fn valid_sources(declared: Vec<(str, u64)>, order: Vec<u64>) -> bool {
+    if order.len() != declared.len() { return false }
+    for i in 0..order.len() {
+        let at = order[i]
+        if at >= declared.len() { return false }
+        if i > 0 {
+            let before = declared[order[i - 1]]
+            let after = declared[at]
+            if before.0 > after.0 || before.0 == after.0 && before.1 >= after.1 { return false }
+        }
+    }
+    true
+}
+
+/// Check the exact tie break of sort_by_needs in linear time. Each step
+/// becomes ready after its last dependency. No larger ID may have been
+/// chosen since then. A decreasing stack finds the nearest larger ID.
+/// Even a damaged index cannot skip a prerequisite or reorder the report.
+priv fn valid_order(needs: Vec<Vec<u64>>, order: Vec<u64>) -> bool {
+    if order.len() != needs.len() { return false }
+    let position = Vec.filled(needs.len(), needs.len())
+    let larger: Vec<u64> = []
+    for i in 0..order.len() {
+        let at = order[i]
+        if at >= needs.len() || position[at] != needs.len() { return false }
+        let ready: u64 = 0
+        for parent in needs[at] {
+            if position[parent] >= i { return false }
+            ready = std.num.max(ready, position[parent] + 1)
+        }
+        while !larger.is_empty() && order[larger[larger.len() - 1]] < at { let _ = larger.pop() ?? 0 }
+        if !larger.is_empty() && larger[larger.len() - 1] >= ready { return false }
+        larger.push(i)
+        position[at] = i
+    }
+    true
+}

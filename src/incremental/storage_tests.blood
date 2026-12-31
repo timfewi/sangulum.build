@@ -1,0 +1,81 @@
+namespace sangulum_build.workspace
+
+priv fn sample_history(home: str) -> History {
+    let history = History { home: home.clone(), slot: sha256("target"), run_id: "one" }
+    history.next.files.push(sangulum_build.incremental.File { path: "file", digest: sha256("first") })
+    history.next.nodes.push(sangulum_build.incremental.Node {
+        id: "app:build", shape: sha256("shape"), recipe: sha256("tools"), inputs: sha256("aggregate"),
+    })
+    history.next.users.push([])
+    history
+}
+
+test "atomic snapshots bind file bytes, layout, format version and project slot" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-state")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let history = sample_history(temp.path())
+        let dir = temp.join("incremental")?
+        let path = "$dir/${history.slot}.json"
+        assert store_snapshot(history)?
+        assert read_snapshot(mut history)? == "loaded" && history.prior == history.next
+        assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.lstat(dir)?.mode & 0o777 == 0o700
+        let first = std.sys.Fs.read_text(path)?
+        for bad in ["{", "{}", "$first ", first.replace(sha256("first"), sha256("wrong")), first.replace("app:build", "app:test"),
+            first.replace(sha256("aggregate"), sha256("stale")), first.replace("\"steps\":[]", "\"steps\":[9]")] {
+            std.sys.write_text(path, bad)?
+            assert read_snapshot(mut history)? == "invalid"
+        }
+        std.sys.write_text(path, first.replace("\"version\":1", "\"version\":0"))?
+        assert read_snapshot(mut history)? == "incompatible"
+        assert store_snapshot(history)? && read_snapshot(mut history)? == "loaded"
+        let other = sample_history(temp.path())
+        other.slot = sha256("another project")
+        std.sys.Fs.rename(path, "$dir/${other.slot}.json")?
+        assert read_snapshot(mut other)? == "invalid"
+    }
+}
+
+test "an interrupted replacement leaves the complete snapshot intact" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-state")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let history = sample_history(temp.path())
+        assert store_snapshot(history)?
+        let previous = history.next.clone()
+        history.next.files[0].digest = sha256("next")
+        let path = temp.join("incremental/.pending-one")?
+        std.sys.write_text(path, "incomplete")?
+        save_history(mut history)
+        assert !history.stats.stored && read_snapshot(mut history)? == "loaded"
+        assert history.prior == previous && std.sys.Fs.read_text(path)? == "incomplete"
+        history.run_id = "two"
+        save_history(mut history)
+        assert history.stats.stored && read_snapshot(mut history)? == "loaded"
+        assert history.prior == history.next
+    }
+}
+
+test "a link, pipe or foreign directory disables snapshot access without touching its contents" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-state")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let history = sample_history(temp.path())
+        let dir = temp.join("incremental")?
+        let path = "$dir/${history.slot}.json"
+        let outside = temp.join("outside")?
+        std.sys.write_text(outside, "unrelated")?
+        private_directory(dir)?
+        std.sys.Fs.symlink(outside, path)?
+        assert read_snapshot(mut history)? == "unavailable" && !store_snapshot(history)?
+        assert std.sys.Fs.read_text(outside)? == "unrelated" && std.sys.Fs.read_link(path)? == outside
+        std.sys.Fs.remove(path)?
+        call("mkfifo", [path.clone()])?
+        assert read_snapshot(mut history)? == "unavailable" && !store_snapshot(history)?
+        std.sys.Fs.rename(dir, temp.join("foreign")?)?
+        std.sys.Fs.symlink(temp.join("foreign")?, dir)?
+        assert read_snapshot(mut history)? == "unavailable" && (try store_snapshot(history)).is_err()
+        assert std.sys.Fs.lstat(path)?.kind == .Other
+    }
+}

@@ -1,0 +1,11 @@
+namespace demo.left
+
+pub fn score() -> u64 { demo.score.value() }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${score()}\n")?
+}
+
+test "the left score is positive" {
+    assert score() > 0
+}

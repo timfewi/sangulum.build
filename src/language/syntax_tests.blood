@@ -34,7 +34,7 @@ test "a target keeps its values in the order of the text" {
     let app = source.targets[0]
     assert app.name.value == "app"
     assert app.rule.value == "blood-program"
-    assert app.entry.value == "demo.app.main"
+    assert app.entry is .Some(entry) && entry.value == "demo.app.main"
     assert values(app.inputs) == ["package.blood", "src/app.blood"]
     assert values(app.tests) == ["src/app.blood"]
     assert values(app.outputs) == ["build/app"]
@@ -76,7 +76,7 @@ test "strings follow the rules of JSON" {
     assert_fault("target a { rule \"unfinished", "rule ", "rule", "the string has no closing quote")
 }
 
-test "every field is required once" {
+test "a program requires every core field once" {
     for line in VALID.split("\n") {
         if !line.starts_with("    ") { continue }
         let field = line.trim().split(" ")[0]
@@ -89,7 +89,7 @@ test "every field is required once" {
 }
 
 test "unknown and misplaced words are refused" {
-    let allowed = "allowed are rule, profile, entry, inputs, tests, outputs, needs"
+    let allowed = "allowed are rule, profile, native, entry, inputs, tests, outputs, needs"
     assert_edit("needs [", "deps [", "outputs [\"build/app\"]\n    ", "", "unknown field `deps`, $allowed")
     assert_fault("target a { Rule \"x\" }", "{ ", "", "unknown field `Rule`, $allowed")
     assert_fault("target a { \"rule\" }", "{ ", "", "expected a field or `}`, found `\"`")
@@ -246,6 +246,17 @@ test "quoted text is short and harmless" {
     let long = ""
     for _ in 0..150 { long.push("é") }
     assert quote(long) == "`${long[..200]}...`"
+}
+
+test "native may be absent and stands behind the profile" {
+    assert !parse(VALID)?.targets[0].native.present
+    let native = "    // The driver includes a header.\n    native [\"c\", \"sqlite3\"]\n"
+    let source = VALID.replace("    entry", "    profile \"dev\"\n$native    entry")
+    assert values(parse(source)?.targets[0].native) == ["c", "sqlite3"]
+    assert format(parse(source)?) == source
+    assert format(parse(VALID.replace("}\n", "$native    profile \"dev\"\n}\n"))?) == source
+    assert_fault(source.replace("    entry", "    native []\n    entry"), "\"sqlite3\"]\n    ", "native", "the field appears twice")
+    assert_fault("target a { native \"c\" }", "native ", "native", "expected `[`, found `\"`")
 }
 
 test "a profile may be absent and stands behind the rule" {

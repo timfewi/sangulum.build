@@ -1,0 +1,161 @@
+/// Pure incremental planning. The executor supplies current byte digests
+/// and tool identities. Nothing here opens files or authorizes a cache hit.
+namespace sangulum_build.incremental
+
+@derive(Eq, Show, std.Json)
+pub struct File {
+    pub path: str,
+    pub digest: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Node {
+    pub id: str,
+    /// The rule expansion, including selected paths, argv and dependencies.
+    pub shape: str,
+    /// An empty identity is never reusable.
+    pub recipe: str,
+    /// Aggregate of the selected file names and byte digests.
+    pub inputs: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Snapshot {
+    pub layout: sangulum_build.graph.Layout = sangulum_build.graph.Layout {},
+    pub files: Vec<File> = [],
+    pub nodes: Vec<Node> = [],
+    /// Consumers by plan position. Also used by the execution queue.
+    pub users: Vec<Vec<u64>> = [],
+}
+
+/// Counts describe planning work, independent of executions and cache hits.
+@derive(Eq, Show, std.Json)
+pub struct Changes {
+    pub reverse_reused: bool = false,
+    pub changed_files: u64 = 0,
+    pub invalidated: Vec<str> = [],
+    pub reused: Vec<str> = [],
+    pub removed: Vec<str> = [],
+}
+
+pub fn invalid_plan() -> sangulum_build.Problem {
+    sangulum_build.problem("invalid_plan", "each action must have a unique ID and follow all its prerequisites")
+}
+
+/// Check the saved reverse edges against every forward edge, including
+/// the order and multiplicity. A partial record is never a schedule.
+priv fn matches(actions: Vec<sangulum_build.graph.Action>, users: Vec<Vec<u64>>) -> bool {
+    if users.len() != actions.len() { return false }
+    // Validate in plan order without quadratic searches at wide joins.
+    let cursor = Vec.filled(actions.len(), 0u64)
+    let positions: Map<str, u64> = Map.new()
+    for at in 0..actions.len() {
+        let action = actions[at]
+        if positions.contains(action.id) { return false }
+        for need in action.needs {
+            let .Some(parent) = positions.lookup(need) else { return false }
+            if users[parent].get_cloned(cursor[parent]) != .Some(at) { return false }
+            cursor[parent] += 1
+        }
+        positions.insert(action.id.clone(), at)
+    }
+    for i in 0..users.len() {
+        if cursor[i] != users[i].len() { return false }
+    }
+    true
+}
+
+pub fn reverse(actions: Vec<sangulum_build.graph.Action>) -> Vec<Vec<u64>> fails { sangulum_build.Problem } {
+    let users: Vec<Vec<u64>> = Vec.filled(actions.len(), [])
+    let positions: Map<str, u64> = Map.new()
+    for at in 0..actions.len() {
+        let action = actions[at]
+        if positions.contains(action.id) { fail invalid_plan() }
+        for need in action.needs {
+            let .Some(parent) = positions.lookup(need) else { fail invalid_plan() }
+            users[parent].push(at)
+        }
+        positions.insert(action.id.clone(), at)
+    }
+    users
+}
+
+priv fn digest(text: str) -> str { std.text.to_hex(std.crypto.sha256(text).to_vec()) }
+
+/// Same canonical path and digest pairs for cold planning, native flags
+/// and the artifact index. Each file has already been hashed exactly once.
+pub fn input_key(paths: Vec<str>, hashes: Map<str, str>) -> Option<str> {
+    let inputs: Vec<str> = []
+    for path in paths {
+        let .Some(hash) = hashes.lookup(path) else { return .None }
+        inputs.push(path.clone())
+        inputs.push(hash)
+    }
+    .Some(digest(std.json.encode(inputs)))
+}
+
+/// Compare file contents by name, never by mtime, inode or file size.
+/// Record each path only once, in first-use order within this plan.
+priv fn compare_files(actions: Vec<sangulum_build.graph.Action>, hashes: Map<str, str>, prior: Vec<File>,
+    mut files: Vec<File>) -> Set<str> fails { sangulum_build.Problem } {
+    let old: Map<str, str> = Map.new()
+    for file in prior { old.insert(file.path.clone(), file.digest.clone()) }
+    let seen: Set<str> = Set.new()
+    let changed: Set<str> = Set.new()
+    for action in actions {
+        for path in action.inputs {
+            if !seen.insert(path.clone()) { continue }
+            let .Some(hash) = hashes.lookup(path) else { fail sangulum_build.problem("invalid_plan", "missing input digest for `$path`") }
+            if old.lookup(path) != .Some(hash.clone()) { let _ = changed.insert(path.clone()) }
+            files.push(File { path: path.clone(), digest: hash })
+        }
+    }
+    for file in prior {
+        if !seen.contains(file.path) { let _ = changed.insert(file.path.clone()) }
+    }
+    changed
+}
+
+/// Reuse only the derived computation for an unchanged action. Walk the
+/// reverse graph in topological order so each invalidation propagates
+/// exactly once. Test verdicts are gates, never compiler inputs.
+pub fn evaluate(actions: Vec<sangulum_build.graph.Action>, hashes: Map<str, str>, recipes: Map<str, str>,
+    prior: Snapshot, move layout: sangulum_build.graph.Layout) -> (Snapshot, Changes) fails { sangulum_build.Problem } {
+    let changes = Changes { reverse_reused: matches(actions, prior.users) }
+    let users = if changes.reverse_reused { prior.users.clone() } else { reverse(actions)? }
+    let snapshot = Snapshot { layout, users }
+    let changed = compare_files(actions, hashes, prior.files, mut snapshot.files)?
+    changes.changed_files = changed.len()
+    let old: Map<str, u64> = Map.new()
+    for i in 0..prior.nodes.len() { old.insert(prior.nodes[i].id.clone(), i) }
+    let retained = Vec.filled(prior.nodes.len(), false)
+    let dirty = Vec.filled(actions.len(), false)
+    for at in 0..actions.len() {
+        let action = actions[at]
+        let shape = digest(std.json.encode(action))
+        let recipe = recipes.lookup(action.target) ?? ""
+        let inputs = ""
+        if old.lookup(action.id) is .Some(i) {
+            retained[i] = true
+            let node = prior.nodes[i]
+            if !dirty[at] && !recipe.is_empty() && node.recipe == recipe && node.shape == shape
+                && !(action.inputs.any { path => changed.contains(path) }) {
+                inputs = node.inputs.clone()
+            }
+        }
+        if inputs.is_empty() {
+            changes.invalidated.push(action.id.clone())
+            inputs = input_key(action.inputs, hashes) ?? fail invalid_plan()
+            if action.kind == .Build {
+                for user in snapshot.users[at] { dirty[user] = true }
+            }
+        } else {
+            changes.reused.push(action.id.clone())
+        }
+        snapshot.nodes.push(Node { id: action.id.clone(), shape, recipe, inputs })
+    }
+    for i in 0..prior.nodes.len() {
+        if !retained[i] { changes.removed.push(prior.nodes[i].id.clone()) }
+    }
+    (snapshot, changes)
+}

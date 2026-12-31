@@ -177,7 +177,12 @@ test "a waiting request can leave and survivors take over a killed build exactly
         let waiter = consumer(dir, project, 2)?
         defer waiter.abort()
         let key = "${project.home}/jobs/build-"
-        sangulum_build.workspace.await() { at_job(waiter, key) }
+        // A producer is holding the key for core:build but the second
+        // slot is free. Both requests can run their later tests now.
+        sangulum_build.workspace.await() {
+            let lines = (std.sys.Fs.read_text(project.log) ?? "").lines()
+            at_job(waiter, key) && lines.filter { line => line == "--frozen test --json src/parser.blood" }.len() == 2
+        }
         std.sys.Process.kill(waiter.pid().to_u64(), 15)?
         assert waiter.wait_within(5000000000)? == .Some(.Code(143))
         assert sangulum_build.workspace.list_runs(project.home)?.len() == 1

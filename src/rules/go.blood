@@ -1,4 +1,4 @@
-/// One main package in a module rooted at the manifest. Go resolves imports from
+/// Go programs, archives and standalone tests resolve imports from
 /// the staged module, its declared vendor tree and the local standard library.
 namespace sangulum_build.rules
 
@@ -19,27 +19,26 @@ priv fn go_package(path: str) -> str {
     if dir.is_empty() || dir == "." { "." } else { "./$dir" }
 }
 
-/// Native package inputs that a CGo build can pick up alongside Go files.
-pub fn native_source_name(name: str) -> bool {
-    name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".s") || name.ends_with(".S") || name.ends_with(".syso")
-}
+/// Prebuilt objects and SWIG interfaces, which only Go picks up.
+pub fn is_go_native_source(name: str) -> bool { name.ends_with(".syso") || name.ends_with(".swig") || name.ends_with(".swigcxx") }
 
+/// With C, Go also picks up native files beside its own sources.
 priv fn go_source(path: str, native: bool = false) -> bool {
     let file = std.path.file_name(path) ?? ""
     if file.starts_with(".") || file.starts_with("_") { return false }
-    file.ends_with(".go") || (native && native_source_name(file))
+    file.ends_with(".go") || native && (is_c_source(file) || is_go_native_source(file))
 }
 
 priv fn check_go_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
-    if !go_entry(target.entry) {
+    if declared.entry is .Some(entry) && !go_entry(target.entry) {
         let reason = "expected a local Go package such as `.` or `./cmd/app`, found ${sangulum_build.language.quote(target.entry)}"
-        fail sangulum_build.manifest.fault(declared, "entry", declared.entry.start, reason)
+        fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
     }
     if !target.inputs.contains("go.mod") {
         fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list `go.mod` at the project root for the Go module")
     }
-    if !(target.inputs.any { path => go_source(path) && !path.ends_with("_test.go") && go_package(path) == target.entry }) {
+    if target.role != .Test && !(target.inputs.any { path => go_source(path) && !path.ends_with("_test.go") && go_package(path) == target.entry }) {
         let reason = "list a non-test `.go` source of `${target.entry}` in `inputs`"
         fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
     }
@@ -49,12 +48,12 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
         if !go_source(file) || !file.ends_with("_test.go") || !go_entry(go_package(file)) {
             fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label must be a `*_test.go` file in a local Go package")
         }
-        if !target.inputs.contains(file) {
+        if !listed(target.inputs, file) {
             fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label is missing in `inputs`")
         }
     }
     for item in declared.inputs.items {
-        if item.value.ends_with("_test.go") && !target.tests.contains(item.value) {
+        if item.value.ends_with("_test.go") && !listed(target.tests, item.value) {
             let reason = "list ${sangulum_build.language.quote(item.value)} in `tests` as well"
             fail sangulum_build.manifest.fault(declared, "inputs", item.start, reason)
         }
@@ -63,9 +62,10 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
 
 priv fn go_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     let words: Vec<str> = ["go", if kind == .Build { "build" } else { "test" }, "-mod=vendor", "-trimpath", "-buildvcs=false"]
-    if target.rule == .CgoProgram { words.push("-tags=libsqlite3") }
+    if target.native.sqlite3 { words.push("-tags=libsqlite3") }
     if kind == .Build {
-        words.append_cloned(["-buildmode=exe", "-o", target.outputs[0].clone(), target.entry.clone()])
+        let mode = if target.role == .Library { "-buildmode=archive" } else { "-buildmode=exe" }
+        words.append_cloned([mode, "-o", target.outputs[0].clone(), target.entry.clone()])
     } else {
         words.append_cloned(["-count=1", "-json"])
         let packages: Set<str> = Set.new()

@@ -167,16 +167,18 @@ priv fn deliver_object(store: ObjectStore, digest: str, target: str) -> bool nee
     let .Some(found) = read_object(store, digest)? else { return false }
     let ObjectRead { file, bytes } = move found
     defer std.sys.Fs.close_quiet(move file)
-    write_executable(target, bytes.view_of())?
+    write_copy(target, bytes.view_of(), true)?
     true
 }
 
-priv fn write_executable(target: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let copy = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, 0o700)?
+priv fn write_copy(target: str, bytes: [u8], executable: bool, stable: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mode: u32 = if executable { 0o700 } else { 0o600 }
+    let copy = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, mode)?
     errdefer std.sys.Fs.remove(target) ?? ()
     try {
-        if std.sys.Fs.stat_fd(copy)?.mode & 0o700 != 0o700 { fail std.sys.io(.Invalid, target) }
+        if std.sys.Fs.stat_fd(copy)?.mode & 0o777 != mode { fail std.sys.io(.Invalid, target) }
         std.sys.Fs.write_all(copy, bytes)?
+        if stable { std.sys.Fs.sync(copy, .Stable)? }
     } catch { error => {
         std.sys.Fs.close_quiet(move copy)
         fail error

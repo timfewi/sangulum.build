@@ -152,6 +152,26 @@ test "all actions of a request see the files as they were when it began" {
     }
 }
 
+test "both real self-build actions have closed inputs including staged fixtures" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-self")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(".")?)?
+        let actions = sangulum_build.graph.expand(graph, "sangulum-lang")?
+        provide { std.sys.Env.Overlay(with_home(temp.path())?) } {
+            let run = open(".", graph.manifest.targets, actions)?
+            defer run.close()?
+            let builds: Vec<str> = []
+            for action in actions {
+                if action.kind != .Build { continue }
+                assert closed_blood_inputs(action, run.files)
+                builds.push(action.target.clone())
+            }
+            assert builds == ["sangulum", "sangulum-lang"]
+        }
+    }
+}
+
 test "a link in the commit redirects neither an input nor an output" {
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -1300,7 +1320,7 @@ test "a command has exactly the environment of the recipe" {
                 match source {
                     .ToolPath => assert Option.Some(value.clone()) == std.sys.Env.var("SANGULUM_BLOOD_V1_PATH"),
                     .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
-                    .GoCache | .NativeFlags | .CCache | .Workspace => assert false,
+                    .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
                     .Fixed(fixed) => assert value == fixed,
                 }
@@ -1352,7 +1372,7 @@ test "fingerprints use the actual pinned tools of a workspace or decline reuse" 
             assert plan[0].kind == .Build && plan[1].kind == .Test
             assert fingerprint(run, plan[1], completed).is_none()
             let key = fingerprint(run, plan[0], completed)
-            let tools = run.tools.get(.BloodProgram)?
+            let tools = run.tools.get(sangulum_build.manifest.Toolset { rule: .BloodProgram })?
             let store_path = tools.path.split(":").all { dir => dir.starts_with("/nix/store/") }
             if tools.compiler.starts_with("/nix/store/") && store_path {
                 assert key.is_some()

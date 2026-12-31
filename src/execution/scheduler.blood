@@ -1,0 +1,44 @@
+/// Order ready actions by their position in the deterministic plan. Only
+/// completion of the last prerequisite can enqueue a dependent.
+namespace sangulum_build.verify
+
+priv struct Queue {
+    ready: std.BinaryHeap<std.Reverse<u64>>,
+    users: Vec<Vec<u64>>,
+    remaining: Vec<u64>,
+    blocked: Vec<bool>,
+    retried: Vec<bool>,
+}
+
+/// The same checked reverse index drives invalidation and readiness.
+priv fn ready_queue(actions: Vec<sangulum_build.graph.Action>, move users: Vec<Vec<u64>>) -> Queue {
+    let count = actions.len()
+    let queue = Queue {
+        ready: std.BinaryHeap.new<std.Reverse<u64>>(), users,
+        remaining: [], blocked: Vec.filled(count, false), retried: Vec.filled(count, false),
+    }
+    for at in 0..count {
+        let n = actions[at].needs.len()
+        queue.remaining.push(n)
+        if n == 0 { queue.ready.push(std.Reverse.new(at)) }
+    }
+    queue
+}
+
+priv fn next_ready(mut queue: Queue) -> Option<u64> {
+    let .Some(next) = queue.ready.pop() else { return .None }
+    .Some(next.into_inner())
+}
+
+priv fn retry_action(mut queue: Queue, at: u64) {
+    queue.retried[at] = true
+    queue.ready.push(std.Reverse.new(at))
+}
+
+priv fn finish_action(mut queue: Queue, at: u64, succeeded: bool) {
+    for user in queue.users[at] {
+        queue.remaining[user] -= 1
+        if !succeeded { queue.blocked[user] = true }
+        if queue.remaining[user] == 0 { queue.ready.push(std.Reverse.new(user)) }
+    }
+}

@@ -1,0 +1,5 @@
+namespace demo.contract
+
+test "the second score is twice the first" {
+    assert demo.right.score() == 2 * demo.left.score()
+}

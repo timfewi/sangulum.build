@@ -18,9 +18,9 @@ priv fn example() -> Example {
     let completed: Map<str, sangulum_build.verify.Artifact> = Map.new()
     completed.insert("lib:build", sangulum_build.verify.Artifact { path: "build/lib", sha256: sha256("library") })
     let settings = Recipe {
-        rule: .BloodProgram,
+        toolset: sangulum_build.manifest.Toolset { rule: .BloodProgram },
         tools: ["blood", "clang", "env", "sh"], platform: ["Linux", "6", "x86_64"],
-        environment: declared_environment(Tools { rule: .BloodProgram, path: "/tools", compiler: "/tools/clang", env: "/tools/env" }),
+        environment: declared_environment(Tools { toolset: sangulum_build.manifest.Toolset { rule: .BloodProgram }, path: "/tools", compiler: "/tools/clang", env: "/tools/env" }),
     }
     Example { action, files, completed, settings }
 }
@@ -190,9 +190,9 @@ test "Go fingerprints require the right toolchain, module, source bytes and envi
     item.files.insert("go.mod", std.bytes.Bytes.from_vec(std.bytes.of_str("module example.org/app\n")))
     item.files.insert("main.go", std.bytes.Bytes.from_vec(std.bytes.of_str("package main\nfunc main() {}\n")))
     assert fingerprint_of(item).is_none()
-    item.settings.rule = .GoProgram
+    item.settings.toolset = sangulum_build.manifest.Toolset { rule: .GoProgram }
     item.settings.tools = ["go", "env"]
-    item.settings.environment = declared_environment(Tools { rule: .GoProgram, path: "/tools", compiler: "", env: "/tools/env" })
+    item.settings.environment = declared_environment(Tools { toolset: item.settings.toolset, path: "/tools", compiler: "", env: "/tools/env" })
     assert item.settings.environment.contains("go_compilation_cache")
     assert !item.settings.environment.contains("BLOOD_CC")
     let .Some(before) = fingerprint_of(item) else { assert false; return }

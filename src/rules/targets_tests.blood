@@ -1,0 +1,114 @@
+namespace sangulum_build.rules
+
+test "a shared library is checked once and private test inputs stay behind the gate" {
+    provide { std.sys.SystemFs } {
+        let project = "fixtures/libraries"
+        let manifest = sangulum_build.manifest.load(project)?
+        sangulum_build.manifest.check_inputs(project, manifest)?
+        sangulum_build.undeclared.check(project, manifest)?
+        let graph = sangulum_build.graph.resolve(move manifest)?
+        let actions = sangulum_build.graph.expand(graph, "suite")?
+        assert actions.map { a => a.id.clone() } == [
+            "calc:build", "calc-tests:test", "left:test", "right:test", "score:build", "left:build", "right:build", "suite:test",
+        ]
+        assert actions[0].command == ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-buildmode=archive", "-o", "build/calc.a", "./calc"]
+        assert actions[1].needs == ["calc:build"]
+        assert actions[1].inputs == ["calc/calc.go", "calc/calc_test.go", "go.mod"]
+        assert actions[4].command == ["blood", "--frozen", "check"] && actions[4].outputs.is_empty()
+        for i in 5..7 {
+            assert actions[i].needs == ["score:build"]
+            assert actions[i].inputs.contains("src/score.blood")
+        }
+        let suite = actions[7]
+        assert suite.outputs.is_empty() && suite.command == ["blood", "--frozen", "test", "src/contract_tests.blood"]
+        assert suite.needs == ["calc-tests:test", "left:build", "left:test", "right:build", "right:test"]
+        assert suite.inputs == ["package.blood", "package.lock", "src/contract_tests.blood", "src/left.blood", "src/right.blood", "src/score.blood"]
+    }
+}
+
+priv const LIBRARY: str = r#"target lib {
+    rule "blood-library"
+    inputs ["package.blood", "package.lock", "src/lib.blood"]
+    // An empty test list adds no test action.
+    tests []
+    // Keep the check.
+    outputs []
+    needs []
+}
+
+target suite {
+    rule "blood-test"
+    inputs ["package.blood", "package.lock", "src/test.blood"]
+    tests ["src/test.blood"]
+    // Only the gate.
+    needs [lib]
+}
+"#
+
+test "the formatter keeps optional empty lists, absent fields and every comment" {
+    assert sangulum_build.language.format(sangulum_build.language.parse(LIBRARY)?) == LIBRARY
+    let manifest = sangulum_build.manifest.parse(LIBRARY)?
+    let graph = sangulum_build.graph.resolve(move manifest)?
+    let actions = sangulum_build.graph.expand(graph, "suite")?
+    assert actions.len() == 2 && actions[1].needs == ["lib:build"]
+    assert actions.all { action => action.outputs.is_empty() }
+}
+
+test "a Blood library can export an archive and attach its own tests" {
+    let text = LIBRARY.replace("outputs []", "profile \"release\" outputs [\"build/lib.a\"]").replace("tests []", "tests [\"src/lib.blood\"]")
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(text)?)?
+    let actions = sangulum_build.graph.expand(graph, "suite")?
+    assert actions[0].command == ["blood", "--frozen", "build", "--release", "--emit", "staticlib", "-o", "build/lib.a"]
+    assert actions[1].id == "lib:test" && actions[2].needs == ["lib:build", "lib:test"]
+}
+
+test "a standalone test with SQLite and its archive use the native settings" {
+    let source = r#"target native {
+    rule "go-library" native ["c", "sqlite3"] entry "." inputs ["go.mod", "lib.go", "lib.c", "lib.h"] outputs ["build/lib.a"] needs []
+}
+target suite {
+    rule "go-test" native ["c", "sqlite3"] inputs ["go.mod", "lib_test.go"] tests ["lib_test.go"] outputs [] needs [native]
+}"#
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
+    let actions = sangulum_build.graph.expand(graph, "suite")?
+    assert actions.len() == 2 && actions[0].command.contains("-buildmode=archive")
+    assert actions[1].command.contains("-count=1") && actions[1].outputs.is_empty()
+    for action in actions {
+        assert action.inputs.contains("lib.h") && action.command.contains("-tags=libsqlite3")
+    }
+    let .Err(error) = try sangulum_build.manifest.parse(source.replace("entry \".\"", "")) else { assert false; return }
+    assert error.message.contains("missing field `entry`")
+}
+
+test "invalid target roles say how to repair the declaration" {
+    for (from, to, reason) in [
+        ("blood-library", "blood-program", "missing field `entry`"),
+        ("tests []", "entry \"lib.main\"", "remove `entry`"),
+        ("outputs []", "outputs [\"a\", \"b\"]", "one output for a static archive"),
+        ("tests []", "profile \"release\"", "remove the field"),
+        (", \"src/lib.blood\"", "", "list a Blood source for the library"),
+        ("needs [lib]", "entry \"app.main\" needs [lib]", "remove `entry`"),
+        ("needs [lib]", "outputs [\"build/test\"] needs [lib]", "remove `outputs`"),
+        ("needs [lib]", "profile \"dev\" needs [lib]", "remove the field"),
+        ("tests [\"src/test.blood\"]", "tests []", "expected at least one path"),
+        ("tests [\"src/test.blood\"]", "", "missing field `tests`"),
+    ] {
+        let .Err(error) = try sangulum_build.manifest.parse(LIBRARY.replace(from, to)) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.starts_with("BUILD.sangulum:") && error.message.contains(reason)
+    }
+}
+
+test "thousands of unsorted test inputs keep exact names and reject a near match" {
+    let names = Vec.from_fn(2000) { i => "pkg/case_${12000 - i}_test.go" }
+    let inputs = names.clone()
+    inputs.push("go.mod")
+    let source = "target suite { rule \"go-test\" inputs ${std.json.encode(inputs)} tests ${std.json.encode(names)} needs [] }"
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
+    let actions = sangulum_build.graph.expand(graph, "suite")?
+    inputs.sort()
+    assert actions.len() == 1 && actions[0].inputs == inputs
+    assert actions[0].command.filter { word => word == "./pkg" }.len() == 1
+    let broken = source.replace("tests [\"pkg/case_12000_test.go\"", "tests [\"pkg/case_120001_test.go\"")
+    let .Err(error) = try sangulum_build.manifest.parse(broken) else { assert false; return }
+    assert error.message.contains("`pkg/case_120001_test.go` is missing in `inputs`")
+}

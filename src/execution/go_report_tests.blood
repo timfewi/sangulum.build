@@ -5,14 +5,15 @@ priv fn event(action: str, name: str = "", package: str = "example.org/hello") -
 }
 
 priv fn go_step(events: Vec<str>, exit_code: i64 = 0, packages: Vec<str> = ["."]) -> Step
-    needs { std.sys.Stdio } fails { sangulum_build.Problem } {
+    fails { sangulum_build.Problem } {
     let action = sangulum_build.graph.Action {
         id: "hello:test", target: "hello", kind: .Test, needs: [], inputs: [], outputs: [],
         command: ["go", "test", "-count=1", "-json"],
     }
     action.command.append_cloned(packages)
     let stdout = std.bytes.Bytes.from_vec(std.bytes.of_str(std.text.join(events, "\n")))
-    judge(.GoProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] })?
+    let lines: Vec<str> = []
+    judge(.GoProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] }, mut lines)?
 }
 
 test "Go compiler diagnostics can precede fresh tests but never prove a test or hide a build failure" {

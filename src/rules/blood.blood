@@ -1,4 +1,4 @@
-/// The rule `blood-program`: one runnable Blood program and the tests of its own files.
+/// Blood programs, libraries and standalone test suites.
 namespace sangulum_build.rules
 
 /// The files that Blood reads for every program of a single package. It runs without a lock, but reads one
@@ -28,9 +28,9 @@ pub fn hidden_input(project: str, target: sangulum_build.manifest.Target) -> Opt
 
 priv fn check_blood_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
-    if !is_entry(target.entry) {
+    if declared.entry is .Some(entry) && !is_entry(target.entry) {
         let reason = "expected a dotted Blood path such as `app.main`, found ${sangulum_build.language.quote(target.entry)}"
-        fail sangulum_build.manifest.fault(declared, "entry", declared.entry.start, reason)
+        fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
     }
     if in_workspace(target) {
         if !(target.inputs.any { file => file == "package.blood" || file.ends_with("/package.blood") }) {
@@ -45,6 +45,10 @@ priv fn check_blood_program(declared: sangulum_build.language.Declaration, targe
             fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
         }
     }
+    if target.role == .Library && !(target.inputs.any { path => path.ends_with(".blood")
+        && !((std.path.file_name(path) ?? "") is "package.blood" | "workspace.blood") }) {
+        fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list a Blood source for the library")
+    }
     for file in declared.tests.items {
         if test_fault(file.value, target.inputs) is .Some(reason) {
             fail sangulum_build.manifest.fault(declared, "tests", file.start, "${sangulum_build.language.quote(file.value)} $reason")
@@ -58,7 +62,7 @@ priv fn test_fault(file: str, inputs: Vec<str>) -> Option<str> {
     if (std.path.file_name(file) ?? "") is "package.blood" | "workspace.blood" {
         return .Some("describes a package and holds no tests")
     }
-    if !inputs.contains(file) { return .Some("is missing in `inputs`") }
+    if !listed(inputs, file) { return .Some("is missing in `inputs`") }
     .None
 }
 
@@ -80,6 +84,8 @@ priv fn profile_flag(profile: sangulum_build.manifest.Profile) -> str {
 
 priv fn blood_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     match kind {
+        .Build if target.role == .Library && target.outputs.is_empty() => ["blood", "--frozen", "check"],
+        .Build if target.role == .Library => ["blood", "--frozen", "build", profile_flag(target.profile), "--emit", "staticlib", "-o", target.outputs[0].clone()],
         .Build => ["blood", "--frozen", "build", target.entry.clone(), profile_flag(target.profile), "-o", target.outputs[0].clone()],
         .Test => {
             let words: Vec<str> = ["blood", "--frozen", "test"]

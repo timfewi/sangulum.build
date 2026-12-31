@@ -19,7 +19,8 @@ pub fn format(source: Source) -> str {
         out.push("target ${target.name.value} {\n")
         push_text(mut out, "rule", target.rule)
         if target.profile is .Some(profile) { push_text(mut out, "profile", profile) }
-        push_text(mut out, "entry", target.entry)
+        push_list(mut out, "native", target.native, INDENT) { item => std.json.encode(item) }
+        if target.entry is .Some(entry) { push_text(mut out, "entry", entry) }
         push_list(mut out, "inputs", target.inputs, INDENT) { item => std.json.encode(item) }
         push_list(mut out, "tests", target.tests, INDENT) { item => std.json.encode(item) }
         push_list(mut out, "outputs", target.outputs, INDENT) { item => std.json.encode(item) }
@@ -55,6 +56,7 @@ priv fn push_text(mut out: str, field: str, text: Text) {
 /// Writes a list on one line if it is short and nothing in it has a comment.
 priv fn push_list(mut out: str, field: str, list: List, indent: str, encode: (str) -> str) {
     push_comments(mut out, list.comments, indent)
+    if !list.present { return }
     let items = list.items.map { item => encode(item.value) }
     let line = "$indent$field [${std.text.join(items, ", ")}]"
     let has_comment = !list.trailing.is_empty() || list.items.any { item => !item.comments.is_empty() }

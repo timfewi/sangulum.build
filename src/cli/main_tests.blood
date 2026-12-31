@@ -82,6 +82,8 @@ test "an unknown operation is a usage error" {
 }
 
 test "an unknown option is a usage error that names the operation" {
+    assert_usage(invoke(["plan", "app", "--stats", "--json"])?, "plan", "operation `plan` does not accept `--stats`")
+    assert_usage(invoke(["verify", "app", "--stats", "--stats", "--json"])?, "verify", "repeated option `--stats`")
     assert_usage(invoke(["--bogus", "plan", "app", "--json"])?, "plan", "unknown option `--bogus`")
     for option in ["-", "--", "-j", "--project=/work", "--JSON"] {
         assert_usage(invoke(["plan", "app", option.clone(), "--json"])?, "plan", "unknown option `$option`")

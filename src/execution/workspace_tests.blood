@@ -304,7 +304,7 @@ test "cache, job and output directories cannot contain a project or its Git meta
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
-        for name in ["index", "objects", "jobs", "outputs", "go-cache"] {
+        for name in ["index", "objects", "jobs", "outputs", "go-cache", "cgo-cache", "ccache", "incremental"] {
             let home = temp.join("state-$name")?
             let project = "$home/$name/project"
             write(project, "input", "source")?
@@ -426,7 +426,7 @@ test "Go setup errors name its own tool path and need no Blood settings" {
             ("/tools", "no entry of SANGULUM_GO_V1_PATH has the program `env`, got `/tools`"),
         ] {
             std.sys.Env.Test.set("SANGULUM_GO_V1_PATH", path)
-            let .Err(error) = try find_tools(.GoProgram) else { assert false; return }
+            let .Err(error) = try find_tools(sangulum_build.manifest.Toolset { rule: .GoProgram }) else { assert false; return }
             assert error.code == "usage" && error.message == message
         }
     }

@@ -1,0 +1,48 @@
+namespace sangulum_build.graph
+
+test "reuse is identical to clean expansion and invalid positions cannot change a plan" {
+    let graph = graph_of([("a", []), ("b", ["a"]), ("c", ["a"]), ("d", ["b", "c"])])?
+    let cold = prepare(graph, "d", Layout {})?
+    assert !cold.sources_reused && !cold.order_reused
+    let warm = prepare(graph, "d", cold.layout.clone())?
+    assert warm.sources_reused && warm.order_reused && warm.actions == cold.actions
+    let invalid = cold.layout.clone()
+    invalid.sources[0] = invalid.sources[1]
+    invalid.steps[0] = 1000000
+    let repaired = prepare(graph, "d", invalid)?
+    assert !repaired.sources_reused && !repaired.order_reused && repaired.actions == cold.actions
+    let other = graph_of([("a", []), ("b", ["a"]), ("c", ["b"]), ("d", ["c"])])?
+    assert prepare(other, "d", warm.layout.clone())?.actions == expand(other, "d")?
+}
+
+test "a saved source ordering proves both ownership and sorted uniqueness" {
+    let declared: Vec<(str, u64)> = [("b", 9), ("a", 3), ("a", 1)]
+    assert valid_sources(declared, [2, 1, 0])
+    assert !valid_sources(declared, [1, 2, 0])
+    assert !valid_sources(declared, [0, 1, 2])
+    assert !valid_sources(declared, [2, 1])
+    assert !valid_sources(declared, [2, 1, 30])
+}
+
+test "a saved order agrees with the heap on all directed graphs and permutations of three nodes" {
+    for bits in 0..64 {
+        let edges: Vec<Vec<u64>> = [[], [], []]
+        let bit: u64 = 1
+        for a in 0..3 {
+            for b in 0..3 {
+                if a == b { continue }
+                if bits & bit != 0 { edges[a].push(b) }
+                bit *= 2
+            }
+        }
+        let expected = sort_by_needs(edges)
+        for a in 0..3 {
+            for b in 0..3 {
+                for c in 0..3 {
+                    let order: Vec<u64> = [a, b, c]
+                    assert valid_order(edges, order) == (expected == order)
+                }
+            }
+        }
+    }
+}

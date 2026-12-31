@@ -79,6 +79,16 @@ test "missing and mistyped fields are invalid" {
     }
 }
 
+/// Synchronous adapter for a single command.
+priv fn Client.exec(client: Client, branch: Tree, command: Vec<str>, is_held: () -> bool) -> Finished
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let exec = client.start_exec(branch, command, is_held)?
+    defer exec.stop()
+    loop {
+        if client.poll_exec(branch, mut exec, POLL_NS, is_held)? is .Some(done) { return done }
+    }
+}
+
 test "a response for another operation is invalid" {
     let other = edited("\"operation\":\"capabilities\"", "\"operation\":\"list\"")
     assert_invalid(other, "the response is for `list` instead of `capabilities`")

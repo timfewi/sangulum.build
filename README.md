@@ -26,12 +26,21 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.0.2 is still in development and has not reached alpha.**
+> **0.0.3 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
-One manifest can describe [Blood](https://github.com/anomalyco/blood),
-[Go](docs/cli.md#go-programs) and [Go with C and SQLite](docs/cli.md#cgo-and-sqlite).
+Every language uses the same fields, checks and reports, and one manifest can mix them.
+
+| Language | Rules | [C sources](docs/cli.md#native-code) | [SQLite](docs/cli.md#native-code) | Example |
+| --- | --- | --- | --- | --- |
+| [Blood](https://github.com/anomalyco/blood) | `blood-program`, `blood-library`, `blood-test` | `native ["c"]` | No | [hello-blood](examples/hello-blood) |
+| [Go](docs/cli.md#go-programs) | `go-program`, `go-library`, `go-test` | `native ["c"]` | `native ["c", "sqlite3"]` | [hello-go](examples/hello-go) |
+
+The CLI reference lists the remaining [differences](docs/cli.md#languages).
+The [library and test example](docs/cli.md#libraries-and-standalone-tests)
+shares sources between two programs and tests a Go package on its own.
+Try `sangulum plan suite --project fixtures/libraries`.
 
 ## Getting started
 
@@ -67,35 +76,42 @@ $ sangulum affected --changed src/parser.blood --project fixtures/diamond --json
 {"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":[],"reason":"input_changed"}
 ```
 
-### Try an incremental Go build
+### Try an incremental build
 
-The [Go example](examples/hello-go) needs only the standard library.
-Use a fresh private state directory outside the checkout.
+Each language has an example with the same target. They need only the standard
+library of the language. Set `example` to `hello-blood` or `hello-go` and use a
+fresh private state directory outside the checkout.
 
 ```sh
+example=hello-blood
 export SANGULUM_BUILD_HOME="$(mktemp -d)"
-sangulum plan hello --project examples/hello-go --json
-sangulum verify hello --project examples/hello-go --keep-outputs demo
+sangulum plan hello --project "examples/$example" --json
+sangulum verify hello --project "examples/$example" --keep-outputs demo
 "$SANGULUM_BUILD_HOME/outputs/demo/build/hello"
-sangulum verify hello --project examples/hello-go
+sangulum verify hello --project "examples/$example" --stats
 ```
 
 The program prints `Hello, Sangulum!`. The second verification reports
 `hello:build: reused (cache_hit)` and `hello:test: executed (tests_always_run)`.
-Edit `main_test.go` and verify again to rerun tests against the same build.
-Editing `main.go` also rebuilds the executable.
+Edit the main source and verify again to rebuild the executable. An edit of
+`main_test.go` alone reruns the Go tests against the same build. Blood compiles every
+file of its package, so an edit of `src/main_tests.blood` also rebuilds.
+[Incremental planning](docs/cli.md#incremental-planning) keeps the last
+successful input snapshot for each project and target. Add `--stats --json`
+to distinguish planning work, cache hits and fresh commands.
 
-### Try CGo with SQLite
+### Try C and SQLite
 
-The [native example](examples/hello-cgo) reads a C header, embeds a message
+The [native example](examples/hello-sqlite) is a Go program with
+`native ["c", "sqlite3"]`. It reads a C header, embeds a message
 and asks the linked SQLite library for its version. The Nix shell provides
 Clang, SQLite and `ccache` for sharing C objects between workspaces.
 
 ```sh
 export SANGULUM_BUILD_HOME="$(mktemp -d)"
-sangulum verify hello --project examples/hello-cgo --keep-outputs demo
+sangulum verify hello --project examples/hello-sqlite --keep-outputs demo
 "$SANGULUM_BUILD_HOME/outputs/demo/build/hello"
-sangulum verify hello --project examples/hello-cgo
+sangulum verify hello --project examples/hello-sqlite
 ```
 
 The second request reuses the executable and runs the SQLite test again.
