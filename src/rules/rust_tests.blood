@@ -24,7 +24,7 @@ target gate {
 "#
 
 priv fn rust_actions(source: str) -> Vec<sangulum_build.graph.Action> fails { sangulum_build.Problem } {
-    sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")?
+    sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, ["app"])?
 }
 
 priv fn rust_words(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {

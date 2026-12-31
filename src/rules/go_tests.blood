@@ -16,7 +16,7 @@ test "the Go example plans without Blood inputs or a toolchain" {
         let manifest = sangulum_build.manifest.parse_files(files)?
         sangulum_build.manifest.check_inputs(project, manifest, files)?
         let graph = sangulum_build.graph.resolve(move manifest)?
-        let actions = sangulum_build.graph.expand(graph, "hello")?
+        let actions = sangulum_build.graph.expand(graph, ["hello"])?
         assert actions.len() == 2
         assert actions[0].inputs == ["go.mod", "main.go"]
         assert actions[0].command == ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-buildmode=exe", "-o", "build/hello", "."]
@@ -29,16 +29,16 @@ test "Go with SQLite uses its build tag for both commands and keeps native input
     let source = GO.replace("entry", "native [\"sqlite3\", \"c\"] entry").replace("inputs [", "inputs [\"schema.sql\", \"include/value.h\", \"lib/helper.c\", ")
     let manifest = sangulum_build.manifest.parse(source)?
     assert manifest.targets[0].native.names() == ["c", "sqlite3"]
-    let actions = sangulum_build.graph.expand(sangulum_build.graph.resolve(move manifest)?, "app")?
+    let actions = sangulum_build.graph.expand(sangulum_build.graph.resolve(move manifest)?, ["app"])?
     assert actions[0].command == ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-tags=libsqlite3", "-buildmode=exe", "-o", "build/app", "./cmd/app"]
     assert actions[1].command == ["go", "test", "-mod=vendor", "-trimpath", "-buildvcs=false", "-tags=libsqlite3", "-count=1", "-json", "./cmd/app", "./lib"]
     assert actions[0].inputs == ["cmd/app/main.go", "go.mod", "include/value.h", "lib/helper.c", "lib/lib.go", "schema.sql"]
     for path in actions[0].inputs { assert actions[1].inputs.contains(path) }
     for action in actions { assert std.json.encode(action).ends_with(",\"native\":[\"c\",\"sqlite3\"]}") }
-    let plain = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(GO)?)?, "app")?
+    let plain = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(GO)?)?, ["app"])?
     assert !std.json.encode(plain[0]).contains("native")
     let compiled = sangulum_build.manifest.parse(source.replace("\"sqlite3\", ", ""))?
-    let without = sangulum_build.graph.expand(sangulum_build.graph.resolve(move compiled)?, "app")?
+    let without = sangulum_build.graph.expand(sangulum_build.graph.resolve(move compiled)?, ["app"])?
     assert without[0].command == plain[0].command && without[0].native == ["c"]
     let .Err(error) = try sangulum_build.manifest.parse(source.replace("go.mod", "go.sum")) else { assert false; return }
     assert error.code == "invalid_manifest" && error.message.contains("list `go.mod` at the project root")
@@ -54,7 +54,7 @@ test "Go tests select each package once and keep dependency tests separate" {
     needs []
 }"#)
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
-    let actions = sangulum_build.graph.expand(graph, "app")?
+    let actions = sangulum_build.graph.expand(graph, ["app"])?
     assert actions.len() == 4 && actions[0].id == "app:test" && actions[3].id == "app:build"
     assert actions[0].command == ["go", "test", "-mod=vendor", "-trimpath", "-buildvcs=false", "-count=1", "-json", "./cmd/app", "./lib"]
     assert !actions[0].inputs.contains("cmd/other/main_test.go")

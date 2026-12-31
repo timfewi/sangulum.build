@@ -70,18 +70,19 @@ priv fn read_snapshot(mut history: History) -> str needs { std.sys.Fs } fails { 
     "loaded"
 }
 
-pub fn prepare_plan(project: str, graph: sangulum_build.graph.Graph, name: str, start: u64)
+/// The plan for the targets `names`. One target has a state of its own, and all other selections of a project share one.
+pub fn prepare_plan(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, start: u64)
     -> (Vec<sangulum_build.graph.Action>, History)
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { sangulum_build.Problem } {
-    let _ = sangulum_build.graph.find_target(graph, name)?
+    for name in names { let _ = sangulum_build.graph.find_target(graph, name)? }
     let source = std.sys.Fs.resolve(project) catch { error => fail unusable(error) }
     let home = find_root(source, false)?
-    let history = History { home, slot: component([source, name.clone()]) }
+    let history = History { home, slot: component([source, if names.len() == 1 { names[0].clone() } else { "" }]) }
     let status = read_snapshot(mut history) catch {
         std.sys.IoError { kind: .NotFound, .. } => "missing",
         std.sys.IoError { .. } => "unavailable",
     }
-    let plan = sangulum_build.graph.prepare(graph, name, history.prior.layout.clone())?
+    let plan = sangulum_build.graph.prepare(graph, names, history.prior.layout.clone())?
     let sangulum_build.graph.Expansion { actions, layout, sources_reused, order_reused } = move plan
     history.next.layout = layout
     history.stats = Statistics { state: status, sources_reused, order_reused, planning_ns: std.sys.Clock.now() - start }

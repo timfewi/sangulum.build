@@ -125,7 +125,7 @@ test "an action has the commands, files and needs of its target" {
         tests: ["src/app.blood", "src/more.blood"],
         ..target("app", ["lib"], "out/bin/app")
     }
-    let actions = expand(resolve(sangulum_build.manifest.Manifest { targets: [app, lib] })?, "app")?
+    let actions = expand(resolve(sangulum_build.manifest.Manifest { targets: [app, lib] })?, ["app"])?
     let inputs: Vec<str> = ["data.txt", "package.blood", "package.lock", "src/app.blood", "src/lib.blood", "src/more.blood"]
     assert ids(actions) == ["app:test", "lib:build", "lib:test", "app:build"]
     assert actions[0] == Action {
@@ -150,14 +150,14 @@ test "an action has the commands, files and needs of its target" {
 
 /// `-` sorts before `:`, so the actions of `a-b` come before those of `a`.
 test "ties are broken by ID and not by target name" {
-    let actions = expand(graph_of([("a", []), ("a-b", []), ("top", ["a", "a-b"])])?, "top")?
+    let actions = expand(graph_of([("a", []), ("a-b", []), ("top", ["a", "a-b"])])?, ["top"])?
     assert ids(actions) == ["a-b:build", "a-b:test", "a:build", "a:test", "top:build", "top:test"]
     assert actions[4].needs == ["a-b:build", "a-b:test", "a:build", "a:test"]
     assert actions[4].inputs == ["package.blood", "package.lock", "src/a-b.blood", "src/a.blood", "src/top.blood"]
 }
 
 test "needs come before the smallest ID" {
-    let actions = expand(graph_of([("a", ["z"]), ("m", ["z"]), ("top", ["a", "m"]), ("z", [])])?, "top")?
+    let actions = expand(graph_of([("a", ["z"]), ("m", ["z"]), ("top", ["a", "m"]), ("z", [])])?, ["top"])?
     assert ids(actions) == ["a:test", "m:test", "top:test", "z:build", "z:test", "a:build", "m:build", "top:build"]
     assert_ordered(actions)
     assert actions[7].needs == ["a:build", "a:test", "m:build", "m:test"]
@@ -166,16 +166,16 @@ test "needs come before the smallest ID" {
 
 test "a plan has only the closure of its target" {
     let graph = graph_of([("a", []), ("b", ["a"]), ("c", ["a"]), ("d", ["b"])])?
-    assert ids(expand(graph, "a")?) == ["a:build", "a:test"]
-    assert ids(expand(graph, "c")?) == ["a:build", "a:test", "c:build", "c:test"]
-    assert ids(expand(graph, "d")?) == ["a:build", "a:test", "b:build", "b:test", "d:build", "d:test"]
+    assert ids(expand(graph, ["a"])?) == ["a:build", "a:test"]
+    assert ids(expand(graph, ["c"])?) == ["a:build", "a:test", "c:build", "c:test"]
+    assert ids(expand(graph, ["d"])?) == ["a:build", "a:test", "b:build", "b:test", "d:build", "d:test"]
 }
 
 test "an unknown target is refused" {
     let graph = graph_of([("app", [])])?
     for case in [("App", "`App`"), ("", "``"), ("app:build", "`app:build`"), ("a\u{1b}", "\"a\\u001b\"")] {
         let message = "the manifest has no target ${case.1}"
-        assert (try expand(graph, case.0)).err() == .Some(sangulum_build.problem("unknown_target", message))
+        assert (try expand(graph, [case.0.clone()])).err() == .Some(sangulum_build.problem("unknown_target", message))
     }
 }
 
@@ -189,7 +189,7 @@ priv fn chain(length: u64, end: Vec<str>) -> sangulum_build.manifest.Manifest {
 }
 
 test "a deep chain does not exhaust the stack" {
-    let actions = expand(resolve(chain(5000, []))?, "t100000")?
+    let actions = expand(resolve(chain(5000, []))?, ["t100000"])?
     assert actions.len() == 10_000
     assert_ordered(actions)
     assert actions[9999].id == "t100000:build"
@@ -207,7 +207,7 @@ test "a target may have thousands of dependencies" {
         targets.push(("t$i", []))
     }
     targets.push(("top", names))
-    let actions = expand(graph_of(targets)?, "top")?
+    let actions = expand(graph_of(targets)?, ["top"])?
     assert actions.len() == 6002
     assert_ordered(actions)
     assert actions[6000].id == "top:build"
@@ -223,7 +223,7 @@ test "shared dependencies are expanded once" {
         targets.push(("l$i-a", deps.clone()))
         targets.push(("l$i-b", deps))
     }
-    let actions = expand(graph_of(targets)?, "l10-a")?
+    let actions = expand(graph_of(targets)?, ["l10-a"])?
     assert actions.len() == 158
     assert_ordered(actions)
     assert actions[157].inputs.len() == 81

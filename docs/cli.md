@@ -19,7 +19,7 @@ Understand a change
   explain    Show how changed files reach one target
 
 Build and test
-  plan       Show the build and test actions of a target in order
+  plan       Show the build and test actions of a target or a change
   verify     Run the plan: reuse equal builds, run every test
 
 Tools
@@ -45,14 +45,16 @@ failure, 2 for wrong usage and 128 plus the signal after an interruption.
 | [`engine`](#engine)                             | Availability of the Engine, or the answer to one of its commands   |
 | [`lang COMMAND`](#lang)                         | A manifest that is formatted, compared, edited or checked          |
 
+[`--since COMMIT`](#changes-since-a-commit) can name the changed paths as well. With one of the two instead of `TARGET`,
+`plan` and `verify` take [all targets of a change](#targets-of-a-change).
+
 `sangulum COMMAND --help` and `sangulum help COMMAND` explain one command with its options and an
 example. For `engine` and `lang`, only the second form does. The first one starts the other program, which
 shows an overview of its own commands and also decides about `--help` behind them.
 
-`-h` and `--help` only ask for help as the first or second word, where `--json` does not count. Further
-back they can be the value of an option. Write `./-h` for a file of that name. On a terminal the help
-has bold headings and colored names, unless `NO_COLOR` is set to anything but an empty text or `TERM` is
-`dumb` or missing.
+`-h` and `--help` only ask for help as the first or second word, where `--json` does not count. Write
+`./-h` for a file of that name. On a terminal the help has bold headings and colored names, unless
+`NO_COLOR` is set to anything but an empty text or `TERM` is `dumb` or missing.
 
 Arguments must be valid UTF-8, also those for [`engine COMMAND`](#engine) and [`lang COMMAND`](#lang).
 These two belong to other programs with options, output and exit statuses of their own. For
@@ -264,10 +266,38 @@ there with the rule's tool settings. Keep the actions separate. For example,
 the Go build omits test files and a Blood test in a larger workspace could
 pick up tests from another target.
 
+### Targets of a change
+
+With `--changed` or `--since` instead of `TARGET`, `plan` and `verify` take every target that [`affected`](#affected)
+lists. They all share one plan, so a common dependency is built and tested one time. The files that no target
+uses come first:
+
+```console
+$ sangulum plan --changed src/parser.blood --changed README.md --project fixtures/diamond
+undeclared: README.md
+compiler:test
+core:build
+core:test
+parser:build
+parser:test
+compiler:build
+```
+
+With `--json`, `targets`, `excluded` and `undeclared` as in `affected` take the place of `target`. If the change
+affects no target, there is nothing to do and the request succeeds. Text output then has the line `the changed files
+affect no target`. In JSON, `targets` and `actions` are empty.
+
+Use `sangulum verify --since origin/main` to check a branch. As for every plan, a source file that nobody declared or
+excluded stops the request with [`undeclared_source`](#errors-of-a-plan), also if the change affects no target. This only
+holds for the languages of your targets and where their [rules](manifest.md#excluded-files) look for sources. Any other
+undeclared file, such as the first Java source of a Go project, only stands in the list, because no command sees it. It is
+either no part of a build or [forgotten](#undeclared-paths).
+
 ### Errors of a plan
 
 The whole manifest and the files of the project are checked first, in the order of this
-table. A fault in any target fails the plan of every other target as well.
+table. A fault in any target fails the plan of every other target as well. With `--since` or `--changed`,
+the [changed paths](#errors-of-affected) are checked even before the manifest.
 
 | Error code           | Cause                                                                                                     |
 | -------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -293,11 +323,11 @@ error: output_collision: output `build/program` of target `first` collides with 
 
 ## Affected
 
-`affected` tells which targets an edit can change. Name each changed path with its own
-`--changed`. A target is affected if one of its own `inputs` changed or if it depends on
-an affected target. The operation only reads the manifest. It runs nothing, writes
-nothing and needs neither the Engine nor a state directory. Without `--json` it prints
-one affected target per line and then the paths that no target declares:
+`affected` tells which targets an edit can change. Name each changed path with its own `--changed`, or let
+[Git](#changes-since-a-commit) name them. A target is affected if one of its own `inputs` changed or if it depends on
+an affected target. The operation reads only the manifest, and with `--since` it asks Git. It builds nothing,
+writes nothing and needs neither the Engine nor a state directory. Without `--json` it prints one affected target per
+line, then the changed paths that the manifest excludes and then the other ones that no target declares:
 
 ```console
 $ sangulum affected --changed src/parser.blood --changed README.md --project fixtures/diamond
@@ -311,37 +341,35 @@ formatter
 parser
 ```
 
-A changed [file list](manifest.md#tests-and-file-lists) affects every target that names it, because Build
-does not know what it said before.
+A changed [file list](manifest.md#tests-and-file-lists) affects every target that names it, and a changed
+`BUILD.sangulum` affects all targets, because Build does not know what they said before.
 
-With `--json` it prints one object. If no changed path touches a declared input or list, as in
-the second call, `targets` is empty and `reason` says so:
+With `--json` it prints one object. If no changed path touches the manifest, a declared input or a list,
+as in the second call, `targets` is empty and `reason` says so:
 
 ```console
 $ sangulum affected --changed src/parser.blood --changed README.md --project fixtures/diamond --json
-{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":["README.md"],"reason":"input_changed"}
+{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"excluded":[],"undeclared":["README.md"],"reason":"input_changed"}
 $ sangulum affected --changed README.md --project fixtures/diamond --json
-{"schema_version":1,"operation":"affected","ok":true,"targets":[],"undeclared":["README.md"],"reason":"no_declared_input"}
+{"schema_version":1,"operation":"affected","ok":true,"targets":[],"excluded":[],"undeclared":["README.md"],"reason":"no_declared_input"}
 ```
 
 | Field        | Meaning                                                                       |
 | ------------ | ----------------------------------------------------------------------------- |
 | `targets`    | The names of all affected targets.                                            |
-| `undeclared` | The changed paths that touch no input or list of any target, relative to the project. |
+| `excluded`   | The changed paths that affect no target because [`excluded`](manifest.md#excluded-files) names them or a directory above. |
+| `undeclared` | The other changed paths that touch no input, list or manifest, relative to the project. |
 | `reason`     | `input_changed` if any target is affected, otherwise `no_declared_input`.     |
 
-Both lists are sorted bytewise and have no duplicates. The order, repetition and
+All lists are sorted bytewise and have no duplicates. The order, repetition and
 spelling of the changed paths do not change the output.
 
 ### Undeclared paths
 
-**`undeclared` means unknown, not harmless.** Build knows only what the manifest
-declares. The path can be documentation, but also a source that somebody forgot to
-declare. Two examples show why an undeclared file may still matter.
-
-- `BUILD.sangulum`. The answer comes from the manifest as it is now. It does not
-  say what the edit of the manifest itself changed.
-- `workspace.blood`, which Blood reads if it stands beside `package.blood`.
+**`undeclared` means unknown, not harmless.** Build knows only what the manifest declares. The path can be
+documentation, but also a source that somebody forgot to declare. An example is `workspace.blood`, which Blood reads
+if it stands beside `package.blood`. Add a file that matters to `inputs` and any other to
+[`excluded`](manifest.md#excluded-files). Then it is no longer in the list, and the next undeclared file stands out.
 
 ### Changed paths
 
@@ -351,8 +379,8 @@ these edits work like any other:
 
 - **Deleted file:** name its old path. The targets that declare it are affected, even
   though `plan` refuses the manifest until the input is back or no longer declared.
-- **Renamed file:** name the old and the new path. The new one is undeclared until a
-  target lists it.
+- **Renamed file:** name the old and the new path. Until a target
+  lists it, the new one is in `undeclared`, or in `excluded` if the manifest excludes it.
 - **Directory:** stands for everything below it. `src` touches all inputs in `src/`.
   A path below an input touches that input too, because a directory took its place.
 
@@ -370,30 +398,35 @@ reached through a link, relative paths are the safe choice: an absolute one has 
 with the real path of the project or with the absolute path given to `--project`. Write
 `./-name` for a name that starts with `-`.
 
-In a Git checkout, run this with Bash or Zsh in the project directory. It passes on every
-file that differs from the last commit and every new file that Git does not ignore:
+### Changes since a commit
 
-```bash
-changed=()
-while IFS= read -r -d '' file; do
-  changed+=(--changed "./$file")
-done < <(
-  git diff HEAD --name-only --no-renames --relative -z
-  git ls-files --others --exclude-standard -z
-)
-sangulum affected "${changed[@]}"
+`--since COMMIT` takes the changed paths from Git, alone or together with `--changed`. `COMMIT` can be anything
+that names a commit, such as `HEAD`, a tag or `origin/main`. If a name starts with `-`, write it in full, as
+`refs/tags/-name`. These files of the project count, each with its own path:
+
+- Files that differ from the last commit that `COMMIT` and `HEAD` share, whether somebody committed, staged
+  or only saved the edit. So for `origin/main` it is what your branch changes, not what others changed there meanwhile.
+- New files that Git does not track yet and does not ignore.
+- Deleted files, and both the old and the new path of a renamed one.
+
+Git does not name a file that it ignores and does not track. If a target uses one, add it with `--changed`.
+
+In a name that is not valid UTF-8, `�` takes the place of the wrong bytes. No target can declare such a file.
+
+```sh
+sangulum affected --since HEAD
+sangulum verify --since origin/main
 ```
 
-`-z` keeps names as they are. Without it Git writes `src/pärser.blood` as
-`"src/p\303\244rser.blood"`, which no target declares. Without `--no-renames` it leaves
-out the old path of a renamed file. If nothing changed, there is no `--changed` and the
-call is a `usage` error.
+Git must be on `PATH`, and the project must lie in a checkout. Build does not change the index.
 
 ### Errors of affected
 
 | Error code                                        | Cause                                                                                                                |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `usage`                                           | There is no `--changed` or one without a path. A path is empty, is the project directory itself or is outside of it. |
+| `usage`                                           | There is neither `--changed` nor `--since`, or one without a value. A path is empty, is the project directory itself or is outside of it. Git does not know the commit, or the project lies in no repository. |
+| `tool_unavailable`                                | There is no Git for `--since`.                                                                                       |
+| `git_failed`                                      | Git cannot compare the commits, for example because a shallow clone does not have the one that both share or the repository is bare, or it prints more than 256 MiB of paths. |
 | `invalid_manifest`                                | The [manifest](manifest.md#errors) is unreadable or malformed.                                                                  |
 | `missing_dependency`, `cycle`, `output_collision` | The graph has a fault, as for a [plan](#errors-of-a-plan).                                                           |
 
@@ -405,15 +438,15 @@ $ sangulum affected --changed src/core.blood --changed ../notes.md --project fix
 error: usage: changed path `../notes.md` is outside the project directory
 ```
 
-`engine`, `plan` and `verify` refuse `--changed` with the code `usage`.
+`engine` refuses `--changed` and `--since` with the code `usage`, and so do `plan` and `verify` together with `TARGET`.
 
 ## Explain
 
 `explain TARGET` tells why an edit affects one target or leaves it alone. For a parser
 edit it identifies the changed input, the dependency path to `compiler`, and why the
 independent `formatter` stayed untouched. It takes the same
-[changed paths](#changed-paths) as `affected` and, like it, only reads the manifest.
-Without `--json` it answers in one or two lines and then lists the
+[changed paths](#changed-paths) as `affected` and, like it, reads only the manifest and
+asks Git for `--since`. Without `--json` it answers in one or two lines and then lists the excluded and the
 [undeclared paths](#undeclared-paths):
 
 ```console
@@ -431,24 +464,25 @@ With `--json` it prints one object:
 
 ```console
 $ sangulum explain compiler --changed src/parser.blood --changed README.md --project fixtures/diamond --json
-{"schema_version":1,"operation":"explain","ok":true,"target":"compiler","affected":true,"path":["parser","compiler"],"reason":"dependency_changed","changed":["src/parser.blood"],"undeclared":["README.md"]}
+{"schema_version":1,"operation":"explain","ok":true,"target":"compiler","affected":true,"path":["parser","compiler"],"reason":"dependency_changed","changed":["src/parser.blood"],"excluded":[],"undeclared":["README.md"]}
 $ sangulum explain formatter --changed src/parser.blood --project fixtures/diamond --json
-{"schema_version":1,"operation":"explain","ok":true,"target":"formatter","affected":false,"path":[],"reason":"independent_target","changed":[],"undeclared":[]}
+{"schema_version":1,"operation":"explain","ok":true,"target":"formatter","affected":false,"path":[],"reason":"independent_target","changed":[],"excluded":[],"undeclared":[]}
 ```
 
 | Field        | Meaning                                                                                                                                                                                                         |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `target`     | The target that you asked for.                                                                                                                                                                                  |
 | `affected`   | `true` if the edit affects the target.                                                                                                                                                                          |
-| `path`       | The names of the targets through which the edit reaches it. The first one owns a changed input, each other one depends on the one before it, and the last one is `target`. Empty if the target is not affected. |
+| `path`       | The names of the targets through which the edit reaches it. The first one owns a changed input or names a changed list, or the manifest itself changed, each other one depends on the one before it, and the last one is `target`. Empty if the target is not affected. |
 | `reason`     | Why the target is affected or not, see below.                                                                                                                                                                   |
-| `changed`    | The changed paths that touch an input of the first target in `path`, sorted bytewise. A directory is named as such, not by its files. Empty if the target is not affected.                                      |
-| `undeclared` | The changed paths that touch no input of any target, as in `affected`.                                                                                                                                          |
+| `changed`    | The changed paths that touch the manifest or an input or list of the first target in `path`, sorted bytewise. A directory is named as such, not by its files. Empty if the target is not affected.                                      |
+| `excluded`   | The changed paths that the manifest excludes, as in `affected`.                                                                                                                                                 |
+| `undeclared` | The other changed paths that touch no input, list or manifest, as in `affected`.                                                                                                                                        |
 
 | `reason`             | Meaning                                                                                              |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
-| `input_changed`      | One of the target's own inputs changed. `path` is only the target, even if a dependency changed too. |
-| `dependency_changed` | No input of its own changed, but one of a target that it depends on, directly or through others.     |
+| `input_changed`      | One of the target's own inputs or lists changed, or the manifest, which counts for every target. `path` is only the target, even if a dependency changed too. |
+| `dependency_changed` | No input or list of its own changed, but one of a target that it depends on, directly or through others.     |
 | `independent_target` | Neither changed. An undeclared path can still matter, because Build does not know who reads it.      |
 
 An edit can reach a target in several ways. `path` is the shortest one. Among equally
@@ -456,10 +490,9 @@ short ones it is the one with the smaller name where they first differ, compared
 from the edited target on. The number and names of the changed paths do not matter for
 this choice.
 
-`changed` covers only the first target of `path`. Taking these edits back does not prove
-that the target is unaffected, because another edited target can still reach it in another
-way. A changed path that touches only such other targets is neither in `changed` nor in
-`undeclared`. Use `affected` to see all affected targets.
+`changed` covers only the first target of `path`. Taking these edits back does not prove that the target is
+unaffected, because another edited target can still reach it in another way. A changed path that touches only such
+other targets is in none of the three lists. Use `affected` to see all affected targets.
 
 Text output separates several changed paths with a comma. It writes a path that contains a
 comma or a double quote as a JSON string, for example `"src/a, b.blood"`.
@@ -477,9 +510,9 @@ error: unknown_target: the manifest has no target `scanner`
 
 ## Verify
 
-`verify TARGET` runs the [plan](#plan) for a trusted project in a Git checkout
-with at least one commit. Each command runs in a fresh Engine workspace containing
-its declared inputs, including local edits captured at the start of the run.
+`verify TARGET` runs the [plan](#plan) for a trusted project in a Git checkout with at least one commit. With
+[`--since COMMIT`](#targets-of-a-change) it does so for everything that a change affects. Each command runs in a fresh
+Engine workspace containing its declared inputs, including local edits captured at the start of the run.
 
 The [installed package](#installation) brings all tools. Otherwise the Engine needs Git, `tar`,
 coreutils and `find` on the `PATH` of the process that starts Sangulum Build, and each language in the
@@ -537,7 +570,8 @@ sangulum verify compiler --project fixtures/diamond --keep-outputs demo &&
 ```
 
 Choose a new name of 1 to 64 ASCII letters, digits, dots, underscores or
-hyphens, starting with a letter or digit. If the plan has no outputs, no directory is created. For plans with
+hyphens, starting with a letter or digit. If the plan has no outputs, no directory is created. If a
+change affects no target, nobody even looks whether the name exists. For plans with
 outputs, existing names cause a `usage` error. Build publishes the directory only after all checks and workspace
 cleanup succeed. A copy or publication error reports `output_failed`.
 A forced stop can leave a hidden `.pending-*` directory. Only remove it
@@ -551,8 +585,8 @@ output, verify the same inputs again with a fresh name.
 
 ### Verify JSON
 
-`verify --json` returns the target and the ordered `actions` from [plan](#plan)
-on success or `check_failed`. Each action adds the following fields.
+`verify --json` returns the target, or the [targets of a change](#targets-of-a-change), and the ordered `actions` from
+[plan](#plan) on success or `check_failed`. Each action adds the following fields.
 
 | Field       | Meaning                                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -602,7 +636,8 @@ If stdout cannot take the object, for example on a full disk, the status is 1 fo
 | `output_failed` | Free the place or take another name for [`--keep-outputs`](#keeping-executables). |
 | `cleanup_failed` | The workspace of a run could not be removed. The message names it. If it says that a later request removes it, there is nothing to do. Otherwise look at the directory yourself. |
 | `engine_unavailable`, `engine_invalid_response`, `engine_unsupported` | Install the [Engine](#engine) that belongs to this version. |
-| `tool_unavailable` | Install [`sangulum-lang`](#lang) beside `sangulum`. |
+| `tool_unavailable` | Install [`sangulum-lang`](#lang) beside `sangulum`, or Git for [`--since`](#changes-since-a-commit). |
+| `git_failed` | Read the message of Git on stderr. In a shallow clone, fetch more commits. If Git names too many files, let it ignore new files that do not belong to the project, or verify all targets by name. |
 | `interrupted` | The request was stopped by a signal. Repeat it. |
 | `invalid_plan` | Build contradicts itself. Please [report](https://github.com/timfewi/sangulum.build/issues) this. |
 

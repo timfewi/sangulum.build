@@ -38,6 +38,29 @@ test "verify answers with every planned action, its result and the artifacts" {
     }
 }
 
+test "verify takes the targets of a change from Git and does nothing without any" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [])?
+        let args = ["verify", "--since", "HEAD"].to_vec()
+        assert request(project, args)? == Outcome { status: 0, stdout: "the changed files affect no target\n", stderr: "" }
+        sangulum_build.workspace.write(project.dir, "notes.md", "text")?
+        for name in ["formatter", "parser"] {
+            let path = "src/$name.blood"
+            sangulum_build.workspace.write(project.dir, path, "${std.sys.Fs.read_text("${project.dir}/$path")?}\n// Edited.\n")?
+        }
+        let outcome = request(project, args)?
+        assert outcome.status == 0 && outcome.stdout.starts_with("undeclared: notes.md\ncompiler:test: executed (tests_always_run)\ncore:build: executed (unverified_recipe)\n")
+        for output in ["compiler", "formatter", "parser"] { assert outcome.stdout.contains("\nbuild/$output: sha256 ") }
+        args.push("--json")
+        let json = request(project, args)?
+        assert json.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":true,\"targets\":[\"compiler\",\"formatter\",\"parser\"],\"excluded\":[],\"undeclared\":[\"notes.md\"],\"actions\":[{")
+        assert std.json.Value.parse(json.stdout)?.get("actions")?.len() == 8
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
 test "verify reports a failed command with all planned actions and no artifacts" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -50,7 +73,7 @@ test "verify reports a failed command with all planned actions and no artifacts"
         assert json.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")
         assert json.stdout.ends_with("}]}\n") && !json.stdout.contains("\"artifacts\"")
         let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-        let actions = sangulum_build.graph.expand(graph, "compiler")?
+        let actions = sangulum_build.graph.expand(graph, ["compiler"])?
         let at: u64 = 0
         for action in actions {
             let planned = std.json.encode(action)

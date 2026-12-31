@@ -3,7 +3,7 @@ namespace sangulum_build.verify
 priv fn verify_target(project: str, target: str, keep: Option<str> = .None) -> Report
     needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project)?)?
-    sangulum_build.verify.target(project, graph, target, keep, std.sys.Clock.now())?
+    sangulum_build.verify.targets(project, graph, [target.clone()], keep, std.sys.Clock.now())?
 }
 
 @timeout(ms: 80000)

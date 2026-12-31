@@ -27,14 +27,14 @@ target gate {
 
 /// The command of the action `id` in the plan for `app`, without the name of the script in front.
 priv fn words_of(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
-    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, ["app"])? {
         if action.id == id && is_command(.CProgram, action.command) { return action.command.slice(1, action.command.len()) }
     }
     []
 }
 
 priv fn inputs_of(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
-    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, ["app"])? {
         if action.id == id { return action.inputs.clone() }
     }
     []

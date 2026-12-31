@@ -40,7 +40,7 @@ test "an input of several targets edits each of them" {
 
 test "a path that touches no input is undeclared" {
     assert_selected(["README.md"], [], [], ["README.md"])?
-    assert_selected(["build/core", "BUILD.sangulum"], [], [], ["build/core", "BUILD.sangulum"])?
+    assert_selected(["build/core", "sub/BUILD.sangulum"], [], [], ["build/core", "sub/BUILD.sangulum"])?
     assert_selected(["notes.md", "src/parser.blood", "src/scanner.blood"], ["parser"], ["compiler", "parser"], ["notes.md", "src/scanner.blood"])?
 }
 
@@ -55,6 +55,18 @@ test "a changed list edits every target that names it" {
         assert selection.edited.to_vec() == edited && selection.affected.to_vec() == affected && selection.undeclared.is_empty()
     }
     assert select(graph, ["src/other.files"]).undeclared == ["src/other.files"]
+}
+
+test "a changed manifest edits every target" {
+    let all: Vec<str> = ["compiler", "core", "formatter", "parser"]
+    assert_selected(["BUILD.sangulum", "README.md"], all, all, ["README.md"])?
+}
+
+test "a path that the manifest excludes is not undeclared" {
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse("excluded [\"docs\", \"notes.md\"]\n\n${sangulum_build.manifest.VALID}")?)?
+    let selection = select(graph, ["docs", "docs/cli.md", "docs.md", "notes.md", "notes.md/new"])
+    assert selection.affected.to_vec().is_empty() && selection.undeclared == ["docs.md"]
+    assert selection.excluded == ["docs", "docs/cli.md", "notes.md", "notes.md/new"]
 }
 
 test "directories above an input and paths below it touch it" {

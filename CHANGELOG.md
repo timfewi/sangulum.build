@@ -5,6 +5,16 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- `sangulum verify --since origin/main` verifies [everything that a change affects](docs/cli.md#targets-of-a-change)
+  in one plan. `--since` takes the files from Git, also new ones that nobody committed, and works for `affected`,
+  `explain`, `plan` and `verify`. Without `TARGET`, `plan` and `verify` take all affected targets.
+
+### Changed
+
+- `affected` and `explain` list files that the manifest excludes in `excluded` and no longer in `undeclared`.
+
 ## [0.0.20] - 2026-12-31
 
 ### Changed

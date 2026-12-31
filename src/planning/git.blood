@@ -1,0 +1,58 @@
+/// What Git says about changes of a project. Git itself never writes here, not even its index.
+namespace sangulum_build.git
+
+/// More than the paths of any project that a manifest can describe.
+priv const MAX_BYTES: u64 = 268435456
+
+/// The files below `project` that differ from the last commit that `revision` and the current one share, relative to
+/// `project`: edited, new, deleted and, with both names, renamed ones. It does not matter whether somebody staged or
+/// committed them. Files that Git ignores are missing.
+pub fn changed_files(project: str, revision: str) -> Vec<str> needs { std.sys.Process } fails { sangulum_build.Problem } {
+    let object = resolve(project, revision, revision)?
+    let commit = resolve(project, "$object^{commit}", revision)?
+    let files: Vec<str> = []
+    for words in [
+        ["diff", "--merge-base", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--relative", "-z", commit, "--"].to_vec(),
+        ["ls-files", "--others", "--exclude-standard", "-z"].to_vec(),
+    ] {
+        let (code, output) = call(project, words)?
+        if code != 0 { fail sangulum_build.problem("git_failed", "`git ${words[0]}` failed with exit code $code in project ${sangulum_build.language.quote(project)}, see its message above") }
+        // No manifest can declare a name that is not valid UTF-8, but it can exclude the directory of such a file.
+        for file in std.text.from_utf8_lossy(output).split("\0") { if !file.is_empty() { files.push(file.clone()) } }
+    }
+    files
+}
+
+/// The exit code of Git. Without one, Git did not come to an answer and says nothing about it itself.
+priv fn exit_code(status: std.sys.Exit) -> u8 fails { sangulum_build.Problem } {
+    match status {
+        .Code(code) => code,
+        .Signal(signal) => fail sangulum_build.problem("git_failed", "Git was stopped by signal $signal"),
+        .Unknown => fail sangulum_build.problem("git_failed", "Git ended in an unknown way"),
+    }
+}
+
+/// The object that `name` stands for, which comes from the `revision` of the caller. Git reads some revisions up to
+/// their last character, such as `:/words of a message`, so nothing can follow them.
+priv fn resolve(project: str, name: str, revision: str) -> str needs { std.sys.Process } fails { sangulum_build.Problem } {
+    let (code, output) = call(project, ["rev-parse", "--verify", "--quiet", "--end-of-options", name.clone()])?
+    let object = std.text.from_utf8_lossy(output).trim().clone()
+    // `^HEAD` stands for everything but the commits of `HEAD`.
+    if code == 0 && !object.starts_with("^") { return object }
+    let label = sangulum_build.language.quote(revision)
+    // Git has too many forms of a range to tell one from a wrong name. It would leave out the files that nobody committed.
+    fail sangulum_build.problem("usage", "option `--since` expects one commit such as `HEAD` or `origin/main` and no range, but Git finds none for $label in project ${sangulum_build.language.quote(project)}")
+}
+
+/// Runs Git in `project` and returns its exit code and what it printed. Its messages go to stderr.
+priv fn call(project: str, words: Vec<str>) -> (u8, Vec<u8>) needs { std.sys.Process } fails { sangulum_build.Problem } {
+    let command = std.sys.command("git")
+    for word in ["--no-optional-locks", "-C", project.clone()] { std.sys.arg(mut command, word) }
+    for word in words { std.sys.arg(mut command, word) }
+    command.stderr = .Inherit
+    let output = std.sys.run_bytes(command, MAX_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail sangulum_build.problem("tool_unavailable", "`--since` needs `git` on PATH: ${std.text.show(kind)}"),
+    }
+    if output.truncated { fail sangulum_build.problem("git_failed", "Git printed more than 256 MiB of paths") }
+    (exit_code(output.status)?, output.stdout)
+}

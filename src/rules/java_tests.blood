@@ -24,7 +24,7 @@ target gate {
 "#
 
 priv fn java_action(source: str, id: str) -> sangulum_build.graph.Action fails { sangulum_build.Problem } {
-    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, ["app"])? {
         if action.id == id { return action.clone() }
     }
     fail sangulum_build.problem("missing", id)
