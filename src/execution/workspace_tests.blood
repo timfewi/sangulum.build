@@ -97,6 +97,34 @@ test "an input that is edited in place while it is read is refused" {
     }
 }
 
+test "the state goes to SANGULUM_BUILD_HOME, else to the home directory of the user" {
+    let unset = "usage: SANGULUM_BUILD_HOME is not set, and neither XDG_STATE_HOME nor HOME is an absolute path"
+    for (own, xdg, user, expected) in [
+        ("/state", "/xdg", "/home/me", "/state"),
+        ("", "/xdg", "/home/me", "/xdg/sangulum-build"),
+        ("", "", "/home/me", "/home/me/.local/state/sangulum-build"),
+        ("", "relative", "/home/me", "/home/me/.local/state/sangulum-build"),
+        ("", "", "relative", unset.clone()),
+        ("", "", "", unset),
+        ("relative", "/xdg", "/home/me", "usage: SANGULUM_BUILD_HOME must be an absolute path, got `relative`"),
+    ] {
+        provide { std.sys.Env.Test } {
+            for (name, value) in [("SANGULUM_BUILD_HOME", own.clone()), ("XDG_STATE_HOME", xdg.clone()), ("HOME", user.clone())] { std.sys.Env.Test.set(name, value) }
+            let found = try { state_directory()? } catch { sangulum_build.Problem { code, message } => "$code: $message" }
+            assert found == expected
+        }
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        assert state_directory()? == "/home/me/.local/state/sangulum-build"
+        std.sys.Env.Test.set_bytes("XDG_STATE_HOME", [255])?
+        assert state_directory()? == "/home/me/.local/state/sangulum-build"
+        std.sys.Env.Test.set_bytes("XDG_STATE_HOME", [47, 255])?
+        let found = try { state_directory()? } catch { sangulum_build.Problem { code, message } => "$code: $message" }
+        assert found == "usage: XDG_STATE_HOME is not valid UTF-8"
+    }
+}
+
 test "a state directory in the project, its checkout or its Git metadata is refused" {
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?

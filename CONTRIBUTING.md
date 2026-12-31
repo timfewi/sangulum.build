@@ -54,8 +54,8 @@ just check
 The development shell also has the [Sangulum Engine](https://github.com/timfewi/sangulum.engine)
 at the revision in `flake.lock`, so `sangulum engine` works. Nix builds it once.
 In a shell of your own, set the variables of the [verification setup](docs/cli.md#verify).
-The Engine needs Git and `tar` on your `PATH`. The workspace tests also use
-GNU `find` and `cmp` (from diffutils).
+The Engine needs Git, `tar`, coreutils and `find` on your `PATH`. The workspace tests also use
+`cmp` (from diffutils).
 
 ```sh
 just build
@@ -65,6 +65,9 @@ The [build](tools/self_build.sh) starts with a program that Blood built. That
 program verifies [`BUILD.sangulum`](BUILD.sangulum), and so does the result. Each run starts
 without a cache and must execute every Blood test that needs no Engine. Both results must be
 the same bytes and end up in `build/`. Run it after changes to the manifest, the rules or `verify`.
+
+After changes to `flake.nix`, [`tools/check_package.sh`](tools/check_package.sh) builds the package that
+people install and verifies all examples with it in an empty environment.
 
 Run the full suite with fresh test verdicts. The tests create temporary state.
 Limit parallel jobs to reduce contention between the integration tests,

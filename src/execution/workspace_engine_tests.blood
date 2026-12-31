@@ -385,7 +385,6 @@ test "the state directory and the tools must be given as absolute paths" {
         let project = temp.join("project")?
         write(project, "input", "content")?
         let home = temp.join("state")?
-        assert refusal(project, "", ["input"], []) == "usage: SANGULUM_BUILD_HOME is not set"
         assert refusal(project, "relative/state", ["input"], []) == "usage: SANGULUM_BUILD_HOME must be an absolute path, got `relative/state`"
         for (name, value, message) in [
             ("BLOOD_CC", "", "BLOOD_CC is not set"),

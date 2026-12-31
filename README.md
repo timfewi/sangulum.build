@@ -44,9 +44,23 @@ The [library and test example](docs/cli.md#libraries-and-standalone-tests)
 shares sources between two programs and tests a Go package on its own.
 Try `sangulum plan suite --project fixtures/libraries`.
 
+## Installation
+
+On Linux, Nix with flakes installs `sangulum`, `sangulum-lang` and `sangulum-engine` together with the
+compilers for all languages. The CPU needs x86-64-v3.
+
+```sh
+nix profile install github:timfewi/sangulum.build
+sangulum verify TARGET --project DIR
+```
+
+Or run it once with `nix run github:timfewi/sangulum.build -- --help`. No variable has to be
+set. The state goes to `sangulum-build` in `$XDG_STATE_HOME`, else in `~/.local/state`. The
+[reference](docs/cli.md#installation) shows how to use compilers of your own.
+
 ## Getting started
 
-These steps use x86-64-v3 Linux and Nix with flakes enabled.
+These steps use the source and its development shell.
 
 ```sh
 git clone https://github.com/timfewi/sangulum.build.git
@@ -82,7 +96,7 @@ $ sangulum affected --changed src/parser.blood --project fixtures/diamond --json
 
 Each language has an example with the same target. They need only the standard
 library of the language. Set `example` to `hello-blood` or `hello-go` and use a
-fresh private state directory outside the checkout.
+fresh private state directory, so that the first build starts without a cache.
 
 ```sh
 example=hello-blood

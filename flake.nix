@@ -114,12 +114,10 @@
           ln -s "${pkgs.lld}/bin/ld.lld" "$out/bin/ld.lld-${pkgs.lib.versions.major pkgs.lld.version}"
         '';
 
-      mkShell =
-        pkgs: release: proof:
+      # What `verify` needs for each language, see docs/cli.md. The installed program and the development shell use the same.
+      mkToolchains =
+        pkgs: release:
         let
-          blood = mkBlood pkgs release;
-          engine = mkEngine pkgs release;
-          linker = mkLinker pkgs;
           # Go's linker probes CC by its first word alone. Present the same
           # compiler to feature probes, C compilation and the final link.
           cachedCC = pkgs.writeShellScriptBin "sangulum-cc" ''
@@ -129,34 +127,8 @@
             exec ${pkgs.ccache}/bin/ccache "$SANGULUM_CXX" "$@"
           '';
         in
-        pkgs.mkShell {
-          packages = [
-            blood
-            engine
-            linker
-            pkgs.clang
-            pkgs.bashInteractive
-            pkgs.coreutils
-            pkgs.git
-            pkgs.go
-            pkgs.ccache
-            pkgs.nixVersions.latest
-            pkgs.just
-            pkgs.python3
-            pkgs.gnutar
-            pkgs.findutils
-            pkgs.diffutils
-            (mkBiome pkgs release)
-          ]
-          ++ pkgs.lib.optional proof pkgs.lean4;
+        {
           BLOOD_CC = "${pkgs.clang}/bin/clang";
-          BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
-          BLOOD_TOOLCHAIN_AUTO = "0";
-          # Not only on PATH, so that an Engine beside a program that is under test cannot replace it.
-          SANGULUM_ENGINE = pkgs.lib.getExe engine;
-          shellHook = ''
-            export PATH="$PWD/build:$PATH"
-          '';
           SANGULUM_GO_V1_PATH = pkgs.lib.makeBinPath [
             pkgs.go
             pkgs.coreutils
@@ -174,8 +146,8 @@
           SANGULUM_SQLITE3_INCLUDE = "${pkgs.sqlite.dev}/include";
           SANGULUM_SQLITE3_LIB = "${pkgs.lib.getLib pkgs.sqlite}/lib";
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
-            blood
-            linker
+            (mkBlood pkgs release)
+            (mkLinker pkgs)
             pkgs.clang
             pkgs.bash
             pkgs.coreutils
@@ -187,9 +159,120 @@
             pkgs.gnutar
           ];
         };
+
+      # All programs in one directory, where they find each other. They take the tools from their environment.
+      mkPrograms =
+        pkgs: release:
+        let
+          blood = mkBlood pkgs release;
+        in
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "sangulum-programs";
+          version = builtins.head (
+            builtins.match ''.*VERSION: str = "([0-9.]+)".*'' (builtins.readFile ./src/cli/help.blood)
+          );
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./package.blood
+              ./package.lock
+              ./src
+            ];
+          };
+          nativeBuildInputs = [
+            blood
+            pkgs.clang
+          ];
+          env = {
+            BLOOD_CC = "${pkgs.clang}/bin/clang";
+            BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
+            BLOOD_TOOLCHAIN_AUTO = "0";
+          };
+          buildPhase = ''
+            runHook preBuild
+            export HOME=$TMPDIR
+            blood --frozen build sangulum_build.main -o sangulum
+            blood --frozen build sangulum_build.lang.main -o sangulum-lang
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 -t "$out/bin" sangulum sangulum-lang ${pkgs.lib.getExe (mkEngine pkgs release)}
+            runHook postInstall
+          '';
+          meta.mainProgram = "sangulum";
+        };
+
+      # The programs with every tool that they need. Each variable is a default that the caller can replace.
+      mkSangulum =
+        pkgs: release:
+        let
+          programs = mkPrograms pkgs release;
+          toolchains = mkToolchains pkgs release;
+          defaults = pkgs.lib.mapAttrsToList (
+            name: value: "--set-default ${name} ${pkgs.lib.escapeShellArg value}"
+          ) toolchains;
+          # The Engine takes its own tools and those of its recipe for Blood from PATH.
+          tools = "${toolchains.SANGULUM_BLOOD_V1_PATH}:${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}";
+        in
+        pkgs.runCommand "sangulum-${programs.version}"
+          {
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            meta.mainProgram = "sangulum";
+          }
+          ''
+            for program in sangulum sangulum-engine; do
+              makeWrapper "${programs}/bin/$program" "$out/bin/$program" --suffix PATH : ${tools} ${toString defaults}
+            done
+            ln -s ${programs}/bin/sangulum-lang "$out/bin/"
+          '';
+
+      mkShell =
+        pkgs: release: proof:
+        let
+          blood = mkBlood pkgs release;
+          engine = mkEngine pkgs release;
+        in
+        pkgs.mkShell (
+          mkToolchains pkgs release
+          // {
+            packages = [
+              blood
+              engine
+              (mkLinker pkgs)
+              pkgs.clang
+              pkgs.bashInteractive
+              pkgs.coreutils
+              pkgs.git
+              pkgs.go
+              pkgs.ccache
+              pkgs.nixVersions.latest
+              pkgs.just
+              pkgs.python3
+              pkgs.gnutar
+              pkgs.findutils
+              pkgs.diffutils
+              (mkBiome pkgs release)
+            ]
+            ++ pkgs.lib.optional proof pkgs.lean4;
+            BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
+            BLOOD_TOOLCHAIN_AUTO = "0";
+            # Not only on PATH, so that an Engine beside a program that is under test cannot replace it.
+            SANGULUM_ENGINE = pkgs.lib.getExe engine;
+            shellHook = ''
+              export PATH="$PWD/build:$PATH"
+            '';
+          }
+        );
     in
     {
-      packages = forAllSystems (pkgs: release: { engine = mkEngine pkgs release; });
+      packages = forAllSystems (
+        pkgs: release: {
+          default = mkSangulum pkgs release;
+          programs = mkPrograms pkgs release;
+          engine = mkEngine pkgs release;
+        }
+      );
 
       devShells = forAllSystems (
         pkgs: release: {
