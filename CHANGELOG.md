@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.21] - 2026-12-31
+
 ### Added
 
 - `sangulum verify --since origin/main` verifies [everything that a change affects](docs/cli.md#targets-of-a-change)
