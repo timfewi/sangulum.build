@@ -19,13 +19,20 @@ priv fn lock_objects(store: ObjectStore) -> std.os.Fd needs { std.sys.Fs } fails
     if (try std.sys.Fs.create_dir_mode(dir, PRIVATE)) is .Err(error) && error.kind != .Exists { fail error }
     let entry = std.sys.Fs.lstat(dir)?
     if entry.kind != .Dir || entry.mode & 0o077 != 0 { fail std.sys.io(.Invalid, dir) }
+    let lock = lock_directory(dir, entry)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    let pending = "${object_dir(lock)}/.pending"
+    if (try std.sys.Fs.remove(pending)) is .Err(error) && error.kind != .NotFound { fail error }
+    move lock
+}
+
+/// Waits until no other process holds the directory that `entry` describes. A killed one releases it.
+priv fn lock_directory(dir: str, entry: std.sys.Stat) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
     let lock = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)?
     errdefer std.sys.Fs.close_quiet(move lock)
     if entry.file_id() != std.sys.Fs.stat_fd(lock)?.file_id() { fail std.sys.io(.Invalid, dir) }
     std.sys.Fs.lock(lock, .Exclusive)?
     if !is_at(lock, dir)? { fail std.sys.io(.Invalid, dir) }
-    let pending = "${object_dir(lock)}/.pending"
-    if (try std.sys.Fs.remove(pending)) is .Err(error) && error.kind != .NotFound { fail error }
     move lock
 }
 

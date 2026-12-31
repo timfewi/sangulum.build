@@ -190,8 +190,9 @@ text for the usual spellings and does not run the preprocessor, so this helps bu
 such files and include them by a relative path to get reuse back. Use trusted projects only. Other effects
 such as writes and network access are not restricted.
 
-The `index/` directory keeps the latest record per build ID. A matching
-record covers captured paths and bytes, dependency outputs, tools, arguments,
+The `index/` directory keeps a record of each build and drops the oldest ones if it has more than 4096 files. So a build
+is also reused if you take an edit back, return to a branch or verify several worktrees with one state directory. A
+matching record covers captured paths and bytes, dependency outputs, tools, arguments,
 platform and the closed environment. Build reads and verifies the object
 again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
@@ -296,8 +297,7 @@ On a miss, one request reserves the build and checks the index again.
 If another request supplied a matching result in the meantime, the waiting
 request verifies the bytes and reports `joined`. An immediate hit is
 `reused`. A miss after waiting still requires a build. This can happen if
-the producer stopped, storage failed, the object was evicted or a different
-edit replaced the latest record for the same build ID.
+the producer stopped, storage failed or the object was evicted.
 
 The private `jobs/` directory holds up to 8 command locks and 256 build
 locks. A fingerprint prefix selects the lock. Unrelated builds can briefly
