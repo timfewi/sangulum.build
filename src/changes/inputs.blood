@@ -1,0 +1,169 @@
+/// Typed additions to the inputs of a target. An agent does not choose where the entry goes: it belongs into the
+/// nearest list that only this target names, or else into the manifest itself.
+namespace sangulum_build.changes
+
+/// One file for one target, as an agent asks for it and a host allows it.
+@derive(Eq)
+pub struct InputEdit {
+    pub target: str,
+    pub input: str,
+    /// Whether the target runs the tests in it.
+    pub is_test: bool,
+}
+
+priv fn InputEdit.role(edit: InputEdit) -> str { if edit.is_test { "test" } else { "source" } }
+
+/// The one file that an edit changes, and its new text.
+@derive(Eq, Show, std.Json)
+pub struct EditedFile {
+    pub schema_version: u64 = 1,
+    pub operation: str = "add_input",
+    /// Nothing changes if the target has the input already.
+    pub changed: bool,
+    /// The manifest or one of its lists, relative to the project.
+    pub file: str,
+    /// The identity of the manifest and its lists once `text` is written.
+    pub id: str,
+    pub text: str,
+}
+
+/// Adds an input to a target. `base` must be the identity of `files` and `edit` the granted one, as for `apply`.
+/// Whether the file exists is left to `plan`.
+pub fn add_input(files: sangulum_build.manifest.Files, base: str, edit: InputEdit, grant: InputEdit) -> EditedFile
+    fails { sangulum_build.Problem } {
+    check_base(files, base)?
+    let file = sangulum_build.language.quote(edit.input)
+    if edit != grant {
+        fail sangulum_build.problem("not_granted", "the grant does not allow $file as `${edit.role()}` of `${edit.target}`")
+    }
+    if sangulum_build.manifest.path_fault(edit.input) is .Some(reason) {
+        fail sangulum_build.problem("invalid_input", "path $file $reason")
+    }
+    let expected = read_manifest(files)?
+    let is_found = false
+    for target in mut expected.targets {
+        if target.name != edit.target { continue }
+        is_found = true
+        if target.inputs.contains(edit.input) {
+            if target.tests.contains(edit.input) == edit.is_test { return unchanged(files, base, edit)? }
+            let other = if edit.is_test { "source" } else { "test" }
+            fail sangulum_build.problem("input_conflict", "`${edit.target}` has $file already as `$other`, only a person should change that")
+        }
+        target.inputs.push(edit.input.clone())
+        target.inputs.sort()
+        if edit.is_test {
+            target.tests.push(edit.input.clone())
+            target.tests.sort()
+        }
+    }
+    if !is_found { fail unknown_target(edit.target) }
+    let place = nearest_list(expected, edit)
+    let changed = files.clone()
+    let text = ""
+    if place.is_empty() {
+        text = extend_manifest(std.text.from_utf8_lossy(files.root.view_of()), edit)?
+        changed.root = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    }
+    for list in mut changed.lists {
+        if list.path != place { continue }
+        text = extend_list(place, std.text.from_utf8_lossy(list.text.view_of()), edit)?
+        list.text = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    }
+    let result = read_manifest(changed) catch {
+        sangulum_build.Problem { code, message } => fail sangulum_build.problem(code, "with $file as `${edit.role()}`: $message"),
+    }
+    if result != expected {
+        fail sangulum_build.problem("invalid_manifest", "the edit changed more than the inputs of `${edit.target}`")
+    }
+    let name = if place.is_empty() { sangulum_build.manifest.FILE.clone() } else { place }
+    EditedFile { changed: true, file: name, id: identity(changed), text }
+}
+
+/// The text that declares the input, as it is.
+priv fn unchanged(files: sangulum_build.manifest.Files, base: str, edit: InputEdit) -> EditedFile fails { sangulum_build.Problem } {
+    let name = sangulum_build.manifest.FILE.clone()
+    let text = std.text.from_utf8_lossy(files.root.view_of())
+    for target in sangulum_build.manifest.expand(files)?.targets {
+        if target.name.value != edit.target { continue }
+        for item in target.inputs.items {
+            if item.value == edit.input { name = files.place(item.start).0 }
+        }
+    }
+    for list in files.lists {
+        if list.path == name { text = std.text.from_utf8_lossy(list.text.view_of()) }
+    }
+    EditedFile { changed: false, file: name, id: base.clone(), text }
+}
+
+/// The deepest list at or above the directory of the input that no other target uses. An entry in a shared list
+/// would change targets that the grant does not mention. Empty if there is none.
+priv fn nearest_list(manifest: sangulum_build.manifest.Manifest, edit: InputEdit) -> str {
+    let found = ""
+    for target in manifest.targets {
+        if target.name != edit.target { continue }
+        for list in target.lists {
+            let above = std.path.parent(list) ?? ""
+            if !above.is_empty() && !std.path.is_under_in(.Posix, edit.input, above) { continue }
+            // Another target can also read the list like any other file.
+            if (manifest.targets.any { other => other.name != edit.target && (other.lists.contains(list) || other.inputs.contains(list)) }) { continue }
+            if found.is_empty() || above.len() > (std.path.parent(found) ?? "").len() { found = list.clone() }
+        }
+    }
+    found
+}
+
+/// Writes the entry behind the last one that sorts before it, so that two branches rarely touch the same line.
+priv fn extend_manifest(source: str, edit: InputEdit) -> str fails { sangulum_build.Problem } {
+    let file = sangulum_build.manifest.read_source(std.bytes.of_str(source))?
+    let entry = "${if edit.is_test { "test " } else { "" }}${std.json.encode(edit.input)}"
+    for target in file.targets {
+        if target.name.value != edit.target { continue }
+        let text = insert_input(source, target.inputs, entry, edit.input)
+        // A manifest in the standard layout stays in it.
+        if sangulum_build.language.format(file) != source { return text }
+        return sangulum_build.language.format(sangulum_build.manifest.read_source(std.bytes.of_str(text))?)
+    }
+    fail unknown_target(edit.target)
+}
+
+priv fn insert_input(source: str, inputs: sangulum_build.language.List, entry: str, input: str) -> str {
+    // The grammar requires at least one input.
+    let first = inputs.items[0]
+    let before = inputs.items.filter { item => item.mark != .List && item.value < input }.map { item => (item.start, item.end) }
+    let (start, end) = if before.is_empty() { (first.start, first.end) } else { before[before.len() - 1] }
+    // A comment above the first entry describes that entry, so the new one goes below it.
+    if before.is_empty() && first.mark != .List && first.comments.is_empty() {
+        let open = inputs.start + 1
+        let rest = source[open..]
+        let gap = rest[..rest.len() - rest.trim_start().len()].clone()
+        return "${source[..open]}$gap$entry,${if gap.is_empty() { " " } else { gap }}${rest[gap.len()..]}"
+    }
+    let separator = if own_line(source, start) is .Some(indent) { ",${line_end(source)}$indent" } else { ", " }
+    "${source[..end]}$separator$entry${source[end..]}"
+}
+
+/// The same for a list, whose entries stand below each other.
+priv fn extend_list(path: str, source: str, edit: InputEdit) -> str fails { sangulum_build.Problem } {
+    let above = std.path.parent(path) ?? ""
+    let input = if above.is_empty() { edit.input.clone() } else { edit.input[above.len() + 1..].clone() }
+    let entry = "${edit.role()} ${std.json.encode(input)}"
+    let items = sangulum_build.manifest.read_listing(path, std.bytes.of_str(source))?.items
+    let end = line_end(source)
+    let before = items.filter { item => item.value < input }.map { item => item.end }
+    // Above the first entry only if no comment there could describe the new one by mistake.
+    if before.is_empty() && items[0].comments.is_empty() { return "$entry$end$source" }
+    let at = if before.is_empty() { items[0].end } else { before[before.len() - 1] }
+    "${source[..at]}$end$entry${source[at..]}"
+}
+
+/// The white space before the entry at `start` if it is the first one on its line. A word like `test` belongs to it.
+priv fn own_line(source: str, start: u64) -> Option<str> {
+    let line = start
+    while line > 0 && source.byte(line - 1) != '\n' { line -= 1 }
+    let before = source[line..start].clone()
+    let word = before.trim()
+    if line == 0 || !(word is "" | "test" | "list") { return .None }
+    .Some(before[..before.len() - before.trim_start().len()].clone())
+}
+
+priv fn line_end(source: str) -> str { if source.contains("\r\n") { "\r\n" } else { "\n" } }

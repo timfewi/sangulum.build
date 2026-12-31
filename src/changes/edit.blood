@@ -1,5 +1,5 @@
 /// Typed edits of `BUILD.sangulum`. An agent names the exact bytes that it saw, and a host grants exactly
-/// one edge. The result differs from the source only by the new entry.
+/// one edge. `inputs` adds files in the same way. The result differs from the source only by the new entry.
 namespace sangulum_build.changes
 
 /// The identifier of the exact bytes of a manifest and its lists. It is the hash of the lines that `b3sum` prints
@@ -26,9 +26,7 @@ pub fn read_manifest(files: sangulum_build.manifest.Files) -> sangulum_build.man
 /// one. An edge that is already there leaves every byte as it is.
 pub fn apply(files: sangulum_build.manifest.Files, base: str, edit: sangulum_build.proof.Edit, grant: sangulum_build.proof.Edit) -> str
     fails { sangulum_build.Problem } {
-    if base != identity(files) {
-        fail sangulum_build.problem("stale_base", "the manifest is not the version `$base`, read it again")
-    }
+    check_base(files, base)?
     if edit != grant || edit.op != "add_dependency" {
         fail sangulum_build.problem("not_granted", "the grant does not allow `${edit.target}` to need `${edit.dependency}`")
     }
@@ -43,6 +41,10 @@ pub fn apply(files: sangulum_build.manifest.Files, base: str, edit: sangulum_bui
         fail sangulum_build.problem("invalid_manifest", "the edit changed more than the needs of `${edit.target}`")
     }
     edited
+}
+
+priv fn check_base(files: sangulum_build.manifest.Files, base: str) fails { sangulum_build.Problem } {
+    if base != identity(files) { fail sangulum_build.problem("stale_base", "the manifest is not the version `$base`, read it again") }
 }
 
 priv fn unknown_target(name: str) -> sangulum_build.Problem {

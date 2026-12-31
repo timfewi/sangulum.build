@@ -27,6 +27,32 @@ operation validates the entire document, inserts only inside the selected
 list and validates the result. Unlike a generic Buildozer edit,
 this operation requires an explicit expected base and a host grant.
 
+A new file is added in the same way. The [grant](../../examples/grant_input.json) names
+the target, the path and the role `source` or `test`.
+
+```sh
+"$tool" add_input "$manifest" "$base" parser test src/parser_tests.blood examples/grant_input.json
+```
+
+The operation chooses the place, so nobody has to know how a project splits its lists. The entry
+goes into the nearest file list at or above the directory of the new file that only this target
+names. If there is none, it goes into the manifest itself, because an entry in a shared list would
+change targets that the grant does not mention. There it stands behind the last file that sorts
+before it, wherever the entries for lists are. Comments, line ends and the order of the other
+entries stay. A manifest in the standard layout is formatted again, which can break a line that has
+become too long. Any other layout stays as it is. The answer is one JSON object:
+
+| Key | Content |
+| --- | --- |
+| `schema_version`, `operation` | 1 and `add_input` |
+| `changed` | `false` if the target has the file in this role already |
+| `file` | the manifest or the list that declares the file, relative to the project |
+| `text` | the whole new text of `file` |
+| `id` | the identity of the manifest and its lists once `text` is written |
+
+An input that has the other role already is refused with `input_conflict`, since dropping a test needs
+a decision by a person. Whether the file exists is left to `plan`.
+
 The manifest is checked by the same code as for `plan`, including paths, output
 collisions and cycles. Several targets may own the same exact input. An input
 strictly above another one would let an edit of the lower file miss the owner
@@ -103,17 +129,22 @@ edge absent from the base as added. No impact checks run on a cyclic graph.
 Each branch may add or remove dependencies. The merged edge set must keep
 base edges present on both sides and include every new edge. A cycle,
 conflicting rule declarations or two edits to the same file block the merge.
-Target membership changes, input ownership changes and unsupported rule
-edits are inconclusive. It makes no difference whether an input stands in
-the manifest or in a list, but a claim about a list is inconclusive if the
-merge no longer names it. The checker evaluates both obligations on the
-base, respective branch and merged graph. The report lists additions on the
-merged witness and removals on the base witness. The fields `branch_added`
-and `branch_removed` give the same comparison between each branch and the
-base, even when the merged claim holds. Removing a dependency cannot hide a
-violation in the base. As with [Rattle](REFERENCES.md#rattle), ordering can
-invalidate an assumption. These checks cover declarations, not the timing of
-actual file reads.
+Each branch may also add inputs, as sources or tests. Its obligation must
+list them among the changed paths, and the merge must have exactly the
+inputs and tests of both sides. A file that only this branch brings in has
+no owner in the base, so the check of the base leaves it out. If the merge
+also uses the file as a list, all targets that name the list count. A
+removed input, another role of an existing one, a change of target
+membership and unsupported rule edits are inconclusive. It makes no
+difference whether an input stands in the manifest or in a list, but a claim
+about a list is inconclusive if the merge no longer names it. The checker
+evaluates both obligations on the base, respective branch and merged graph.
+The report lists additions on the merged witness and removals on the base
+witness. The fields `branch_added` and `branch_removed` give the same
+comparison between each branch and the base, even when the merged claim
+holds. Removing a dependency cannot hide a violation in the base. As with
+[Rattle](REFERENCES.md#rattle), ordering can invalidate an assumption. These
+checks cover declarations, not the timing of actual file reads.
 
 ## Review and execute a trusted plan
 

@@ -29,6 +29,8 @@ priv const USAGE: str = """
       graph FILE                     print the declared graph as JSON
       add_dependency FILE BASE TARGET DEPENDENCY GRANT
                                      print FILE with a dependency that the file GRANT allows
+      add_input FILE BASE TARGET ROLE PATH GRANT
+                                     print as JSON which file declares PATH then, and its new text
       diff OLD NEW [--json]          show which declarations differ between two manifests
       owners FILE PATH [--json]      show which targets of FILE declare PATH, and where
       impact FILE                    check the obligation on stdin against FILE
@@ -92,6 +94,15 @@ priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails 
             let grant = sangulum_build.changes.read_grant(std.bytes.of_str(read_file(operands[4])?))?
             let edit = sangulum_build.proof.Edit { op: operation.clone(), target: operands[2].clone(), dependency: operands[3].clone() }
             Answer { output: sangulum_build.changes.apply(read_manifest(operands[0])?, operands[1], edit, grant)? }
+        },
+        "add_input" => {
+            expect_operands(operation, operands, ["FILE", "BASE", "TARGET", "ROLE", "PATH", "GRANT"])?
+            let role = operands[3]
+            if !(role is "source" | "test") { fail usage("ROLE must be `source` or `test`, found `$role`") }
+            let grant = sangulum_build.changes.read_input_grant(std.bytes.of_str(read_file(operands[5])?))?
+            let edit = sangulum_build.changes.InputEdit { target: operands[2].clone(), input: operands[4].clone(), is_test: role == "test" }
+            let edited = sangulum_build.changes.add_input(read_manifest(operands[0])?, operands[1], edit, grant)?
+            Answer { output: "${std.json.encode(edited)}\n" }
         },
         "diff" => {
             let is_json = take_json(mut operands)

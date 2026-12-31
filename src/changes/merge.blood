@@ -63,10 +63,10 @@ priv fn describe_cycle(base: sangulum_build.manifest.Manifest, cycle: Vec<str>) 
     "merged graph violates acyclicity for both obligations (${std.text.join(edges, ", ")})"
 }
 
-/// Whether two targets have the same rule, apart from their inputs and dependencies.
+/// Whether two targets have the same rule, apart from their inputs, tests and dependencies.
 priv fn same_rule(a: sangulum_build.manifest.Target, b: sangulum_build.manifest.Target) -> bool {
     a.rule == b.rule && a.role == b.role && a.profile == b.profile && a.native == b.native && a.entry == b.entry
-        && a.tests == b.tests && a.outputs == b.outputs
+        && a.outputs == b.outputs
 }
 
 /// The edges of `path` that `other` does not have. A path leads from a dependency to its users, an edit
@@ -85,9 +85,9 @@ priv fn changed_edges(path: Vec<str>, other: sangulum_build.proof.Graph, op: str
 }
 
 /// Checks the promise of one side before its edit, on its own branch and after the merge.
-priv fn replay(side: str, rule: sangulum_build.proof.Obligation, base: sangulum_build.proof.Graph, branch: sangulum_build.proof.Graph,
-    merged: sangulum_build.proof.Graph) -> Replay {
-    let before = sangulum_build.proof.check_impact(base, rule.changed, rule.allowed_targets)
+priv fn replay(side: str, rule: sangulum_build.proof.Obligation, base_rule: sangulum_build.proof.Obligation, base: sangulum_build.proof.Graph,
+    branch: sangulum_build.proof.Graph, merged: sangulum_build.proof.Graph) -> Replay {
+    let before = sangulum_build.proof.check_impact(base, base_rule.changed, base_rule.allowed_targets)
     let own = sangulum_build.proof.check_impact(branch, rule.changed, rule.allowed_targets)
     let after = sangulum_build.proof.check_impact(merged, rule.changed, rule.allowed_targets)
     let branch_added = changed_edges(own.path, base, "add_dependency")
@@ -110,6 +110,62 @@ priv fn merge_verdict(checks: Vec<Replay>) -> sangulum_build.proof.Verdict {
     verdict
 }
 
+/// The entries of `list` that `known` does not have. Both are sorted.
+priv fn missing_in(list: Vec<str>, known: Vec<str>) -> Vec<str> {
+    list.filter { item => (try known.binary_search(item)).is_err() }.map { item => item.clone() }
+}
+
+priv fn join_sorted(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let all = a.clone()
+    all.append_cloned(b)
+    all.sort()
+    all.dedup()
+    all
+}
+
+/// What `merged` has beyond the merge of both branches and what it lacks. An entry that one branch removes stays
+/// removed, and the new entries of both must be there. All of them are sorted.
+priv fn compare_merged(base: Vec<str>, left: Vec<str>, right: Vec<str>, merged: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let removed = join_sorted(missing_in(base, left), missing_in(base, right))
+    let expected = missing_in(join_sorted(left, right), removed)
+    (missing_in(merged, expected), missing_in(expected, merged))
+}
+
+/// Why the changes of both branches to the inputs and tests of one target cannot be judged. Each side may add
+/// inputs that its promise lists as changed, because the target reads them for the first time. They can be tests.
+priv fn check_inputs(base: sangulum_build.manifest.Target, left: sangulum_build.manifest.Target, right: sangulum_build.manifest.Target,
+    first: sangulum_build.proof.Obligation, second: sangulum_build.proof.Obligation) -> Option<MergeReport> {
+    let name = base.name
+    for (side, target, rule) in [("left", left.clone(), first.clone()), ("right", right.clone(), second.clone())] {
+        for file in missing_in(base.inputs, target.inputs) {
+            return .Some(stop_merge(.Unknown, "the $side side removes the input `$file` from `$name`"))
+        }
+        let added = missing_in(target.inputs, base.inputs)
+        for file in added {
+            if !rule.changed.contains(file) {
+                return .Some(stop_merge(.Invalid, "the $side side adds the input `$file` to `$name`, but its obligation does not list the file as changed"))
+            }
+        }
+        for file in missing_in(base.tests, target.tests) {
+            return .Some(stop_merge(.Unknown, "the $side side runs the tests in `$file` no longer for `$name`"))
+        }
+        for file in missing_in(target.tests, base.tests) {
+            if !added.contains(file) { return .Some(stop_merge(.Unknown, "the $side side turns the input `$file` of `$name` into a test")) }
+        }
+    }
+    .None
+}
+
+priv fn owns(manifest: sangulum_build.manifest.Manifest, file: str) -> bool {
+    manifest.targets.any { target => target.inputs.contains(file) || target.lists.contains(file) }
+}
+
+/// The promise of a side for the base. It knows no owner of a file that only this side brings in.
+priv fn before_edit(rule: sangulum_build.proof.Obligation, base: sangulum_build.manifest.Manifest, side: sangulum_build.manifest.Manifest) -> sangulum_build.proof.Obligation {
+    let changed = rule.changed.filter { file => owns(base, file) || !owns(side, file) }.map { file => file.clone() }
+    sangulum_build.proof.Obligation { changed, allowed_targets: rule.allowed_targets.clone() }
+}
+
 /// Compares four manifests without faults. The obligations list all changed files of their side.
 priv fn check_merge(base: sangulum_build.manifest.Manifest, left: sangulum_build.manifest.Manifest,
     right: sangulum_build.manifest.Manifest, merged: sangulum_build.manifest.Manifest,
@@ -130,35 +186,28 @@ priv fn check_merge(base: sangulum_build.manifest.Manifest, left: sangulum_build
         if name != l.name || name != r.name || name != m.name {
             return stop_merge(.Unknown, "target membership changed near `$name`")
         }
-        if b.inputs != l.inputs || b.inputs != r.inputs || b.inputs != m.inputs {
-            return stop_merge(.Unknown, "input ownership changed on `$name`")
-        }
+        if check_inputs(b, l, r, first, second) is .Some(report) { return report }
         if !same_rule(b, l) && !same_rule(b, r) && !same_rule(l, r) {
             return stop_merge(.Invalid, "conflicting rules on `$name`")
         }
         if !same_rule(b, l) || !same_rule(b, r) || !same_rule(b, m) {
             return stop_merge(.Unknown, "unmodeled rule change on `$name`")
         }
-        // A removed edge stays removed, and the merge must have the new edges of both branches.
-        let expected = Set.new<str>()
-        for dep in l.deps {
-            if !b.deps.contains(dep) || r.deps.contains(dep) { let _ = expected.insert(dep.clone()) }
+        for (what, (extra, missing)) in [
+            ("input", compare_merged(b.inputs, l.inputs, r.inputs, m.inputs)), ("test", compare_merged(b.tests, l.tests, r.tests, m.tests)),
+        ] {
+            for item in extra { return stop_merge(.Invalid, "unexpected $what `$item` on `$name`") }
+            for item in missing { return stop_merge(.Invalid, "missing $what `$item` on `$name`") }
         }
-        for dep in r.deps {
-            if !b.deps.contains(dep) { let _ = expected.insert(dep.clone()) }
-        }
-        for dep in m.deps {
-            if !expected.contains(dep) { return stop_merge(.Invalid, "unexpected edge `$name` -> `$dep`") }
-        }
-        for dep in expected.items_view() {
-            if !m.deps.contains(dep) { return stop_merge(.Invalid, "missing edge `$name` -> `$dep`") }
-        }
+        let (extra, missing) = compare_merged(b.deps, l.deps, r.deps, m.deps)
+        for dep in extra { return stop_merge(.Invalid, "unexpected edge `$name` -> `$dep`") }
+        for dep in missing { return stop_merge(.Invalid, "missing edge `$name` -> `$dep`") }
     }
     let original = sangulum_build.proof.reduce(base)
     let candidate = sangulum_build.proof.reduce(merged)
     let checks: Vec<Replay> = [
-        replay("left", first, original, sangulum_build.proof.reduce(left), candidate),
-        replay("right", second, original, sangulum_build.proof.reduce(right), candidate),
+        replay("left", first, before_edit(first, base, left), original, sangulum_build.proof.reduce(left), candidate),
+        replay("right", second, before_edit(second, base, right), original, sangulum_build.proof.reduce(right), candidate),
     ]
     MergeReport { verdict: merge_verdict(checks), reason: "", checks }
 }

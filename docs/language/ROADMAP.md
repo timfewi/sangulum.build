@@ -38,7 +38,8 @@ to check it. Revisit compact witnesses only if graph size warrants it.
 
 ## S2 Offer typed edits to agents
 
-**Implemented** in the [grant-bound editor](../../src/changes/edit.blood) with [tests](../../src/changes/edit_tests.blood).
+**Implemented** for [dependencies](../../src/changes/edit.blood) and [inputs](../../src/changes/inputs.blood)
+with tests for [both](../../src/changes/edit_tests.blood) [operations](../../src/changes/inputs_tests.blood).
 
 Support a narrow set of operations on named targets, beginning with
 `add_dependency`. Each edit carries the expected base identity. Apply it
@@ -65,11 +66,11 @@ the JSON manifest was removed. Parsing a formatted file preserves meaning and co
 and formatting twice yields identical bytes. Malformed input reports a stable error
 with line and column. In the [pilot](WORKFLOW.md#diamond-comparison), models made more
 mistakes when they edited the text directly than with the typed operation, so agents
-should use [`add_dependency`](WORKFLOW.md#edit-a-manifest).
+should use [`add_dependency` and `add_input`](WORKFLOW.md#edit-a-manifest).
 
 ## S4 Recheck concurrent edits
 
-**Implemented for dependency changes.** [Replay](../../src/changes/merge.blood) and [tests](../../src/changes/merge_tests.blood) require host-provided changes and refuse unsupported ownership edits.
+**Implemented for dependency changes and new inputs.** [Replay](../../src/changes/merge.blood) and [tests](../../src/changes/merge_tests.blood) require host-provided changes and stay inconclusive about removed inputs.
 
 Replay each edit's protected obligations on the candidate merged graph.
 Check removed dependencies against the base too. Detect conflicts between

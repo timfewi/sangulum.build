@@ -166,7 +166,7 @@ test "a change that the replay does not model stops it" {
         assert_stopped(merge(snapshots(base, left, base, left), rule, no_edit())?, .Unknown, "unmodeled rule change on `parser`")
         assert_stopped(merge(snapshots(base, base, base, base), rule, rule)?, .Invalid, "both edits change `src/formatter.blood`")
         let owned = base.replace("\"src/parser.blood\"]", "\"src/parser.blood\", \"unused\"]")
-        assert_stopped(merge(snapshots(owned, owned, base, base), rule, no_edit())?, .Unknown, "input ownership changed on `parser`")
+        assert_stopped(merge(snapshots(owned, owned, base, base), rule, no_edit())?, .Unknown, "the right side removes the input `unused` from `parser`")
         let renamed = base.replace("target compiler", "target tool")
         assert_stopped(merge(snapshots(base, renamed, base, base), rule, no_edit())?, .Unknown, "target membership changed near `compiler`")
     }
@@ -231,5 +231,109 @@ test "two safe additions carry a formatter change to the compiler only after mer
         assert a.merged.affected == ["compiler", "formatter", "parser"]
         assert a.merged.path == ["formatter", "parser", "compiler"]
         assert a.added == [change("add_dependency", "parser", "formatter"), change("add_dependency", "compiler", "parser")]
+    }
+}
+
+/// The diamond with more entries among the inputs of some targets.
+priv fn grown(entries: Vec<(str, str)>) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let source = diamond([])?
+    for (target, entry) in entries {
+        let before = "test \"src/$target.blood\""
+        assert source.contains(before)
+        source = source.replace(before, "$before, $entry")
+    }
+    source
+}
+
+/// A promise that a changed file affects only these targets.
+priv fn only_affects(changed: Vec<str>, allowed: Vec<str>) -> sangulum_build.proof.Obligation {
+    sangulum_build.proof.Obligation { changed: changed.clone(), allowed_targets: allowed.clone() }
+}
+
+test "both branches can add files" {
+    provide { std.sys.SystemFs } {
+        let window = ("formatter", "\"src/window.blood\"")
+        let check = ("compiler", "test \"src/check_tests.blood\"")
+        let files = snapshots(diamond([])?, grown([window.clone()])?, grown([check.clone()])?, grown([window, check])?)
+        let left = only_affects(["src/window.blood"], ["formatter"])
+        let right = only_affects(["src/check_tests.blood", "src/compiler.blood"], ["compiler"])
+        let report = merge(files, left, right)?
+        assert report.verdict == .Proved && report.reason == ""
+        assert report.checks[0].branch.affected == ["formatter"] && report.checks[1].merged.affected == ["compiler"]
+        // The new file reaches every target that needs its owner.
+        let wide = snapshots(diamond([])?, grown([("parser", "\"src/lexer.blood\"")])?, diamond([])?, grown([("parser", "\"src/lexer.blood\"")])?)
+        let refuted = merge(wide, only_affects(["src/lexer.blood"], ["parser"]), no_edit())?
+        assert refuted.verdict == .Refuted && refuted.checks[0].branch.path == ["parser", "compiler"]
+        assert merge(wide, only_affects(["src/lexer.blood"], ["parser", "compiler"]), no_edit())?.verdict == .Proved
+    }
+}
+
+test "an edge of the other side breaks the promise of a new file" {
+    provide { std.sys.SystemFs } {
+        let entry = "\"src/window.blood\""
+        let left = grown([("formatter", entry)])?
+        let right = diamond([("parser", "core, formatter")])?
+        let both = left.replace("outputs [\"build/parser\"]\n    needs [core]", "outputs [\"build/parser\"]\n    needs [core, formatter]")
+        assert both != left
+        let report = merge(snapshots(diamond([])?, left, right, both), only_affects(["src/window.blood"], ["formatter"]), no_edit())?
+        assert report.verdict == .Refuted
+        assert report.checks[0].branch.verdict == .Proved
+        assert report.checks[0].merged.path == ["formatter", "parser"]
+        assert report.checks[0].added == [change("add_dependency", "parser", "formatter")]
+    }
+}
+
+test "a target can start to read a file of another one" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let shared = grown([("formatter", "\"src/parser.blood\"")])?
+        let files = snapshots(base, shared, base, shared)
+        // The promise has to cover the target that had the file already, before and after.
+        let narrow = merge(files, only_affects(["src/parser.blood"], ["formatter"]), no_edit())?
+        assert narrow.verdict == .Refuted && narrow.checks[0].base.verdict == .Refuted
+        assert merge(files, only_affects(["src/parser.blood"], ["formatter", "parser", "compiler"]), no_edit())?.verdict == .Proved
+    }
+}
+
+test "a new file that the other side uses as a list affects both owners" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let data = ("formatter", "\"src/extra.files\"")
+        let listed = ("parser", "list \"src/extra.files\"")
+        let files = snapshots(base, grown([data.clone()])?, grown([listed.clone()])?, grown([data.clone(), listed.clone()])?)
+        let list = sangulum_build.manifest.list_text("src/extra.files", "source \"lexer.blood\"\n")
+        files.right.lists.push(list.clone())
+        files.merged.lists.push(list)
+        let left = only_affects(["src/extra.files"], ["formatter"])
+        let right = only_affects(["src/lexer.blood"], ["parser", "compiler"])
+        let report = merge(files, left, right)?
+        assert report.verdict == .Refuted && report.checks[1].merged.verdict == .Proved
+        assert report.checks[0].branch.verdict == .Proved && report.checks[0].merged.path == ["parser"]
+        assert merge(files, only_affects(["src/extra.files"], ["formatter", "parser", "compiler"]), right)?.verdict == .Proved
+        // Without the list nothing but the formatter depends on that file.
+        let hidden = snapshots(base, grown([data.clone()])?, grown([listed])?, grown([data, ("parser", "\"src/lexer.blood\"")])?)
+        hidden.right.lists.push(files.right.lists[0].clone())
+        assert merge(hidden, left, right)?.verdict == .Proved
+    }
+}
+
+test "a merge has exactly the inputs and tests of both sides" {
+    provide { std.sys.SystemFs } {
+        let base = diamond([])?
+        let added = grown([("formatter", "\"src/window.blood\"")])?
+        let tested = grown([("formatter", "test \"src/window.blood\"")])?
+        let left = only_affects(["src/window.blood"], ["formatter"])
+        let rule = no_edit()
+        let silent = "the left side adds the input `src/window.blood` to `formatter`, but its obligation does not list the file as changed"
+        assert_stopped(merge(snapshots(base, added, base, added), rule, rule)?, .Invalid, silent)
+        assert_stopped(merge(snapshots(base, added, base, base), left, rule)?, .Invalid, "missing input `src/window.blood` on `formatter`")
+        assert_stopped(merge(snapshots(base, base, base, added), left, rule)?, .Invalid, "unexpected input `src/window.blood` on `formatter`")
+        // The merge must keep the mark.
+        assert_stopped(merge(snapshots(base, tested, base, added), left, rule)?, .Invalid, "missing test `src/window.blood` on `formatter`")
+        assert_stopped(merge(snapshots(base, added, base, tested), left, rule)?, .Invalid, "unexpected test `src/window.blood` on `formatter`")
+        assert_stopped(merge(snapshots(added, tested, added, tested), left, rule)?, .Unknown, "the left side turns the input `src/window.blood` of `formatter` into a test")
+        assert_stopped(merge(snapshots(tested, added, tested, added), left, rule)?, .Unknown, "the left side runs the tests in `src/window.blood` no longer for `formatter`")
+        // Both sides bring in the same file.
+        assert_stopped(merge(snapshots(base, added, added, added), left, left)?, .Invalid, "both edits change `src/window.blood`")
     }
 }
