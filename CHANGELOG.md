@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.7] - 2026-12-31
+
 ### Changed
 
 - Blood builds and tests keep compiled objects between requests in a private `blood-cache/`
