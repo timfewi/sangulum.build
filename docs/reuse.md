@@ -11,6 +11,7 @@ this directory.
 | `incremental/` | The last successful [computation](#incremental-planning) of each project and target |
 | `index/`, `objects/` | The records and bytes of [finished builds](#build-reuse) |
 | `blood-cache/`, `ccache/`, `cgo-cache/`, `go-cache/` | Caches that the [compilers](#build-reuse) manage themselves |
+| `rust-cache/` | [Compiled crates](#compiled-rust-crates) |
 | `jobs/` | Locks for [concurrent requests](#concurrent-requests) |
 | `outputs/` | Copies that [`--keep-outputs`](cli.md#keeping-executables) made for you |
 
@@ -138,8 +139,8 @@ lie in the immutable Nix store. Its key covers every staged path and byte, all t
 command. An edit of an integration test with the word `test` leaves the program as it is, one of a unit test does
 not. If a file called `build.rs` has a string that starts with an absolute path or has one behind `=`, the target is
 always built again, because the script could ask for a file of the host. As in C, this search for the usual spellings
-helps but is no guarantee, and it leaves out macros and build scripts with another name. Build keeps no compiled
-crates across requests yet.
+helps but is no guarantee, and it leaves out macros and build scripts with another name. Compiled crates have
+[a cache of their own](#compiled-rust-crates).
 
 A target in C or C++ is eligible if the shell, `env`, `ar`, the compilers and SQLite lie in the
 immutable Nix store. Its key covers every staged path and byte, all these tools and the exact command. An
@@ -174,6 +175,68 @@ platform and the closed environment. Build reads and verifies the object
 again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
 be evicted between requests. Keep the entire state directory private.
+
+### Compiled Rust crates
+
+Cargo compiles every dependency again when a project lies in another directory, and each command has a
+directory of its own. Build therefore keeps the crates that `rustc` compiled in `rust-cache/`, across commands,
+requests and projects. A build shares them with its tests. Tests always run, but unchanged test programs are not
+compiled again, apart from the cases below.
+
+| Edit | Compiled again |
+| ---- | -------------- |
+| Rust source of a package | Each package of the project whose directory holds the file |
+| Rust source in the directory `tests` of a package, also a new one | The crates of each package around the file whose root source lies in its `tests`, usually the integration tests |
+| Any other declared file, or another new or removed file, also in a vendored package | All packages of the project, because a macro can embed such a file |
+| Content of a file in a vendored package | The package |
+
+If a crate then has another compiled form, the crates that use it follow. A build script of a vendored package can name a
+directory of its own where the compiler looks for libraries. Then an edit of any file there reaches all crates that Cargo
+passes the directory to. A vendored package is one with a `.cargo-checksum.json`, as `cargo vendor` writes it.
+
+In a project with more than 3000 declared files outside of its vendored packages, an edit of any file compiles all
+packages of the project again, and they share nothing between a build and a test with integration tests.
+
+An entry belongs to everything that could change it: these files, the tools, the arguments, the environment, the files
+that the build script of the package wrote and all crates below it. Build checks an entry by its hashes before each use
+and replaces a damaged one. If the cache fails, Build compiles as without it. It only stops if it cannot remove what
+an earlier attempt left.
+
+Some crates are compiled every time, and so are the crates that use them:
+
+- Code that asks for a path of the workspace, such as `env!("CARGO_MANIFEST_DIR")` or `env!("CARGO_BIN_EXE_app")`,
+  because the next workspace has another one. This is common in tests. `OUT_DIR` is fine to include a generated source.
+  The same holds for `env!` with a setting that belongs to one run, such as `HOME` or the number of threads.
+- A crate that reads something else, such as a Rust source outside of its package, or whose macro writes a file that is
+  not temporary. Build first runs the compiler without the right to do so. If it fails, it runs again with all rights of
+  the command and its result is not kept. An error in your code can therefore start the compiler twice for this one
+  crate.
+- What Cargo compiles again in the same command for the tests of another package, for example because a build script
+  names a missing file with `rerun-if-changed`.
+- A crate with a macro that prints to the standard output, one whose build script leaves anything but files and
+  directories in `OUT_DIR`, and one for which the compiler writes files that it does not report, as it can with
+  `split-debuginfo` in the profile.
+- A crate for which a build script names a library directory by a relative path, as in
+  `cargo:rustc-link-search=native=lib`, or one outside of the project, the results of build scripts and the Nix store.
+  Start the path with `CARGO_MANIFEST_DIR` instead. For a vendored package the directory also has to belong to one.
+- What Cargo compiles while or after a build script changes files of the project instead of those in `OUT_DIR`. For a
+  vendored package only changes in its own directory count.
+- All crates if you use an older Cargo that writes them to one directory, if the state directory has unusual characters
+  in its path, such as a space, if any tool could change or if `build.rs` names a file of the host.
+
+The result is the same with and without the cache, apart from macros that do something unusual:
+
+- One that goes on if it may not read or write a file gets none that does not belong to the crate and leaves none.
+- One that lists the Nix store does not notice a new entry, and nor does a whole target.
+- One that asks only for the size of such a file, or whether an integration test exists, can get an old answer, because
+  this is no reading.
+- One that depends on the time, the network or the path of the workspace, without a trace of the path in the result,
+  goes unnoticed, as for whole targets. So does one that reads a setting of one run with `std::env::var`, such as
+  `CARGO_BUILD_JOBS`. Only the compiler's own `env!` and `option_env!` say what they ask for.
+
+A request that finds no entry has to store its crates and takes longer than one without the cache, 21 to 44 % in five
+measurements with 62 small dependencies on a busy machine. If the entries need more than 2 GiB, Build removes the ones
+that nobody used for the longest time until they need at most 1.5 GiB.
 
 ## Concurrent requests
 

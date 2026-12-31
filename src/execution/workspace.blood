@@ -410,7 +410,7 @@ priv fn find_root(project: str, blood: bool) -> str needs { std.sys.Env, std.sys
         if root == place || std.path.is_under_in(.Posix, root, place) {
             fail usage("SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout, but `$path` leads into `$place`")
         }
-        for name in ["runs", "objects", "index", "jobs", "outputs", "blood-cache", "go-cache", "cgo-cache", "ccache", "incremental"] {
+        for name in ["runs", "objects", "index", "jobs", "outputs", "blood-cache", "go-cache", "cgo-cache", "ccache", "rust-cache", "incremental"] {
             let dir = std.path.join(root, name)
             if place == dir || std.path.is_under_in(.Posix, place, dir) {
                 fail usage("SANGULUM_BUILD_HOME must keep its $name apart from the project and its Git checkout, but `$dir` is or holds `$place`")

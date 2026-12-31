@@ -1,0 +1,356 @@
+/// Keeps the crates that `rustc` compiled for the next run, also for one in another workspace. Cargo cannot do this
+/// itself, because it compiles a vendored crate again as soon as the project lies in another directory.
+///
+/// An entry belongs to everything that the compiler and its macros could read: the arguments, the environment, the files
+/// of the package, the files that its build script wrote, and the crates below it. `SANGULUM_CRATES_KEY` stands for the
+/// tools and this script. A macro in a package of the project can embed any other file of the project too, such as a
+/// directory with a web page. So for these packages the names of all files count, and the content of all but the
+/// vendored packages and the Rust sources of other packages. Otherwise an edit of one crate would reach all others. For
+/// the same reason integration tests count for themselves only.
+///
+/// A second restriction makes sure that nobody reads what does not count. If the compiler fails with it, it runs again
+/// without it and without the cache, because it cannot be told whether a file was missing.
+///
+/// An entry holds no path of a run. Code that asks for one, such as `env!("CARGO_MANIFEST_DIR")`, is compiled every
+/// time, and so is every crate that uses it.
+namespace sangulum_build.rules
+
+/// Shell functions for `RUST_SCRIPT`. An empty `SANGULUM_CRATES` turns the cache off.
+priv const RUST_CACHE: str = r##"write_compiler() { cat << 'END'
+# Hides the directory of the run from the result, selects the linker and reuses crates. Cargo passes the compiler and
+# its arguments. The project can set a variable of any name for the compiler, so this script changes others than its own
+# only within `( )`.
+set -f
+IFS='
+'
+SANGULUM_LINKER=$(
+    linker=-Clinker=${SANGULUM_CC:-$CC} last=
+    for word; do
+        case $word in -Clinker=* | --codegen=linker=*) linker= ;; linker=*) case $last in -C | --codegen) linker= ;; esac ;; esac
+        last=$word
+    done
+    printf %s "$linker"
+)
+[ -z "$SANGULUM_LINKER" ] || set -- "$@" "$SANGULUM_LINKER"
+[ -z "${SQLITE3_LIB_DIR-}" ] || set -- "$@" "-Lnative=$SQLITE3_LIB_DIR" "-Clink-arg=-Wl,-rpath,$SQLITE3_LIB_DIR"
+set -- "$@" "--remap-path-prefix=$SANGULUM_ROOT=." "--remap-path-prefix=$SANGULUM_WORK=/build"
+[ -n "$SANGULUM_CRATES" ] || exec "$@"
+# Cargo also asks the compiler about itself.
+case "$IFS$*$IFS" in *"$IFS--out-dir$IFS"*) ;; *) exec "$@" ;; esac
+# The closure of a crate, explained below, is out of date as soon as Cargo compiles the crate once more for another
+# command. This comes before everything else that could fail.
+(
+    last=
+    for word; do
+        closure=$SANGULUM_WORK/closures/${word#"$SANGULUM_WORK"/}
+        [ "$last" != --out-dir ] || [ ! -e "$closure" ] || rm -rf "$closure" || exit 1
+        last=$word
+    done
+) || { echo "error: cannot remove what an earlier compilation left" >&2; exit 1; }
+SANGULUM_CRATE=$(mktemp -d "$SANGULUM_WORK/crate.XXXXXX") || exec "$@"
+
+# Variables that change from run to run. The key leaves them out, so no result may answer a question about them.
+list_private() {
+    printf '%s\n' CARGO_BUILD_JOBS CARGO_MAKEFLAGS CCACHE_DIR HOME MAKEFLAGS MFLAGS OLDPWD RUST_TEST_THREADS SANGULUM_CRATE \
+        SANGULUM_CRATES SANGULUM_LINKER SHLVL TMPDIR XDG_CACHE_HOME _
+}
+read_arguments() {
+    work=$SANGULUM_CRATE dir= crates= libraries= source= last=
+    for word; do
+        case $last in
+            --out-dir) dir=$word ;;
+            --extern) case $word in *=*) crates=$crates$IFS${word#*=} ;; esac ;;
+            -L) libraries=$libraries$IFS$word ;;
+        esac
+        case $word in -L?*) libraries=$libraries$IFS${word#-L} ;; /*.rs) source=$word ;; *.rs) source=$PWD/$word ;; @*) return 1 ;; esac
+        last=$word
+    done
+    searched= compiled=$crates closures= listed= vendored=
+    [ ! -f "$CARGO_MANIFEST_DIR/.cargo-checksum.json" ] || vendored=yes
+}
+# Each file of a compiled crate has a closure, which stands for the crate and all crates below it. It lies where no
+# build script writes, so another file cannot pass for a crate.
+find_closure() { closure=$SANGULUM_WORK/closures/${1#"$SANGULUM_WORK"/}; }
+# Cargo gives each crate a new directory, so all files that are in it later come from this crate. An older one writes all
+# crates to one directory.
+is_alone() {
+    case $dir in "$SANGULUM_WORK"/*/build/*/out) ;; *) return 1 ;; esac
+    found=$(find "$dir" -mindepth 1 -print -quit) && [ -z "$found" ] && : > "$work/alone"
+}
+# A second attempt has to start like the first one.
+clear_directory() { [ ! -e "$work/alone" ] || { chmod -R u+rwX "$dir"; find "$dir" -mindepth 1 -delete; }; }
+neutral() { sed -f "$SANGULUM_WORK/to-neutral"; }
+# The lines of a list for the files below a directory of the project.
+below() {
+    case $1 in "$SANGULUM_ROOT") place=./ ;; *) place=./${1#"$SANGULUM_ROOT/"}/ ;; esac
+    grep -F "$(printf '\t')$place" "$2"
+}
+# Whether nothing in some places is as new as the first file.
+unchanged() {
+    reference=$1
+    shift
+    found=$(find "$@" -cnewer "$reference" -print -quit) && [ -z "$found" ]
+}
+# Whether a directory of the project belongs to a vendored package.
+in_vendored() {
+    [ "$1" != "$SANGULUM_ROOT" ] && printf '\t./%s/\n' "${1#"$SANGULUM_ROOT/"}" | grep -qF -f "$SANGULUM_WORK/packages"
+}
+# The lists are older than all build scripts, which could change the files.
+declared() { unchanged "$SANGULUM_WORK/started" "$1" && below "$1" "$SANGULUM_WORK/files"; }
+# The Rust sources of a package in the project, with the integration tests only for one of them.
+own_sources() {
+    list=seen
+    case $source in "$CARGO_MANIFEST_DIR/tests/"*) list=project ;; esac
+    below "$CARGO_MANIFEST_DIR" "$SANGULUM_WORK/$list" | grep '\.rs$'
+}
+# What a build script wrote. A macro could look where a link leads, and reading from a pipe or a device could take
+# forever, so there may only be files and directories.
+generated() {
+    other=$(find "$1" ! -type d ! -type f -print -quit) && [ -z "$other" ] || return 1
+    find "$1" \( -type d -printf 'd %m %P\0' -o -printf '%m %P\0' \) > "$work/names" && sort -z "$work/names" || return 1
+    find "$1" -type f -print0 > "$work/names" && sort -z "$work/names" > "$work/sorted" && xargs -0 -r sha256sum < "$work/sorted"
+}
+# A directory for compiled crates. Every file in it must have a closure, apart from the lists that nobody may read.
+filled() {
+    set +f
+    for file in "$1"/* "$1"/.[!.]*; do
+        case $file in *.d) continue ;; esac
+        [ -e "$file" ] || continue
+        find_closure "$file"
+        [ -f "$closure" ] || return 1
+        closures=$closures$IFS$closure compiled=$compiled$IFS$file
+    done
+    set -f
+}
+describe() {
+    printf '%s\0' "$PWD" "$@" '' && sort -z "$work/variables" || return 1
+    case $CARGO_MANIFEST_DIR/ in "$SANGULUM_ROOT"/*) ;; *) return 1 ;; esac
+    if [ -n "$vendored" ]; then
+        declared "$CARGO_MANIFEST_DIR" || return 1
+    else
+        unchanged "$SANGULUM_WORK/started" "$SANGULUM_ROOT" && own_sources > "$work/own" && [ -s "$work/own" ] || return 1
+        cat "$work/own" "$SANGULUM_WORK/names" "$SANGULUM_WORK/shared" || return 1
+    fi
+    [ -z "${OUT_DIR-}" ] || generated "$OUT_DIR" || return 1
+    for item in $libraries; do
+        kind=
+        case $item in crate=* | dependency=* | native=* | framework=* | all=*) kind=${item%%=*} item=${item#*=} ;; esac
+        # Cargo names the directories of all crates below this one, but a build script can name any other in the same way.
+        if [ "$kind" = dependency ]; then
+            before=$closures
+            filled "$item" || return 1
+            [ "$closures" = "$before" ] || { listed=$listed$IFS$item; continue; }
+        fi
+        case $item in
+            /nix/store/*) ;;
+            "$SANGULUM_WORK"/*) generated "$item" || return 1 ;;
+            "$SANGULUM_ROOT" | "$SANGULUM_ROOT"/*)
+                if in_vendored "$item"; then
+                    declared "$item" || return 1
+                else
+                    # A package of the project may read there what it may read anyway, so no integration tests.
+                    [ -z "$vendored" ] || return 1
+                    continue
+                fi ;;
+            *) return 1 ;;
+        esac
+        searched=$searched$IFS$item
+    done
+    for file in $crates; do find_closure "$file"; closures=$closures$IFS$closure; done
+    # The closure of this crate has all of them as well.
+    : > "$work/closures" && { [ -z "$closures" ] || cat $closures > "$work/closures"; } && cat "$work/closures"
+}
+# Identifies what the compiler wrote together with all crates below it. Nothing may fail after this, because a second
+# attempt could write something else.
+close() {
+    grep -hv ' messages$\|\.d$' "$work/sums" "$work/closures" > "$work/parts" && sha256sum < "$work/parts" > "$work/closure" &&
+        closed=$(mktemp -d "$work/closed.XXXXXX") || return 1
+    while IFS=' ' read -r _ file; do
+        case $file in *.d) ;; out/*) cp "$work/closure" "$closed/${file#out/}" || return 1 ;; esac
+    done < "$work/sums"
+    find_closure "$dir" && mkdir -p "${closure%/*}" && mv -T "$closed" "$closure"
+}
+# Something without the right to change it has to go as well.
+discard() { chmod -R u+rwX "$1"; rm -rf "$1"; }
+# All files of an entry with a mark for programs.
+inventory() { find messages out \( -type f -perm -100 -printf 'x %p\n' -o -printf '%y %p\n' \) | sort; }
+restore() {
+    set +f
+    [ -e "$SANGULUM_CRATES/$key" ] || return 1
+    cp -r --reflink=auto "$SANGULUM_CRATES/$key" "$work/entry" && chmod -R u+rwX "$work/entry" &&
+        ( cd "$work/entry" && [ "$(inventory)" = "$(cat files)" ] && sha256sum --status --strict -c seal sums ) &&
+        cp "$work/entry/sums" "$work/sums" && sed -i -f "$SANGULUM_WORK/to-paths" "$work/entry/out/"*.d "$work/entry/messages" &&
+        mv "$work/entry/out/"* "$dir/" && mv "$work/entry/messages" "$work/messages" && close ||
+        { discard "$SANGULUM_CRATES/$key"; clear_directory; return 1; }
+    # The ones that nobody used for the longest time go first. Another run can have removed this one by now.
+    touch -c "$SANGULUM_CRATES/$key" || :
+}
+store() {
+    set +f
+    new=$(mktemp -d "$SANGULUM_CRATES/new.XXXXXX") && mkdir "$new/out" || return 1
+    sed -n 's/^{"$message_type":"artifact","artifact":"\([^"]*\)".*/\1/p' "$work/messages" > "$work/artifacts" || return 1
+    while IFS= read -r file; do
+        [ "${file%/*}" = "$dir" ] || return 1
+        case $file in *.d) neutral < "$file" > "$new/out/${file##*/}" ;; *) cp --reflink=auto "$file" "$new/out/" ;; esac || return 1
+    done < "$work/artifacts"
+    # The compiler does not name every file, for example some of those for a debugger.
+    written=$(find "$dir" -mindepth 1) && [ "$(echo "$written" | sort)" = "$(sort "$work/artifacts")" ] || return 1
+    # Neither a path in the result nor a question for one. The one for OUT_DIR is the usual way to include a generated
+    # source. Everything that belongs to a run lies in one directory, also the ones above the project.
+    runs=${SANGULUM_CRATES%/*}/runs/
+    grep -rqF -e "$runs" "$new/out"
+    [ $? = 1 ] || return 1
+    sed -n '/^# env-dep:OUT_DIR=/d; s/^# env-dep:/&/p' "$new/out/"*.d > "$work/asked" || return 1
+    set -- -e '<work>' -e '<root>'
+    for item in $(list_private); do set -- "$@" -e "# env-dep:$item"; done
+    grep -qF "$@" "$work/asked"
+    [ $? = 1 ] || return 1
+    neutral < "$work/messages" > "$new/messages" || return 1
+    grep -qF -e "$runs" "$new/messages"
+    [ $? = 1 ] || return 1
+    ( cd "$new" && inventory > files && sha256sum files messages out/* > sums && sha256sum sums > seal ) &&
+        cp "$new/sums" "$work/sums" || return 1
+    # Another run can have been faster with the same crate.
+    mv -T "$new" "$SANGULUM_CRATES/$key" || discard "$new" || return 1
+    # Without a closure, no crate above this one can be kept.
+    new=
+    close
+}
+# What the compiler may do. The key describes everything that it reads, and an entry has everything that it writes. So a
+# macro cannot leave a file that a hit would miss or that would be in the way of a second attempt. Linux only starts a
+# program that may be read, so a macro cannot run one that the key does not have either.
+SANGULUM_RIGHTS=read-file,read-dir,refer,write-file,make-dir,make-fifo,make-reg,make-sock,make-sym,remove-dir,remove-file,truncate
+write_rules() {
+    allow() { printf '%s\n' --landlock-rule "path-beneath:$1:$2"; }
+    allow_dir() { [ ! -d "$1" ] || allow read-file,read-dir "$1"; }
+    allow read-file,read-dir /nix/store
+    allow read-file,write-file /dev/null
+    allow read-file /dev/urandom
+    if [ -n "$vendored" ]; then
+        allow_dir "$CARGO_MANIFEST_DIR"
+    else
+        cat "$SANGULUM_WORK/rules"
+        sed -f "$SANGULUM_WORK/to-rules" "$work/own"
+        case $source in "$CARGO_MANIFEST_DIR/tests/"*) allow read-dir "$CARGO_MANIFEST_DIR/tests" ;; esac
+    fi
+    allow "$SANGULUM_RIGHTS" "$dir"
+    allow "$SANGULUM_RIGHTS" "$work/tmp"
+    [ -z "${OUT_DIR-}" ] || allow_dir "$OUT_DIR"
+    for item in $searched; do allow_dir "$item"; done
+    for item in $listed; do allow read-dir "$item"; done
+    for file in $compiled; do allow read-file "$file"; done
+}
+# Ends with 0 if the crate is there, with 3 if the compiler has to run with the rules, and otherwise with another status.
+look_up() {
+    # The assignments of this script would change the variables for `env` as well.
+    env -0 $(list_private | sed 's/^/-u/') > "$SANGULUM_CRATE/variables" && read_arguments "$@" && is_alone &&
+        : > "$work/begin" && touch -r "$work/begin" -d '-0.000000001 seconds' "$work/before" &&
+        describe "$@" > "$work/described" && neutral < "$work/described" > "$work/key" || return 1
+    key=$(sha256sum < "$work/key") key=${key%% *}
+    case ${#key}$key in 64*[!0-9a-f]*) return 1 ;; 64*) ;; *) return 1 ;; esac
+    ! restore || return 0
+    is_alone || return 1
+    set -f
+    # At least one place has to stand there, or else `find` takes the current directory.
+    printf '%s\n' "$SANGULUM_WORK/files" ${OUT_DIR:+"$OUT_DIR"} $searched > "$work/used" && printf %s "$key" > "$work/name" &&
+        mkdir "$work/tmp" && write_rules > "$work/rules" && return 3
+}
+# Fails if the compiler has to run again.
+keep() {
+    read_arguments "$@" && key=$(cat "$work/name") new= || return 1
+    # A result or a message with the temporary directory of this compiler needs one that stays.
+    grep -rqF "$work" "$dir" "$work/messages"
+    [ $? = 1 ] || return 1
+    # A crate that runs with all rights can have changed a file since then, a macro can change the rights of one, and an
+    # entry has no place for what a macro prints.
+    place=$SANGULUM_ROOT
+    [ -z "$vendored" ] || place=$CARGO_MANIFEST_DIR
+    used=$(cat "$work/used") && unchanged "$SANGULUM_WORK/started" "$place" && unchanged "$work/before" $used &&
+        [ ! -s "$work/printed" ] && store || [ -z "$new" ] || discard "$new"
+}
+
+SANGULUM_STEP=0
+( look_up "$@" ) 2> /dev/null || SANGULUM_STEP=$?
+if [ "$SANGULUM_STEP" = 3 ]; then
+    TMPDIR=$SANGULUM_CRATE/tmp HOME=$SANGULUM_CRATE/tmp XDG_CACHE_HOME=$SANGULUM_CRATE/tmp \
+        setpriv --no-new-privs --landlock-access "fs:$SANGULUM_RIGHTS" $(cat "$SANGULUM_CRATE/rules") -- "$@" \
+        > "$SANGULUM_CRATE/printed" 2> "$SANGULUM_CRATE/messages" && ( keep "$@" ) 2> /dev/null && SANGULUM_STEP=0
+fi
+[ "$SANGULUM_STEP" = 0 ] || {
+    ( read_arguments "$@"; rm -rf "$work/tmp"; clear_directory ) || { echo "error: cannot remove what the first attempt to compile left" >&2; exit 1; }
+    rm -rf "$SANGULUM_CRATE" || :
+    exec "$@"
+}
+# Cargo starts the crates above this one as soon as it reads that their files exist, so this has to come last.
+[ ! -f "$SANGULUM_CRATE/printed" ] || cat "$SANGULUM_CRATE/printed" || exit 1
+cat "$SANGULUM_CRATE/messages" >&2 || exit 1
+rm -rf "$SANGULUM_CRATE" || :
+END
+}
+
+# Lists the files of the project before anything can change them, and what all crates of the project may read. A build
+# does not see the integration tests but shares its crates with them, so these crates may not list a directory where such
+# tests could be. A tab stands before each path, because no name holds one. A file system with coarse times can give a
+# change the time of the lists, so everything that is not older counts as changed.
+list_project() (
+    pick() { grep "$@" || [ $? = 1 ]; }
+    w=$SANGULUM_WORK tab=$(printf '\t')
+    cd "$SANGULUM_ROOT" && find . ! -type d -print0 > "$w/found" && sort -z "$w/found" > "$w/sorted" &&
+        xargs -0 -r sha256sum < "$w/sorted" > "$w/found" && sed "s/  /$tab/" "$w/found" > "$w/files" &&
+        touch -r "$w/files" -d '-0.000000001 seconds' "$w/started" &&
+        find . -type d -printf '\t%p/\n' > "$w/dirs" && cd "$w" || exit 1
+    work=$(printf %s "$SANGULUM_WORK" | sed 's/[.]/\\./g') root=$(printf %s "$SANGULUM_ROOT" | sed 's/[.]/\\./g')
+    # A text with a mark in it stays what it is, because each `<` is doubled.
+    printf '%s\n' 's|<|<<|g' "s|$work|<work>|g" "s|$root|<root>|g" > to-neutral &&
+        printf '%s\n' 's|<<|\n|g' "s|<work>|$SANGULUM_WORK|g" "s|<root>|$SANGULUM_ROOT|g" 's|\n|<|g' > to-paths || exit 1
+    sed -n "s|^[^$tab]*\($tab.*/\)\.cargo-checksum\.json$|\1|p" files > packages && pick -vF -f packages files > project || exit 1
+    if [ "$(wc -l < project)" -gt 3000 ]; then
+        # Too many for the arguments of one program. Then an edit of any file reaches all crates of the project.
+        cp files shared && cp project seen && : > names && echo d > to-rules || exit 1
+        printf '%s\n' --landlock-rule "path-beneath:read-file,read-dir:$SANGULUM_ROOT" > rules
+        exit
+    fi
+    pick -v '\.rs$' project > shared && sed -n "s|^[^$tab]*\($tab.*/\)Cargo\.toml$|\1tests/|p" project > places &&
+        pick -F -f places project > below && pick '\.rs$' below > tests && pick -vxF -f tests project > seen &&
+        pick -vxF -f tests files > rest && sed "s/^[^$tab]*$tab//" rest > names || exit 1
+    # Each directory that holds the one for integration tests of a package, whether there are any or not.
+    sed -n 's|/$||
+        :up
+        s|/[^/]*$||
+        t found
+        d
+        :found
+        h
+        s|$|/|p
+        g
+        t up' places > hidden && pick -vF -f packages dirs > open && pick -vF -f places open > outside &&
+        pick -vxF -f hidden outside > listed || exit 1
+    printf '%s\n' "s|^[^$tab]*$tab\./|--landlock-rule\npath-beneath:read-file:$SANGULUM_ROOT/|" > to-rules &&
+        sed -f to-rules shared > rules && sed "s|^$tab\./|--landlock-rule\npath-beneath:read-dir:$SANGULUM_ROOT/|" listed >> rules
+)
+open_crates() {
+    # Such a path would need quotes for `sed`.
+    case $SANGULUM_ROOT$SANGULUM_WORK in *[!A-Za-z0-9/._-]*) SANGULUM_CRATES= ;; esac
+    for item in "$SANGULUM_ROOT" "$SANGULUM_WORK"; do
+        case $item in "${SANGULUM_CRATES%/*}/runs/"*) ;; *) SANGULUM_CRATES= ;; esac
+    done
+    [ -z "$SANGULUM_CRATES" ] || list_project || SANGULUM_CRATES=
+}
+
+# Removes the entries that nobody used for the longest time if all together have more than 2 GiB. Another run could still
+# work on an unfinished one, unless that is a day old. This also comes after a run that stored nothing, because the one
+# before could have been interrupted.
+trim_crates() {
+    [ -n "$SANGULUM_CRATES" ] || return 0
+    find "$SANGULUM_CRATES" -mindepth 1 -maxdepth 1 -name 'new.*' -mmin +1440 -exec rm -rf {} +
+    size=$(du -sk --apparent-size "$SANGULUM_CRATES") size=${size%%[!0-9]*}
+    [ "$size" -gt 2097152 ] || return 0
+    find "$SANGULUM_CRATES" -mindepth 1 -maxdepth 1 ! -name 'new.*' -printf '%T@ %p\n' | sort -n | while IFS=' ' read -r _ entry; do
+        part=$(du -sk --apparent-size "$entry") size=$((size - ${part%%[!0-9]*}))
+        chmod -R u+rwX "$entry"
+        rm -rf "$entry"
+        [ "$size" -gt 1572864 ] || return 0
+    done
+}
+
+"##

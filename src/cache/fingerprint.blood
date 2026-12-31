@@ -57,6 +57,8 @@ priv fn declared_environment(tools: Tools) -> Vec<str> {
             .BloodCache => fields.push("blood_object_cache"),
             .GoCache => fields.push("go_compilation_cache"),
             .CCache => fields.push("c_object_cache"),
+            .CrateCache => fields.push("rust_crate_cache"),
+            .CrateKey => fields.push("tools_and_environment"),
             .Workspace => fields.push("staged_workspace"),
             .Workers => fields.push("any_number_of_threads"),
             .NativeFlags => fields.append_cloned(["native_input_digest", NATIVE_CFLAGS]),

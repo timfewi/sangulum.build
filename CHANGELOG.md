@@ -5,6 +5,19 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- Rust keeps [compiled crates](docs/reuse.md#compiled-rust-crates) across requests and projects. In a test with 62 small
+  dependencies, repeated and edited builds took 30 to 72 percent of the time of 0.0.15, while first ones can take
+  longer. With compilers of your own, `SANGULUM_RUST_V1_PATH` now also needs `find`, `xargs`, `grep` and `sed`.
+  Without them nothing is reused.
+
+### Fixed
+
+- Rust tests run if the path of the state directory has a space.
+- Rust targets work with `,`, `]` or `{` in the path of the project or the state directory, and a double quote in the
+  path of a source is refused with a hint.
+
 ## [0.0.15] - 2026-12-31
 
 ### Changed

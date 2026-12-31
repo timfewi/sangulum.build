@@ -99,6 +99,7 @@ test "Rust manifest errors locate the bad value and tell the author how to fix i
         ("\"Cargo.lock\", \"Cargo.toml\", test", "\"tests/Cargo.lock\", \"Cargo.toml\", test", "list the `Cargo.lock` for `tests/gate.rs`"),
         ("\"Cargo.toml\", \"core/Cargo.toml\"", "\"core/Cargo.toml\"", "list the `Cargo.lock` for `core/src/lib.rs` and the `Cargo.toml` beside it"),
         ("\"core/src/score.rs\"", "test \"core/src/score.txt\"", "`core/src/score.txt` is marked as `test` but is not a `.rs` file"),
+        ("\"core/src/score.rs\"", "\"core/a\\\"b/score.rs\"", "rename `core/a\"b/score.rs`, a path of Rust cannot contain a double quote"),
         ("needs [gate]", "outputs [\"build/core\"] needs [gate]", "`build/core` must end with `.rlib`, `.a` or `.so`"),
         ("needs [gate]", "outputs [\"a.rlib\", \"b.rlib\"] needs [gate]", "use no output to check the library or one output, found 2"),
         ("entry \"app", "native [\"c\"] entry \"app", "the rule `rust-program` always uses C, remove `c`"),

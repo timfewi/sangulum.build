@@ -13,14 +13,15 @@ priv const RUST_PROGRAM: str = "sangulum-rust"
 /// those of the host. The declared settings in the directory of the package and above it follow as options, the nearest
 /// ones last.
 ///
-/// Cargo starts `rustc` through a small program that hides the directory of the run from the result. Cargo would mix
-/// flags for this into the names that it gives to crates. Cargo also starts each test program through another one,
-/// which writes what the program prints to a report, after a line with the status, the number of all tests and of the
-/// ignored ones, the length of the text and the source. It asks the program for both numbers first and runs nothing if
-/// the answer is empty or no list, because a harness of its own can ignore the question and run its tests. The script prints this
-/// report to the standard output. A program that a test left behind can still write to the text of its own test program,
-/// but not to the one of the next.
-pub const RUST_SCRIPT: str = r##"set -euf
+/// Cargo starts `rustc` through a small program that hides the directory of the run from the result and keeps compiled
+/// crates, see `RUST_CACHE`. Cargo would mix flags for this into the names that it gives to crates.
+///
+/// Cargo also starts each test program through another one, which writes what the program prints to a report, after a
+/// line with the status, the number of all tests and of the ignored ones, the length of the text and the source. It asks
+/// the program for both numbers first and runs nothing if the answer is empty or no list, because a harness of its own
+/// can ignore the question and run its tests. The script prints this report to the standard output. A program that a test
+/// left behind can still write to the text of its own test program, but not to the one of the next.
+priv const RUST_MAIN: str = r##"set -euf
 IFS='
 '
 mode=$1 output=$2 profile=
@@ -32,51 +33,51 @@ SANGULUM_ROOT=$PWD shell=$(command -v sh)
 export SANGULUM_ROOT SANGULUM_WORK RUSTC_WRAPPER="$SANGULUM_WORK/rustc"
 messages=$SANGULUM_WORK/messages manifest= configs= options= current= failed=0
 cd /
+open_crates
+trap 'trim_crates 2> /dev/null || :' EXIT
 
+{ echo "#!$shell"; write_compiler; } > "$RUSTC_WRAPPER"
 { echo "#!$shell"; cat << 'END'
-linker=-Clinker=${SANGULUM_CC:-$CC} last=
-for word; do
-    case $word in -Clinker=* | --codegen=linker=*) linker= ;; linker=*) case $last in -C | --codegen) linker= ;; esac ;; esac
-    last=$word
-done
-[ -z "$linker" ] || set -- "$@" "$linker"
-[ -z "${SQLITE3_LIB_DIR-}" ] || set -- "$@" "-Lnative=$SQLITE3_LIB_DIR" "-Clink-arg=-Wl,-rpath,$SQLITE3_LIB_DIR"
-exec "$@" "--remap-path-prefix=$SANGULUM_ROOT=." "--remap-path-prefix=$SANGULUM_WORK=/build"
-END
-} > "$RUSTC_WRAPPER"
-{ echo "#!$shell"; cat << 'END'
-code=0 work=$SANGULUM_WORK all=0 ignored=0
-log=$(mktemp "$work/log.XXXXXX") || exit 1
+# Only names that the project cannot use itself, because the test program has to see its variables.
+SANGULUM_CODE=0 SANGULUM_ALL=0 SANGULUM_IGNORED=0
+SANGULUM_LOG=$(mktemp "$SANGULUM_WORK/log.XXXXXX") || exit 1
 list() {
-    count=0
-    "$@" --list --format terse > "$log" < /dev/null || return 1
-    while IFS= read -r line || [ -n "$line" ]; do
-        case $line in *": test" | *": benchmark") ;; *) return 1 ;; esac
-        # Roughly a path in Rust, whose names can hold letters of any language. This only avoids starts for nothing, the
-        # report has to be right anyway.
-        case ${line%: *} in "" | [0-9:]* | *: | *::[0-9:]* | *[!:]:[!:]* | \#* | *[!r]\#* | *[!:]r\#* | *\#[0-9:]* | *\# | *[[:space:]"][!\"\$%&'()*+,./;<=>?@\\^\`{|}~-"]*) return 1 ;; esac
-        count=$((count + 1))
-    done < "$log"
+    "$@" --list --format terse > "$SANGULUM_LOG" < /dev/null || return 1
+    SANGULUM_COUNT=$(
+        count=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in *": test" | *": benchmark") ;; *) exit 1 ;; esac
+            # Roughly a path in Rust, whose names can hold letters of any language. This only avoids starts for nothing, the
+            # report has to be right anyway.
+            case ${line%: *} in "" | [0-9:]* | *: | *::[0-9:]* | *[!:]:[!:]* | \#* | *[!r]\#* | *[!:]r\#* | *\#[0-9:]* | *\# | *[[:space:]"][!\"\$%&'()*+,./;<=>?@\\^\`{|}~-"]*) exit 1 ;; esac
+            count=$((count + 1))
+        done < "$SANGULUM_LOG"
+        echo "$count"
+    )
 }
-while IFS= read -r line; do
-    case $line in *"\"executable\":\"$1\""*) source=${line#*"\"src_path\":\"$SANGULUM_ROOT/"} ;; esac
-done < "$work/messages"
-source=${source%%\"*}
-if list "$1" && all=$count && { [ "$all" = 0 ] || list "$1" --ignored; }; then
-    ignored=$count
-    [ "$all" = 0 ] || "$1" > "$log" < /dev/null || code=$?
+SANGULUM_SOURCE=$(
+    while IFS= read -r line; do
+        case $line in *"\"executable\":\"$1\""*) source=${line#*"\"src_path\":\"$SANGULUM_ROOT/"} ;; esac
+    done < "$SANGULUM_WORK/messages"
+    printf %s "${source%%\"*}"
+)
+if list "$1" && SANGULUM_ALL=$SANGULUM_COUNT && { [ "$SANGULUM_ALL" = 0 ] || list "$1" --ignored; }; then
+    SANGULUM_IGNORED=$SANGULUM_COUNT
+    [ "$SANGULUM_ALL" = 0 ] || "$1" > "$SANGULUM_LOG" < /dev/null || SANGULUM_CODE=$?
 else
-    code=1
-    echo "error: $source does not list its tests like the standard harness, remove \`harness = false\`" >&2
+    SANGULUM_CODE=1
+    echo "error: $SANGULUM_SOURCE does not list its tests like the standard harness, remove \`harness = false\`" >&2
 fi
-printf 'sangulum-tests %s %s %s %s %s\n' "$code" "$all" "$ignored" "$(wc -c < "$log")" "$source" >> "$work/report"
-cat "$log" >> "$work/report"
-exit "$code"
+printf 'sangulum-tests %s %s %s %s %s\n' "$SANGULUM_CODE" "$SANGULUM_ALL" "$SANGULUM_IGNORED" "$(wc -c < "$SANGULUM_LOG")" "$SANGULUM_SOURCE" >> "$SANGULUM_WORK/report"
+cat "$SANGULUM_LOG" >> "$SANGULUM_WORK/report"
+exit "$SANGULUM_CODE"
 END
 } > "$SANGULUM_WORK/runner"
 chmod +x "$RUSTC_WRAPPER" "$SANGULUM_WORK/runner"
 
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
+# Cargo writes paths as JSON, where these characters would look different. Declared paths have none of them.
+case $SANGULUM_ROOT$SANGULUM_WORK in *[\"\\]*) fail 'the path of the state directory has a double quote or a backslash, choose another' ;; esac
 run_cargo() {
     command=$1
     shift
@@ -119,7 +120,7 @@ name_target() {
 enter_crate() {
     manifest=$crate configs=$settings
     run_cargo metadata --no-deps --format-version 1 > "$SANGULUM_WORK/metadata"
-    tr '{' '\n' < "$SANGULUM_WORK/metadata" > "$SANGULUM_WORK/targets"
+    sed 's/{"/\n"/g' "$SANGULUM_WORK/metadata" > "$SANGULUM_WORK/targets"
     # Cargo takes packages of two workspaces for the same if they have one name and the same place in each.
     workspace=$(cat "$SANGULUM_WORK/metadata")
     workspace=${workspace##*'"workspace_root":"'} workspace=${workspace%%\"*}
@@ -134,7 +135,9 @@ run_tests() {
 if [ "$mode" = test ]; then
     : > "$SANGULUM_WORK/report"
     # The runner for a platform by its name wins over one for a condition, and the declared settings can have either.
-    host=$(rustc -vV) host=${host#*host: } host=${host%%"$IFS"*} runner="'$SANGULUM_WORK/runner'"
+    host=$(rustc -vV) host=${host#*host: } host=${host%%"$IFS"*}
+    # Cargo splits the value at each space, which the path can have, and would join a list with a declared one.
+    runner="'"'sh -c exec${IFS}"$SANGULUM_WORK/runner"${IFS}"$@" sh'"'"
     for source; do
         find_crate "$source"
         [ "$crate" = "$manifest" ] || { run_tests; enter_crate; current=; }
@@ -159,13 +162,12 @@ while IFS= read -r line; do
         found=$line ;;
     esac
 done < "$messages"
-files=${found#*'"filenames":['} files=${files%%']'*}
-[ "$mode" = library ] || files=${found#*'"executable":'}
+files=${found#*'"filenames":["'} files=${files%%'"]'*}
+[ "$mode" = library ] || { files=${found#*'"executable":"'} files=${files%%\"*}; }
 ending=.${output##*.} artifact=
-IFS=,
-for file in $files; do
-    file=${file#\"} file=${file%%\"*}
-    case $mode$file in program/*) artifact=$file; break ;; library*"$ending") artifact=$file ;; esac
+while [ -n "$files" ]; do
+    file=${files%%'","'*} files=${files#"$file"} files=${files#'","'}
+    case $mode$file in program/* | library*"$ending") artifact=$file ;; esac
 done
 [ -n "$artifact" ] || fail "Cargo wrote no $ending file for $1, set crate-type in Cargo.toml or name another output"
 cd "$SANGULUM_ROOT"
@@ -173,8 +175,11 @@ mkdir -p "$(dirname "$output")"
 cp "$artifact" "$output"
 "##
 
+pub const RUST_SCRIPT: str = "$RUST_CACHE$RUST_MAIN"
+
 /// What the script starts by itself and through Cargo.
-pub const RUST_TOOLS: [str; 11] = ["cargo", "cat", "chmod", "cp", "dirname", "mkdir", "mktemp", "rustc", "sh", "tr", "wc"]
+pub const RUST_TOOLS: [str; 20] = ["cargo", "cat", "chmod", "cp", "dirname", "du", "find", "grep", "mkdir", "mktemp", "mv", "rm",
+    "rustc", "sed", "sh", "sha256sum", "sort", "touch", "wc", "xargs"]
 
 /// The files that Cargo writes for a library, depending on its `crate-type`.
 priv const RUST_LIBRARIES: [str; 3] = [".a", ".rlib", ".so"]
@@ -227,6 +232,11 @@ priv fn beside(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } 
 
 priv fn check_rust_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
+    for item in declared.inputs.items {
+        let is_read = item.value.ends_with(".rs") || "/${item.value}".ends_with("/Cargo.toml")
+        if !is_read || !item.value.contains("\"") { continue }
+        fail sangulum_build.manifest.fault(declared, "inputs", item.start, "rename ${sangulum_build.language.quote(item.value)}, a path of Rust cannot contain a double quote")
+    }
     let roots = declared.inputs.items.filter { item => item.mark == .Test }
     for item in roots {
         if item.value.ends_with(".rs") { continue }
