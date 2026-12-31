@@ -54,6 +54,7 @@ priv fn declared_environment(tools: Tools) -> Vec<str> {
             .Compiler => fields.append_cloned(["literal", tools.compiler.clone()]),
             .Home => fields.push("empty_home"),
             .Engine => fields.push("engine_directory"),
+            .BloodCache => fields.push("blood_object_cache"),
             .GoCache => fields.push("go_compilation_cache"),
             .CCache => fields.push("c_object_cache"),
             .Workspace => fields.push("staged_workspace"),

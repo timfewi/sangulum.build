@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- Blood builds and tests keep compiled objects between requests in a private `blood-cache/`
+  directory of 1 GiB. After an edit only the affected modules
+  [compile again](docs/cli.md#build-reuse). The programs are the same bytes, and all tests still run.
+
 ## [0.0.6] - 2026-12-31
 
 ### Added

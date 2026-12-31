@@ -147,7 +147,7 @@ test "compiler cache directories must be writable and private and cannot be link
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum")?
         defer std.test.TempDir.close_quiet(move temp)
-        for name in ["go-cache", "cgo-cache", "ccache"] {
+        for name in ["blood-cache", "go-cache", "cgo-cache", "ccache"] {
             let path = temp.join(name)?
             std.sys.Fs.create_dir_mode(path, 0o500)?
             assert private_cache(temp.path(), name).is_none()

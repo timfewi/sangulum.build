@@ -1313,6 +1313,7 @@ test "a command has exactly the environment of the recipe" {
             for line in [
                 "BLOOD_CPU=generic", "BLOOD_JOBS=2", "BLOOD_OFFLINE=1", "BLOOD_NO_VERDICT_CACHE=1", "SOURCE_DATE_EPOCH=1", "BLOOD_TOOLCHAIN_AUTO=0", "LC_ALL=C",
             ] { assert printed.contains(line) }
+            let is_pinned = find_tools(sangulum_build.manifest.Toolset { rule: .BloodProgram })?.identity.is_some()
             for i in 0..printed.len() {
                 let (name, source) = BLOOD_RECIPE[i]
                 assert printed[i].starts_with("$name=")
@@ -1322,6 +1323,7 @@ test "a command has exactly the environment of the recipe" {
                     .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
                     .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
+                    .BloodCache => assert if is_pinned { value == "$home/blood-cache" } else { value.starts_with("$home/runs/") },
                     .Fixed(fixed) => assert value == fixed,
                 }
             }

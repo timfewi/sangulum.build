@@ -28,6 +28,8 @@ priv enum Source {
     Home
     /// The private path that the Engine assigned to the variable for this workspace.
     Engine
+    /// The private cache for what the Blood compiler made of single modules. It holds no test verdict that counts.
+    BloodCache
     /// A private Go compilation cache. Test verdicts are always disabled.
     GoCache
     /// The private object cache for the C compiler.
@@ -43,12 +45,14 @@ priv enum Source {
 
 /// The whole environment of a Blood command. It is the one that the Engine's `docs/cli-v1.md` describes
 /// under "Reusable inputs", without verdicts from the cache. Nothing else of the caller reaches a command.
-priv const BLOOD_RECIPE: [(str, Source); 16] = [
+priv const BLOOD_RECIPE: [(str, Source); 17] = [
     ("PATH", .ToolPath),
     ("BLOOD_CC", .Compiler),
     ("HOME", .Home),
     ("BLOOD_DB", .Engine),
-    ("BLOOD_CACHE_DIR", .Engine),
+    ("BLOOD_CACHE_DIR", .BloodCache),
+    // The compiler removes the oldest entries itself.
+    ("BLOOD_CACHE_MAX_GB", .Fixed("1")),
     ("BLOOD_PKG_CACHE", .Engine),
     ("TMPDIR", .Engine),
     ("XDG_CACHE_HOME", .Engine),
@@ -163,7 +167,7 @@ priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root
     for (name, source) in variables(tools) {
         let value = find_value(name, source, tools, branch, root, inputs, hashes)?
         // A cache below the temporary directory does not exist yet, and the rule for that directory covers it.
-        let is_kept = (source is .GoCache | .CCache) && !std.path.is_under_in(.Posix, value, temporary)
+        let is_kept = (source is .BloodCache | .GoCache | .CCache) && !std.path.is_under_in(.Posix, value, temporary)
         if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
@@ -184,6 +188,11 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
         },
         .Engine => branch.variable(name)?,
         .Workspace => branch.workspace.clone(),
+        .BloodCache => {
+            // The compiler opens each directory on the way to a shared cache. C code may not read those above it.
+            if tools.identity.is_none() || tools.toolset.native.c { return branch.variable(name)? }
+            private_cache(root, "blood-cache") ?? branch.variable(name)?
+        },
         .CCache => {
             let temporary = std.path.join(branch.variable("TMPDIR")?, "ccache")
             if tools.identity.is_none() { return temporary }

@@ -324,6 +324,62 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
     }
 }
 
+/// Damages every object that the compiler has kept in `cache` in one of three ways.
+priv fn damage_objects(cache: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count: u64 = 0
+    for entry in std.sys.Fs.list("$cache/objs")? {
+        let name = entry.name.clone()
+        if !name.ends_with(".o") { continue }
+        let path = "$cache/objs/$name"
+        let bytes = std.sys.Fs.read(path)?
+        let half = bytes.len() / 2
+        match count % 3 {
+            0 => bytes[half] = bytes[half] ^ 0xff,
+            1 => bytes.truncate(half),
+            _ => bytes.clear(),
+        }
+        std.sys.Fs.write_atomic(path, bytes)?
+        count += 1
+    }
+    count
+}
+
+@timeout(ms: 75000)
+test "kept compiler objects change neither a program nor what its tests prove, even if they are damaged" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = real_diamond(temp)?
+        let cache = "${project.home}/blood-cache"
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
+            let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
+            let actions = sangulum_build.graph.expand(graph, "parser")?
+            assert run(project.dir, graph.manifest.targets, actions)?.failures().is_empty()
+            assert std.sys.Fs.lstat(cache)?.mode & 0o077 == 0
+            edit_parser(project)?
+            // The compiler takes over what the edit leaves alone. A clean build knows nothing of the first one.
+            let warm = run(project.dir, graph.manifest.targets, actions)?
+            assert warm.failures().is_empty() && warm.artifacts[1] == direct_build(project, temp.join("clean")?, "parser")?
+            check_dependency_tests(warm)
+            assert damage_objects(cache)? > 0
+            std.sys.Fs.remove_tree("${project.home}/index")?
+            let repaired = run(project.dir, graph.manifest.targets, actions)?
+            assert repaired.failures().is_empty() && repaired.artifacts == warm.artifacts
+            assert repaired.steps.all { step => step.decision == .Executed }
+            check_dependency_tests(repaired)
+            // Without a private directory every command starts with a cache of its own.
+            std.sys.Fs.remove_tree(cache)?
+            std.sys.Fs.remove_tree("${project.home}/index")?
+            std.sys.write_text(cache, "")?
+            let alone = run(project.dir, graph.manifest.targets, actions)?
+            assert alone.failures().is_empty() && alone.artifacts == warm.artifacts
+            assert std.sys.Fs.read_text(cache)?.is_empty()
+            check_dependency_tests(alone)
+        }
+    }
+}
+
 // Repeated builds with independent compiler state can exceed the default
 // 30 seconds when other Engine tests are running alongside them.
 @timeout(ms: 75000)
