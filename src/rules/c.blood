@@ -187,22 +187,3 @@ priv fn c_command(target: sangulum_build.manifest.Target, kind: sangulum_build.g
     if kind == .Test { words.append_cloned(target.tests) }
     words
 }
-
-/// Whether `command` is one of a plan for C or C++.
-pub fn is_c_command(command: Vec<str>) -> bool { !command.is_empty() && command[0] == C_PROGRAM }
-
-/// What really runs for a `command` of a plan.
-pub fn c_words(command: Vec<str>) -> Vec<str> {
-    let words: Vec<str> = ["sh", "-c", C_SCRIPT]
-    words.append_cloned(command.slice(1, command.len()))
-    words
-}
-
-/// The tests that a command for C or C++ runs.
-pub fn c_tests(command: Vec<str>) -> Vec<str> {
-    let rest = command.clone()
-    rest.reverse()
-    let tests = rest.slice(0, rest.find_index { word => word == "--" } ?? 0)
-    tests.reverse()
-    tests
-}

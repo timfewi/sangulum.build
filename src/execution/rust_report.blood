@@ -1,0 +1,107 @@
+/// The script of the Rust rules tells how each test program ended and what it printed. Tests and the programs that they
+/// start can print anything between the lines of the harness, so only its last line counts, which has all numbers. Their
+/// sum has to be the number of tests that the program listed before. It also said before which ones it ignores.
+namespace sangulum_build.verify
+
+priv const RUST_HEAD: str = "sangulum-tests "
+
+priv const RUST_RESULT: str = "test result: "
+
+/// What one test program said.
+priv struct RustSuite {
+    status: u64,
+    source: str,
+    /// How many tests the program lists.
+    count: u64,
+    ignored: u64,
+    log: str,
+}
+
+/// How many tests of a program ended in which way.
+priv struct RustResult {
+    passed: u64,
+    failed: u64,
+}
+
+/// Programs run one after another, so their parts of the report never overlap. The text comes with its length, because a
+/// test can print anything.
+priv fn rust_suites(report: [u8]) -> Option<Vec<RustSuite>> {
+    let suites: Vec<RustSuite> = []
+    let at: u64 = 0
+    while at < report.len() {
+        let end = at
+        while end < report.len() && report[end] != '\n' { end += 1 }
+        let head = (try std.text.from_utf8_slice(report[at..end])).ok()?
+        if !head.starts_with(RUST_HEAD) || end == report.len() { return .None }
+        let words = head[RUST_HEAD.len()..].clone().split(" ")
+        if words.len() < 5 { return .None }
+        let status = (try std.num.parse_u64(words[0])).ok()?
+        let count = (try std.num.parse_u64(words[1])).ok()?
+        let ignored = (try std.num.parse_u64(words[2])).ok()?
+        let length = (try std.num.parse_u64(words[3])).ok()?
+        if status > 255 || length > report.len() - end - 1 { return .None }
+        at = end + 1 + length
+        suites.push(RustSuite { status, source: std.text.join(words.slice(4, words.len()), " "), count, ignored, log: std.text.from_utf8_lossy(report[end + 1..at]) })
+    }
+    .Some(suites)
+}
+
+/// What the standard harness writes after the last test, such as `test result: ok. 2 passed; 0 failed; 0 ignored; 0
+/// measured; 0 filtered out; finished in 0.00s`. It is missing if a test ends the whole program.
+priv fn rust_result(suite: RustSuite) -> Option<RustResult> {
+    let last = ""
+    for line in suite.log.lines() { if line.starts_with(RUST_RESULT) { last = line.clone() } }
+    let parts = last.split("; ")
+    let head = if suite.status == 0 { "${RUST_RESULT}ok. " } else { "${RUST_RESULT}FAILED. " }
+    if !parts[0].starts_with(head) || parts.len() != 5 && !(parts.len() == 6 && parts[5].starts_with("finished in ")) { return .None }
+    parts[0] = parts[0][head.len()..].clone()
+    let counts: Vec<u64> = []
+    for word in [" passed", " failed", " ignored", " measured", " filtered out"] {
+        let part = parts[counts.len()]
+        if !part.ends_with(word) { return .None }
+        counts.push((try std.num.parse_u64(part[..part.len() - word.len()])).ok()?)
+    }
+    // Nothing asks the harness to measure or to leave out tests.
+    if counts[3] != 0 || counts[4] != 0 || (suite.status == 0) != (counts[1] == 0) { return .None }
+    if counts[2] != suite.ignored || counts[0] + counts[1] + counts[2] != suite.count { return .None }
+    .Some(RustResult { passed: counts[0], failed: counts[1] })
+}
+
+/// Every test function is one test. A source that is marked as `test` stands for all tests of its crate.
+priv fn rust_evidence(action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome) -> Evidence {
+    let .Some(suites) = rust_suites(outcome.stdout.view_of()) else { return unproved("invalid report of the Rust tests") }
+    let missing: Set<str> = Set.new()
+    for source in sangulum_build.rules.script_tests(action.command) { let _ = missing.insert(source.clone()) }
+    let counts = Counters { executed: 0, passed: 0, failed: 0, cached: 0 }
+    let evidence = Evidence {}
+    let is_complete = true
+    for suite in suites {
+        let source = suite.source
+        if !missing.remove(source) { return unproved("a result for `$source`, which the plan does not have or only once") }
+        if suite.status != 0 {
+            if !suite.log.is_empty() { evidence.details.push(suite.log.clone()) }
+            evidence.details.push("$source ended with status ${suite.status}")
+        }
+        if suite.count == 0 && suite.status == 0 {
+            evidence.faults.push("`$source` lists no tests, remove `test` in front of it or `harness = false`")
+            continue
+        }
+        if suite.ignored > 0 { evidence.faults.push("`$source` ignores ${suite.ignored} of its tests, remove `#[ignore]` or the tests") }
+        let .Some(result) = rust_result(suite) else {
+            evidence.faults.push("`$source` ended with status ${suite.status} without a last line of the standard test harness about its ${suite.count} tests")
+            is_complete = false
+            continue
+        }
+        counts.passed += result.passed
+        counts.failed += result.failed
+        counts.executed += result.passed + result.failed
+    }
+    // If a crate does not compile, the messages of the compiler say why.
+    if !missing.is_empty() {
+        for source in missing.items_view() { evidence.faults.push("no tests of `$source` ran") }
+        is_complete = false
+    }
+    if (outcome.exit_code == 0) != (counts.failed == 0) && is_complete { evidence.faults.push("the results of the Rust tests disagree with the exit status") }
+    if is_complete { evidence.counts = .Some(counts) }
+    evidence
+}

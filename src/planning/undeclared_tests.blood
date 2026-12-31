@@ -68,6 +68,22 @@ test "Blood with C checks native sources too and observes the package boundaries
     assert find_in(native, ["api.swig", "data.syso", "sub/package.blood", "sub/more.c", ".old/a.c"])?.is_empty()
 }
 
+test "Rust sources must be declared, also in a package that the workspace could have forgotten" {
+    let rust = r#"target app {
+    rule "rust-program"
+    entry "src/main.rs"
+    inputs ["Cargo.lock", "Cargo.toml", test "src/main.rs"]
+    outputs ["build/app"]
+    needs []
+}
+"#
+    let files: Vec<str> = ["build.rs", "core/Cargo.toml", "core/src/lib.rs", "src/score.rs", "tests/api.rs"]
+    let expected: Vec<str> = ["build.rs", "core/src/lib.rs", "src/score.rs", "tests/api.rs"]
+    assert find_in(rust, files)? == expected && find_in(GO, files)?.is_empty()
+    assert find_in(rust, ["target/debug/build/x.rs", "vendor/greeting/src/lib.rs", ".cache/x.rs", "src/helper.c", "main.go"])?.is_empty()
+    assert find_in("${rust}excluded [\"core\", \"tests\"]", files)? == ["build.rs", "src/score.rs"]
+}
+
 test "an excluded file or directory may hold sources and need not exist" {
     let files: Vec<str> = ["a_test.go", "tools/gen.go", "tools/deep/gen.go", "toolset/x.go"]
     assert find_in("${GO}excluded [\"tools\", \"absent\"]", files)? == ["a_test.go", "toolset/x.go"]

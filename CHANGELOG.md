@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- Rust has the same rules as the other languages: `rust-program`, `rust-library` and `rust-test`
+  [build and test Cargo packages](docs/manifest.md#rust-programs), also in workspaces and with vendored dependencies.
+  Builds are reused, and all tests of a crate must run. The package and the
+  development shell include Rust. With compilers of your own, set `SANGULUM_RUST_V1_PATH`.
+
 ## [0.0.13] - 2026-12-31
 
 ### Changed

@@ -128,6 +128,10 @@
             pkgs.go
             pkgs.coreutils
           ];
+          SANGULUM_RUST_V1_PATH = pkgs.lib.makeBinPath [
+            pkgs.cargo
+            pkgs.rustc
+          ];
           SANGULUM_C_V1_PATH = pkgs.lib.makeBinPath [
             cachedCC
             cachedCXX
@@ -251,6 +255,8 @@
               pkgs.coreutils
               pkgs.git
               pkgs.go
+              pkgs.cargo
+              pkgs.rustc
               pkgs.ccache
               pkgs.nixVersions.latest
               pkgs.just

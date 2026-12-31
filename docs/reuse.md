@@ -133,6 +133,14 @@ from `go-cache/` and the object budget. An input digest in `CGO_CFLAGS` and in
 the `-asmflags` of `GOFLAGS` also invalidates native compilation and Go assembly when a header
 outside a package or a linked archive changes. The standard library stays cached.
 
+A Rust target is eligible if the shell, `env`, Cargo, `rustc`, the C compiler, the Unix tools of its script and SQLite
+lie in the immutable Nix store. Its key covers every staged path and byte, all these tools and the exact
+command. An edit of an integration test with the word `test` leaves the program as it is, one of a unit test does
+not. If a file called `build.rs` has a string that starts with an absolute path or has one behind `=`, the target is
+always built again, because the script could ask for a file of the host. As in C, this search for the usual spellings
+helps but is no guarantee, and it leaves out macros and build scripts with another name. Build keeps no compiled
+crates across requests yet.
+
 A target in C or C++ is eligible if the shell, `env`, `ar`, the compilers and SQLite lie in the
 immutable Nix store. Its key covers every staged path and byte, all these tools and the exact command. An
 edit of a test leaves the program as it is.
@@ -146,7 +154,7 @@ the fork's temporary directory. Unverified toolchains get fresh builds and
 temporary compiler state.
 
 On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
-before any command of a target with `native` or in C or C++ runs. The compiler and
+before any command of a target with `native` or in C, C++ or Rust runs. The compiler and
 tests can read the staged workspace, the Nix store, their private temporary and cache
 directories, `/dev/null` and `/dev/urandom`. Blood can also read its own mount table.
 The content of a header elsewhere on the host cannot reach a build. A kernel that

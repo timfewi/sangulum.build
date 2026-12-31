@@ -87,7 +87,8 @@ and verify that a failing parser test stops the compiler build.
 
 The Go integration test uses the pinned Go SDK and a private state directory.
 It checks executable reuse after a test-only edit, a source rebuild and the
-effect of a failing Go test on a dependent Blood build. CI runs all
+effect of a failing Go test on a dependent Blood build. The Rust one does the same for the
+[workspace fixture](fixtures/crates) and also edits a vendored package. CI runs all
 `*_engine_tests.blood` files after the self-build.
 
 Include the checks you ran and any missing prerequisites in the pull request.

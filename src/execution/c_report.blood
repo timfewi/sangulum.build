@@ -6,7 +6,7 @@ priv const C_LINE: str = "sangulum-test "
 
 /// Every test source is one test, which passes if its program ends with status 0.
 priv fn c_evidence(action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome) -> Evidence {
-    let expected = sangulum_build.rules.c_tests(action.command)
+    let expected = sangulum_build.rules.script_tests(action.command)
     let .Some(text) = (try outcome.stdout.to_str()).ok() else { return unproved("the report of the C tests is not UTF-8") }
     let lines = text.lines()
     // Compilers and linkers come first. If one of them fails, its messages say why.

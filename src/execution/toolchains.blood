@@ -102,11 +102,28 @@ priv const C_RECIPE: [(str, Source); 7] = [
     ("LC_ALL", .Fixed("C")),
 ]
 
+/// Cargo and the test programs get as many threads as any other command. Everything else about a build stands in
+/// the declared files. `CARGO_HOME` lies in the new empty home by itself.
+priv const RUST_RECIPE: [(str, Source); 10] = [
+    ("PATH", .ToolPath),
+    ("HOME", .Home),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("CARGO_BUILD_JOBS", .Workers),
+    ("RUST_TEST_THREADS", .Workers),
+    // Every workspace is new, so nothing could use such files again.
+    ("CARGO_INCREMENTAL", .Fixed("0")),
+    ("CARGO_TERM_COLOR", .Fixed("never")),
+    ("SOURCE_DATE_EPOCH", .Fixed("1")),
+    ("LC_ALL", .Fixed("C")),
+]
+
 priv fn variables(tools: Tools) -> Vec<(str, Source)> {
     match tools.toolset.rule {
         .BloodProgram => BLOOD_RECIPE.to_vec(),
         .CProgram | .CppProgram => c_variables(tools),
         .GoProgram => if tools.toolset.native.c { native_go_variables(tools) } else { GO_RECIPE.to_vec() },
+        .RustProgram => rust_variables(tools),
     }
 }
 
@@ -122,6 +139,18 @@ priv fn c_variables(tools: Tools) -> Vec<(str, Source)> {
         // The script splits both at the ends of lines.
         values.push(("CPPFLAGS", .Fixed("-I${tools.sqlite_include}")))
         values.push(("LDFLAGS", .Fixed("-L${tools.sqlite_lib}\n-Wl,-rpath,${tools.sqlite_lib}\n-lsqlite3")))
+    }
+    values
+}
+
+/// The names for SQLite are those that the usual bindings and the crate `cc` know.
+priv fn rust_variables(tools: Tools) -> Vec<(str, Source)> {
+    let values = RUST_RECIPE.to_vec()
+    add_compiler(mut values, tools)
+    if tools.toolset.native.sqlite3 {
+        values.push(("CFLAGS", .Fixed("-I${tools.sqlite_include}")))
+        values.push(("SQLITE3_INCLUDE_DIR", .Fixed(tools.sqlite_include.clone())))
+        values.push(("SQLITE3_LIB_DIR", .Fixed(tools.sqlite_lib.clone())))
     }
     values
 }
@@ -164,12 +193,13 @@ priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { st
         .BloodProgram => "SANGULUM_BLOOD_V1_PATH",
         .CProgram | .CppProgram => "SANGULUM_C_V1_PATH",
         .GoProgram => "SANGULUM_GO_V1_PATH",
+        .RustProgram => "SANGULUM_RUST_V1_PATH",
     }
     let path = read_search_path(name)?
     if native.c && name != "SANGULUM_C_V1_PATH" { path = "$path:${read_search_path("SANGULUM_C_V1_PATH")?}" }
     let compiler = match toolset.rule {
         .BloodProgram => read_path("BLOOD_CC")?,
-        .CProgram | .CppProgram => native_compiler()?,
+        .CProgram | .CppProgram | .RustProgram => native_compiler()?,
         .GoProgram => if native.c { native_compiler()? } else { "" },
     }
     let entries = path.split(":")

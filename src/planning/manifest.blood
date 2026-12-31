@@ -13,6 +13,8 @@ pub enum Rule {
     CppProgram
     /// Packages in a Go module.
     GoProgram
+    /// Crates of Cargo packages.
+    RustProgram
 }
 
 /// What a target uses from C, whatever its language is. A library also needs `c`.

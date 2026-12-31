@@ -1,0 +1,10 @@
+// Cargo reads these files for every target: the settings, the lock and all packages of the workspace.
+source ".cargo/config.toml"
+source "Cargo.lock"
+source "Cargo.toml"
+source "app/Cargo.toml"
+source "score/Cargo.toml"
+// The kind of files that `cargo vendor` writes. This package does not exist anywhere else.
+source "vendor/greeting/.cargo-checksum.json"
+source "vendor/greeting/Cargo.toml"
+source "vendor/greeting/src/lib.rs"

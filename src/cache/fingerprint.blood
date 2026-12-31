@@ -122,9 +122,10 @@ priv fn pins(tools: Tools) -> Option<Vec<str>> needs { std.sys.Fs } {
             let .Some(compiler) = immutable_file(tools.compiler) else { return .None }
             [program, compiler, env, sh]
         },
-        .CProgram | .CppProgram => {
-            let found: Vec<str> = [sangulum_build.rules.C_SCRIPT.clone(), env]
-            for name in sangulum_build.rules.C_TOOLS {
+        .CProgram | .CppProgram | .RustProgram => {
+            let rule = tools.toolset.rule
+            let found: Vec<str> = [sangulum_build.rules.script(rule) ?? "", env]
+            for name in if rule == .RustProgram { sangulum_build.rules.RUST_TOOLS.to_vec() } else { sangulum_build.rules.C_TOOLS.to_vec() } {
                 let .Some(program) = locate(dirs, name) else { return .None }
                 found.push(program)
             }
@@ -190,12 +191,12 @@ priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
     prepared: Option<str> = .None) -> Option<Fingerprint> {
     if action.kind != .Build || action.outputs.len() != 1 || action.command.is_empty() { return .None }
     let is_expected = match settings.toolset.rule {
-        .BloodProgram => action.command[0] == "blood" && action.inputs.contains("package.blood") && action.inputs.contains("package.lock"),
-        .CProgram | .CppProgram => sangulum_build.rules.is_c_command(action.command),
-        .GoProgram => action.command[0] == "go" && action.inputs.contains("go.mod")
+        .BloodProgram => action.inputs.contains("package.blood") && action.inputs.contains("package.lock"),
+        .CProgram | .CppProgram | .RustProgram => true,
+        .GoProgram => action.inputs.contains("go.mod")
             && action.command.contains("-tags=libsqlite3") == settings.toolset.native.sqlite3,
     }
-    if !is_expected || action.native != settings.toolset.native.names() { return .None }
+    if !is_expected || !sangulum_build.rules.is_command(settings.toolset.rule, action.command) || action.native != settings.toolset.native.names() { return .None }
     let inputs = if prepared is .Some(value) { value.clone() } else { input_identity(action.inputs, hashes) ?? return .None }
     let dependencies: Vec<str> = []
     for id in action.needs {

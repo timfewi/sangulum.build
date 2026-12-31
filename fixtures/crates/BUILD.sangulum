@@ -1,0 +1,24 @@
+target score {
+    rule "rust-library"
+    entry "score/src/lib.rs"
+    inputs [list "cargo.files", test "score/src/lib.rs"]
+    needs []
+}
+
+// Cargo takes the library from its sources.
+target hello {
+    rule "rust-program"
+    profile "release"
+    entry "app/src/main.rs"
+    inputs [list "cargo.files", test "app/src/main.rs", test "app/tests/output.rs"]
+    outputs ["build/hello"]
+    needs [score]
+}
+
+target total {
+    rule "rust-program"
+    entry "app/examples/total.rs"
+    inputs [list "cargo.files", test "app/examples/total.rs"]
+    outputs ["build/total"]
+    needs [score]
+}

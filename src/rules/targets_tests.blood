@@ -83,7 +83,7 @@ test "invalid target roles say how to repair the declaration" {
     for (from, to, reason) in [
         ("blood-library", "blood-program", "missing field `entry`"),
         ("outputs []", "entry \"lib.main\" outputs []", "remove `entry`"),
-        ("outputs []", "outputs [\"a\", \"b\"]", "one output for a static archive"),
+        ("outputs []", "outputs [\"a\", \"b\"]", "or one output, found 2"),
         ("outputs []", "profile \"release\" outputs []", "remove the field"),
         (", \"src/lib.blood\"", "", "list a Blood source for the library"),
         ("needs [lib]", "entry \"app.main\" needs [lib]", "remove `entry`"),

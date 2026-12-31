@@ -65,6 +65,38 @@ test "native source, headers, libraries and embedded bytes invalidate both cache
     assert fingerprint_of(item).is_none() && (try flags_of(item)).is_err()
 }
 
+test "a Rust library may be a shared one, and an output cannot replace what Cargo reads" {
+    provide { std.sys.MemFs } {
+        let tools = sangulum_build.manifest.Toolset { rule: .RustProgram }
+        for path in ["build/lib.a", "build/lib.rlib", "build/lib.so"] { check_output("/", "lib", tools, path, true)? }
+        for path in ["src/main.rs", "Cargo.toml", "Cargo.lock"] { assert (try check_output("/", "app", tools, path)).is_err() }
+    }
+}
+
+test "a build script with an absolute path can ask for files of the host" {
+    let asking: Vec<str> = [
+        "Path::new(\"/usr/include\").exists()", "let dirs = [\"/opt\"];", "Path::new(\"/.dockerenv\")", "Path::new(\"//tmp/feature\")",
+        "Path::new(\"/!sdk\")", "Path::new(\"/*sdk\")", "Path::new(\"/\").join(\"opt\")", "let root: PathBuf = \"/\".into();", "let roots = [\".\", \"/\"];",
+        "println!(\"cargo::rerun-if-changed=/opt/sdk\")", "format!(\"/{name}\")", "\"/\\u{65}tc\"", "concat!(env!(\"OUT_DIR\"), \"/\")",
+        "prefix.replace(\"/\");", "prefix.replace(\"/\", );", "paths.replace(\"/\", \"opt\", \"other\")", "root.replace(\"/\", /* root */);",
+        "path.starts_with(\"/\".parse::<PathBuf>()?.join(\"opt\"))", "std::mem::replace(&mut root, \"/\");",
+        "probe(name.replace('-', \"_\"), \"/\")", "is_usr_split(\"/\")", "Path::new(\"/\"/* root */).join(\"opt\")", "path.unwrap_with(\"/\")",
+    ]
+    for text in asking { assert names_host_files(text) }
+    let harmless: Vec<str> = [
+        "", "path.replace(\"\\\\\", \"/\")", "path.replace('\\\\', \"/\")", "path.split(\"/\")", "path.starts_with( \"/\")", "\"//\"", "\"/",
+        "println!(\"cargo::rerun-if-changed=build.rs\")", "// see https://example.org/", "\"/* generated */\"", "\"/** generated */\"", "\"// generated\"",
+        "\"//! generated\"", "\"/// generated\"", "format!(\"{out}/x\")",
+    ]
+    for text in harmless { assert !names_host_files(text) }
+    let files: Map<str, std.bytes.Bytes> = Map.new()
+    for path in ["build.rs", "vendor/x/build.rs", "src/main.rs"] { files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(asking[0]))) }
+    // C can include a file with any name.
+    files.insert("platform.rs", std.bytes.Bytes.from_vec(std.bytes.of_str("#if __has_include(\"/opt/feature.h\")\n#endif\n")))
+    let found = find_asking(files)
+    assert found.len() == 3 && !found.contains("src/main.rs")
+}
+
 test "native tool identities and actual linker flags invalidate both caches" {
     let item = native_example()
     let .Some(before) = fingerprint_of(item) else { assert false; return }

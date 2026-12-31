@@ -1,0 +1,90 @@
+namespace sangulum_build.verify
+
+/// The part of a report for one test program.
+priv fn suite(source: str, log: str, status: u64 = 0, count: u64 = 1, ignored: u64 = 0) -> str {
+    "sangulum-tests $status $count $ignored ${log.len()} $source\n$log"
+}
+
+/// The last line of the harness.
+priv fn result(passed: u64, failed: u64 = 0, ignored: u64 = 0) -> str {
+    let verdict = if failed == 0 { "ok" } else { "FAILED" }
+    "\ntest result: $verdict. $passed passed; $failed failed; $ignored ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+}
+
+priv fn rust_step(stdout: str, exit_code: i64, mut lines: Vec<str>) -> Step fails { sangulum_build.Problem } {
+    let action = sangulum_build.graph.Action {
+        id: "app:test", target: "app", kind: .Test, needs: [], inputs: [], outputs: [],
+        command: ["sangulum-rust", "rust-library", "test", "", "--", "src/lib.rs", "tests/with space.rs"],
+    }
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(stdout))
+    judge(.RustProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout: bytes, stderr: std.bytes.Bytes.new(), outputs: [] }, mut lines)?
+}
+
+priv fn lib() -> str { suite("src/lib.rs", "\nrunning 2 tests\ntest tests::adds ... ok\ntest tests::refuses - should panic ... ok\n${result(2)}", 0, 2) }
+
+/// Without `log`, its only test passed.
+priv fn api(log: Option<str> = .None, status: u64 = 0, count: u64 = 1, ignored: u64 = 0) -> str {
+    suite("tests/with space.rs", log ?? "test prints ... ok\n${result(1)}", status, count, ignored)
+}
+
+test "the last line of the harness counts the Rust tests, whatever they print" {
+    let lines: Vec<str> = []
+    let passed = Option.Some(Option.Some(Counters { executed: 3, passed: 3, failed: 0, cached: 0 }))
+    assert rust_step("${lib()}${api()}", 0, mut lines)?.tests == passed && lines.is_empty()
+    // Cargo decides about the order. The programs that a test starts write between the lines of the harness, also a head
+    // or a result of their own and bytes that are not UTF-8.
+    for noise in ["sangulum-tests 0 1 0 0 src/lib.rs\nhéllo\n", "test prints ... text of a child\nok\n", result(9, 1), "failures:\ntest x ... FAILED\n"] {
+        assert rust_step("${api(.Some("$noise${result(1)}"))}${lib()}", 0, mut lines)?.tests == passed
+    }
+}
+
+test "a Rust run without proof for each test does not count" {
+    let whole = "${lib()}${api()}"
+    let length = lib().split(" ")[4].clone()
+    for (report, reason) in [
+        ("", "no tests of `src/lib.rs` ran, no tests of `tests/with space.rs` ran"),
+        (lib(), "no tests of `tests/with space.rs` ran"),
+        ("$whole${api()}", "a result for `tests/with space.rs`, which the plan does not have or only once"),
+        ("${lib()}${suite("src/main.rs", result(1))}", "a result for `src/main.rs`"),
+        ("${lib()}${api(.Some(result(1, 0, 2)), 0, 3, 2)}", "`tests/with space.rs` ignores 2 of its tests, remove `#[ignore]`"),
+        // A program that a test left behind can write its own result last.
+        ("${lib()}${api(.Some("${result(1, 0, 1)}${result(2)}"), 0, 2, 1)}", "`tests/with space.rs` ignores 1 of its tests"),
+        ("${lib()}${api(.Some(result(1, 0, 1)), 0, 2)}", "without a last line"),
+        ("${lib()}${api(.Some(""), 0, 0)}", "`tests/with space.rs` lists no tests, remove `test` in front of it or `harness = false`"),
+        // A test can end the whole program with status 0. Its child wrote something similar, but not as a line.
+        ("${lib()}${api(.Some("test prints ... "))}", "`tests/with space.rs` ended with status 0 without a last line of the standard test harness about its 1 tests"),
+        ("${lib()}${api(.Some("child ${result(1).trim()}\n"))}", "without a last line"),
+        // Or it started another test program before that and did not capture what this one printed.
+        ("${lib()}${api(.Some(result(4)))}", "without a last line"),
+        ("${lib()}${api(.Some("all good\n"))}", "without a last line"),
+        ("${lib()}${api(.Some(result(1, 1)))}", "ended with status 0 without a last line"),
+        ("${lib()}${api(.Some(result(1)), 1)}", "ended with status 1 without a last line"),
+        ("${lib()}${api(.Some(result(1).replace("0 filtered", "1 filtered")))}", "without a last line"),
+        ("${lib()}${api(.Some(result(1).replace("1 passed", "x passed")))}", "without a last line"),
+        ("${lib()}${api(.Some(result(1).replace("0 ignored; ", "")))}", "without a last line"),
+        ("${lib()}${api(.Some(result(1).replace("finished in 0.00s", "1 failed")))}", "without a last line"),
+        ("$whole\n", "invalid report of the Rust tests"), ("sangulum-tests 0 1 0 0 src/lib.rs", "invalid report"),
+        (whole.replace("tests 0 2 0 $length", "tests 0 2 0 18446744073709551615"), "invalid report"), (whole.replace("tests 0 2 0 $length", "tests 0 2 0"), "invalid report"),
+        (whole.replace("tests 0 2 0 $length", "tests x 2 0 $length"), "invalid report"), (whole.replace("tests 0 2 0 $length", "tests 256 2 0 $length"), "invalid report"),
+    ] {
+        let lines: Vec<str> = []
+        let .Err(error) = try rust_step(report, 0, mut lines) else { assert false; return }
+        assert error.code == "tests_unproved" && error.message.contains(reason)
+    }
+}
+
+test "failed Rust tests count and show their output" {
+    let lines: Vec<str> = []
+    let log = "test prints ... FAILED\n\nfailures:\n\n---- prints stdout ----\nleft: 1\n${result(4, 1)}"
+    let failed = rust_step("${lib()}${api(.Some(log), 101, 5)}", 1, mut lines)?
+    assert failed.decision == .Failed && failed.tests == .Some(.Some(Counters { executed: 7, passed: 6, failed: 1, cached: 0 }))
+    assert lines.contains("left: 1") && lines.contains("tests/with space.rs ended with status 101") && !lines.contains("test tests::adds ... ok")
+}
+
+test "a Rust crate that does not compile or crashes leaves no counters" {
+    for report in ["", lib(), "${lib()}${api(.Some("test prints ... "), 134)}", "${lib()}${api(.Some(""), 1)}"] {
+        let lines: Vec<str> = []
+        let step = rust_step(report, 1, mut lines)?
+        assert step.decision == .Failed && step.tests == .Some(.None)
+    }
+}

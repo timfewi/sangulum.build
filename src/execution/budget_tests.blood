@@ -37,7 +37,7 @@ test "without a setting the budget covers the CPUs of the process" {
 }
 
 test "each language follows the budget, which is no part of a fingerprint" {
-    for (rule, name) in [(sangulum_build.manifest.Rule.BloodProgram, "BLOOD_JOBS"), (.GoProgram, "GOMAXPROCS")] {
+    for (rule, name) in [(sangulum_build.manifest.Rule.BloodProgram, "BLOOD_JOBS"), (.GoProgram, "GOMAXPROCS"), (.RustProgram, "CARGO_BUILD_JOBS")] {
         let tools = Tools { toolset: sangulum_build.manifest.Toolset { rule }, path: "/tools", compiler: "/tools/clang", env: "/tools/env" }
         assert variables(tools).any { pair => pair.0 == name && pair.1 is .Workers }
         assert declared_environment(tools) == declared_environment(Tools { workers: 8, ..tools.clone() })
