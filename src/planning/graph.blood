@@ -271,16 +271,16 @@ priv fn find_inputs(graph: Graph, closure: Vec<u64>, mut order: Vec<u64>) -> (In
     (Inputs { files, sets }, reused)
 }
 
-/// The libraries that the target `at` compiles into its own commands: those that it needs itself or through another
-/// one, sorted. A program or a test in between is a gate and passes nothing on. Only C and C++ have any.
+/// The targets whose files the rule of the target `at` has to tell apart, sorted: those that it needs itself or through
+/// another one. The rule decides which of them count, for most languages none.
 priv fn find_libraries(graph: Graph, at: u64) -> Vec<sangulum_build.manifest.Target> {
     let targets = graph.manifest.targets
-    if !sangulum_build.rules.is_c(targets[at].rule) { return [] }
+    if !(graph.deps[at].any { dep => sangulum_build.rules.takes_files(targets[at].rule, targets[dep]) }) { return [] }
     let seen = Vec.filled(targets.len(), false)
     let waiting: Vec<u64> = [at]
     while (try waiting.pop()) is .Ok(next) {
         for dep in graph.deps[next] {
-            if targets[dep].role != .Library || !sangulum_build.rules.is_c(targets[dep].rule) || seen[dep] { continue }
+            if seen[dep] || !sangulum_build.rules.takes_files(targets[at].rule, targets[dep]) { continue }
             seen[dep] = true
             waiting.push(dep)
         }

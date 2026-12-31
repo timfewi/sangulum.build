@@ -1,0 +1,132 @@
+namespace sangulum_build.rules
+
+priv const RUST: str = r#"target app {
+    rule "rust-program"
+    entry "app/src/main.rs"
+    inputs [
+        ".cargo/config.toml", "Cargo.lock", "Cargo.toml", "app/Cargo.toml",
+        test "app/src/main.rs", test "app/tests/api.rs", "app/tests/common/mod.rs",
+    ]
+    outputs ["build/app"]
+    needs [core]
+}
+target core {
+    rule "rust-library"
+    entry "core/src/lib.rs"
+    inputs ["Cargo.lock", "Cargo.toml", "core/Cargo.toml", test "core/src/lib.rs", "core/src/score.rs", "core/tests/data.txt", "core/tests/shared.rs"]
+    needs [gate]
+}
+target gate {
+    rule "rust-test"
+    inputs ["Cargo.lock", "Cargo.toml", test "tests/gate.rs"]
+    needs []
+}
+"#
+
+priv fn rust_actions(source: str) -> Vec<sangulum_build.graph.Action> fails { sangulum_build.Problem } {
+    sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")?
+}
+
+priv fn rust_words(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
+    for action in rust_actions(source)? {
+        if action.id == id && is_command(.RustProgram, action.command) { return action.command.slice(1, action.command.len()) }
+    }
+    []
+}
+
+test "Rust targets name the root sources of their crates, and Cargo finds the rest" {
+    assert rust_words(RUST, "app:build")? == ["rust-program", "program", "build/app", "--", "app/src/main.rs"]
+    assert rust_words(RUST, "app:test")? == ["rust-program", "test", "", "--", "app/src/main.rs", "app/tests/api.rs"]
+    assert rust_words(RUST, "core:build")? == ["rust-library", "check", "", "--", "core/src/lib.rs"]
+    assert rust_words(RUST, "core:test")? == ["rust-library", "test", "", "--", "core/src/lib.rs"]
+    assert rust_words(RUST, "gate:test")? == ["rust-test", "test", "", "--", "tests/gate.rs"]
+    let words = real_words(.RustProgram, ["sangulum-rust", "rust-test", "test", "", "--", "a.rs", "b.rs"])
+    assert words == ["sh", "-c", RUST_SCRIPT, "rust-test", "test", "", "--", "a.rs", "b.rs"] && script_tests(words) == ["a.rs", "b.rs"]
+    let release = RUST.replace("rule \"rust-program\"", "rule \"rust-program\" profile \"release\"")
+    assert rust_words(release, "app:build")? == ["rust-program", "program", "build/app", "--release", "--", "app/src/main.rs"]
+    assert rust_words(release, "app:test")? == rust_words(RUST, "app:test")?
+}
+
+test "a Rust command reads the files of its target and its libraries, not those of a gate" {
+    for action in rust_actions(RUST)? {
+        assert action.native == ["c"]
+        if action.target != "app" { continue }
+        // Without the word `test` a file stays, also one of a library.
+        assert action.inputs.contains("core/tests/data.txt") && action.inputs.contains("core/tests/shared.rs")
+        assert action.inputs.contains("core/src/score.rs") && action.inputs.contains("app/tests/common/mod.rs") && !action.inputs.contains("tests/gate.rs")
+    }
+}
+
+test "an integration test is no input of a build, except in a vendored package" {
+    let files: Vec<str> = [
+        "Cargo.toml", "app/Cargo.toml", "app/src/main.rs", "app/tests/api.rs", "app/tests/common/mod.rs", "app/tests/deep/cases.rs", "src/more/Cargo.toml",
+        "src/more/src/tests/x.rs", "src/more/tests/main.rs", "tests/Cargo.toml", "tests/build.rs", "vendor/x/.cargo-checksum.json", "vendor/x/Cargo.toml", "vendor/x/tests/x.rs",
+    ]
+    let target = sangulum_build.manifest.parse(RUST)?.targets[0].clone()
+    let left = files.filter { file => !(file is "app/tests/api.rs" | "app/tests/deep/cases.rs" | "src/more/tests/main.rs") }
+    target.inputs = files.clone()
+    target.tests = ["app/src/main.rs", "app/tests/api.rs", "app/tests/deep/cases.rs", "src/more/tests/main.rs", "vendor/x/tests/x.rs"]
+    assert inputs(target, .Build, files.clone()) == left && inputs(target, .Test, files.clone()) == files
+    let unlisted = files.filter { file => file != "vendor/x/.cargo-checksum.json" }
+    assert !inputs(target, .Build, unlisted).contains("vendor/x/tests/x.rs")
+    // A source of the crate can include such a file. Then it stands there without the word.
+    let library = target.clone()
+    library.tests = ["app/tests/api.rs"]
+    assert inputs(target, .Build, files.clone(), [library]).contains("app/tests/deep/cases.rs")
+    for action in rust_actions(RUST)? { if action.target == "app" { assert action.inputs.contains("app/tests/api.rs") == (action.kind == .Test) } }
+}
+
+test "a Rust library can write each file that Cargo offers" {
+    for output in ["build/core.rlib", "build/libcore.a", "build/libcore.so"] {
+        let source = RUST.replace("needs [gate]", "outputs [\"$output\"] profile \"release\" needs [gate]")
+        assert rust_words(source, "core:build")? == ["rust-library", "library", output.clone(), "--release", "--", "core/src/lib.rs"]
+        assert is_library_name(.RustProgram, output) != output.ends_with("rlib") && is_library_name(.CProgram, output) == output.ends_with(".a")
+    }
+    assert sangulum_build.manifest.parse(RUST.replace("entry \"app", "native [\"sqlite3\"] entry \"app"))?.targets[0].native.names() == ["c", "sqlite3"]
+}
+
+test "Rust manifest errors locate the bad value and tell the author how to fix it" {
+    for (from, to, fault) in [
+        ("entry \"app/src/main.rs\"", "entry \"app\"", "BUILD.sangulum:3:11: target `app`, field `entry`: expected the root source of the crate from `inputs`, such as `src/main.rs`, found `app`"),
+        ("entry \"core/src/lib.rs\"", "entry \"core/src/main.rs\"", "such as `src/lib.rs`, found `core/src/main.rs`"),
+        ("    entry \"core/src/lib.rs\"\n", "", "missing field `entry`"),
+        ("    entry \"app/src/main.rs\"\n", "", "missing field `entry`"),
+        ("    outputs [\"build/app\"]\n", "", "missing field `outputs`"),
+        ("rule \"rust-test\"", "rule \"rust-test\" entry \"tests/gate.rs\"", "the rule `rust-test` has no entry point, remove `entry`"),
+        ("rule \"rust-test\"", "rule \"rust-test\" profile \"dev\"", "the rule `rust-test` has no profiles"),
+        ("\"Cargo.toml\", test \"tests", "test \"tests", "list the `Cargo.toml` of the package with `tests/gate.rs`"),
+        ("inputs [\"Cargo.lock\", \"Cargo.toml\", \"core", "inputs [\"Cargo.toml\", \"core", "list the `Cargo.lock` for `core/src/lib.rs` and the `Cargo.toml` beside it, `cargo generate-lockfile` writes the lock"),
+        ("\"Cargo.lock\", \"Cargo.toml\", test", "\"tests/Cargo.lock\", \"Cargo.toml\", test", "list the `Cargo.lock` for `tests/gate.rs`"),
+        ("\"Cargo.toml\", \"core/Cargo.toml\"", "\"core/Cargo.toml\"", "list the `Cargo.lock` for `core/src/lib.rs` and the `Cargo.toml` beside it"),
+        ("\"core/src/score.rs\"", "test \"core/src/score.txt\"", "`core/src/score.txt` is marked as `test` but is not a `.rs` file"),
+        ("needs [gate]", "outputs [\"build/core\"] needs [gate]", "`build/core` must end with `.rlib`, `.a` or `.so`"),
+        ("needs [gate]", "outputs [\"a.rlib\", \"b.rlib\"] needs [gate]", "use no output to check the library or one output, found 2"),
+        ("entry \"app", "native [\"c\"] entry \"app", "the rule `rust-program` always uses C, remove `c`"),
+    ] {
+        let source = RUST.replace(from, to)
+        assert source != RUST
+        let .Err(error) = try sangulum_build.manifest.parse(source) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.contains(fault)
+    }
+}
+
+test "Cargo finds packages and integration tests by their place" {
+    let inputs: Vec<str> = ["Cargo.lock", "a/Cargo.toml", "a/b/Cargo.lock", "a/b/src/lib.rs"]
+    assert rust_package(inputs, "a/b/src/lib.rs") == .Some("a") && rust_package(inputs, "a/x.rs") == .Some("a") && rust_package(inputs, "ab/x.rs").is_none()
+    // A lock without a manifest beside it belongs to no workspace.
+    assert !has_rust_lock(inputs, "a") && has_rust_lock(["Cargo.lock", "Cargo.toml", "a/Cargo.toml"], "a")
+    assert has_rust_lock(["a/Cargo.lock", "a/Cargo.toml"], "a") && !has_rust_lock(["a/Cargo.toml", "a/b/Cargo.lock"], "a")
+    let tools = sangulum_build.manifest.Toolset { rule: .RustProgram, native: sangulum_build.manifest.Native { c: true } }
+    for (path, is_test) in [
+        ("tests/api.rs", true), ("app/tests/api.rs", true), ("tests/api/main.rs", true), ("tests/main.rs", true), ("tests/api/deep/main.rs", false), ("tests/common/mod.rs", false), ("src/tests/api.rs", false),
+        ("src/lib.rs", false), ("main.rs", false), ("tests.rs", false),
+    ] {
+        assert is_test_name(.RustProgram, path) == is_test && is_source(tools, path)
+    }
+    for name in ["lib.rs", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"] { assert reader(tools, name) == .Some("Cargo") }
+    assert reader(tools, "libcore.so") == .Some("the C toolchain") && reader(tools, "app").is_none()
+    assert !holds_sources(.RustProgram, "target") && !holds_sources(.RustProgram, "vendor") && !holds_sources(.RustProgram, ".cargo") && holds_sources(.RustProgram, "app/src")
+    let blood = sangulum_build.manifest.Toolset { rule: .BloodProgram }
+    for path in ["src/lib.rs", "app/Cargo.toml", "Cargo.lock"] { assert is_foreign(blood, path) && !is_foreign(tools, path) }
+    assert is_foreign(tools, "go.mod") && is_foreign(tools, "src/x.go")
+}

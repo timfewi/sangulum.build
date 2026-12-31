@@ -1,0 +1,269 @@
+/// Programs, libraries and tests of Cargo packages. Cargo decides what a crate consists of, so a target names the root
+/// source of a crate and the script asks Cargo for the crate that belongs to it. Dependencies come from the declared
+/// files alone, usually from a vendored directory that a declared `.cargo/config.toml` names.
+namespace sangulum_build.rules
+
+/// Stands for the script in a plan.
+priv const RUST_PROGRAM: str = "sangulum-rust"
+
+/// Runs Cargo for the crates with the given root sources. The arguments are a mode, the output, optional flags, `--`
+/// and the sources.
+///
+/// It starts Cargo in `/`, because Cargo reads the settings in all directories above the one in which it starts, also
+/// those of the host. The declared settings in the directory of the package and above it follow as options, the nearest
+/// ones last.
+///
+/// Cargo starts `rustc` through a small program that hides the directory of the run from the result. Cargo would mix
+/// flags for this into the names that it gives to crates. Cargo also starts each test program through another one,
+/// which writes what the program prints to a report, after a line with the status, the number of all tests and of the
+/// ignored ones, the length of the text and the source. It asks the program for both numbers first and runs nothing if
+/// the answer is empty or no list, because a harness of its own can ignore the question and run its tests. The script prints this
+/// report to the standard output. A program that a test left behind can still write to the text of its own test program,
+/// but not to the one of the next.
+pub const RUST_SCRIPT: str = r##"set -euf
+IFS='
+'
+mode=$1 output=$2 profile=
+shift 2
+[ "$1" = -- ] || { profile=$1; shift; }
+shift
+SANGULUM_WORK=$(mktemp -d)
+SANGULUM_ROOT=$PWD shell=$(command -v sh)
+export SANGULUM_ROOT SANGULUM_WORK RUSTC_WRAPPER="$SANGULUM_WORK/rustc"
+messages=$SANGULUM_WORK/messages manifest= configs= options= current= failed=0
+cd /
+
+{ echo "#!$shell"; cat << 'END'
+linker=-Clinker=${SANGULUM_CC:-$CC} last=
+for word; do
+    case $word in -Clinker=* | --codegen=linker=*) linker= ;; linker=*) case $last in -C | --codegen) linker= ;; esac ;; esac
+    last=$word
+done
+[ -z "$linker" ] || set -- "$@" "$linker"
+[ -z "${SQLITE3_LIB_DIR-}" ] || set -- "$@" "-Lnative=$SQLITE3_LIB_DIR" "-Clink-arg=-Wl,-rpath,$SQLITE3_LIB_DIR"
+exec "$@" "--remap-path-prefix=$SANGULUM_ROOT=." "--remap-path-prefix=$SANGULUM_WORK=/build"
+END
+} > "$RUSTC_WRAPPER"
+{ echo "#!$shell"; cat << 'END'
+code=0 work=$SANGULUM_WORK all=0 ignored=0
+log=$(mktemp "$work/log.XXXXXX") || exit 1
+list() {
+    count=0
+    "$@" --list --format terse > "$log" < /dev/null || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in *": test" | *": benchmark") ;; *) return 1 ;; esac
+        # Roughly a path in Rust, whose names can hold letters of any language. This only avoids starts for nothing, the
+        # report has to be right anyway.
+        case ${line%: *} in "" | [0-9:]* | *: | *::[0-9:]* | *[!:]:[!:]* | \#* | *[!r]\#* | *[!:]r\#* | *\#[0-9:]* | *\# | *[[:space:]"][!\"\$%&'()*+,./;<=>?@\\^\`{|}~-"]*) return 1 ;; esac
+        count=$((count + 1))
+    done < "$log"
+}
+while IFS= read -r line; do
+    case $line in *"\"executable\":\"$1\""*) source=${line#*"\"src_path\":\"$SANGULUM_ROOT/"} ;; esac
+done < "$work/messages"
+source=${source%%\"*}
+if list "$1" && all=$count && { [ "$all" = 0 ] || list "$1" --ignored; }; then
+    ignored=$count
+    [ "$all" = 0 ] || "$1" > "$log" < /dev/null || code=$?
+else
+    code=1
+    echo "error: $source does not list its tests like the standard harness, remove \`harness = false\`" >&2
+fi
+printf 'sangulum-tests %s %s %s %s %s\n' "$code" "$all" "$ignored" "$(wc -c < "$log")" "$source" >> "$work/report"
+cat "$log" >> "$work/report"
+exit "$code"
+END
+} > "$SANGULUM_WORK/runner"
+chmod +x "$RUSTC_WRAPPER" "$SANGULUM_WORK/runner"
+
+fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
+run_cargo() {
+    command=$1
+    shift
+    cargo "$command" --frozen --manifest-path "$manifest" $configs "$@"
+}
+find_crate() {
+    at=$1 crate= settings=
+    while [ -n "$at" ]; do
+        case $at in */*) at=${at%/*} place=$SANGULUM_ROOT/$at ;; *) at= place=$SANGULUM_ROOT ;; esac
+        [ -n "$crate" ] || [ ! -f "$place/Cargo.toml" ] || crate=$place/Cargo.toml
+        [ -n "$crate" ] || continue
+        for file in "$place/.cargo/config" "$place/.cargo/config.toml"; do
+            [ ! -f "$file" ] || { settings=--config$IFS$file$IFS$settings; break; }
+        done
+    done
+}
+name_target() {
+    found= package= id=
+    while IFS= read -r line; do
+        case $line in
+            *'"id":"'*) id=${line#*'"id":"'} id=${id%%\"*} ;;
+            *"\"src_path\":\"$SANGULUM_ROOT/$1\""*)
+                [ -z "$found" ] || fail "several crates have the root source $1, give each of them a file of its own"
+                found=$line package=$id ;;
+        esac
+    done < "$SANGULUM_WORK/targets"
+    kind=${found#*'"kind":["'} kind=${kind%%\"*} name=${found#*'"name":"'} name=${name%%\"*}
+    # An example can be a program or a library.
+    [ "$kind" != example ] || case $found in *'"crate_types":["bin"]'*) kind=example-bin ;; *) kind=example-lib ;; esac
+    case $mode-$kind in
+        program-bin | test-bin) option=--bin=$name ;;
+        test-test) option=--test=$name ;;
+        test-bench) option=--bench=$name ;;
+        program-example-bin | test-example-* | library-example-lib | check-example-lib) option=--example=$name ;;
+        program-* | test- | library- | check- | *-custom-build | *-bench | *-example-* | library-bin | library-test | check-bin | check-test)
+            fail "Cargo builds no $mode from $1, name the root source of one such as src/main.rs or src/lib.rs" ;;
+        *) option=--lib ;;
+    esac
+}
+enter_crate() {
+    manifest=$crate configs=$settings
+    run_cargo metadata --no-deps --format-version 1 > "$SANGULUM_WORK/metadata"
+    tr '{' '\n' < "$SANGULUM_WORK/metadata" > "$SANGULUM_WORK/targets"
+    # Cargo takes packages of two workspaces for the same if they have one name and the same place in each.
+    workspace=$(cat "$SANGULUM_WORK/metadata")
+    workspace=${workspace##*'"workspace_root":"'} workspace=${workspace%%\"*}
+    target=$SANGULUM_WORK/target${workspace#"$SANGULUM_ROOT"}/target
+}
+build() { run_cargo "$@" --quiet --target-dir "$target" $options $profile --message-format json-render-diagnostics > "$messages"; }
+run_tests() {
+    [ -z "$options" ] || build test --no-fail-fast --config "target.'cfg(all())'.runner=$runner" --config "target.$host.runner=$runner" || failed=1
+    options=
+}
+
+if [ "$mode" = test ]; then
+    : > "$SANGULUM_WORK/report"
+    # The runner for a platform by its name wins over one for a condition, and the declared settings can have either.
+    host=$(rustc -vV) host=${host#*host: } host=${host%%"$IFS"*} runner="'$SANGULUM_WORK/runner'"
+    for source; do
+        find_crate "$source"
+        [ "$crate" = "$manifest" ] || { run_tests; enter_crate; current=; }
+        name_target "$source"
+        [ "$package" = "$current" ] || { run_tests; current=$package options=--package$IFS$package; }
+        options=$options$IFS$option
+    done
+    run_tests
+    cat "$SANGULUM_WORK/report"
+    exit "$failed"
+fi
+find_crate "$1"
+enter_crate
+name_target "$1"
+options=--package$IFS$package$IFS$option
+[ "$mode" != check ] || { build check; exit; }
+build build
+found=
+while IFS= read -r line; do
+    case $line in *"\"package_id\":\"$package\""*"\"src_path\":\"$SANGULUM_ROOT/$1\""*)
+        [ -z "$found" ] || fail "Cargo built $1 more than once, name a single platform in the settings"
+        found=$line ;;
+    esac
+done < "$messages"
+files=${found#*'"filenames":['} files=${files%%']'*}
+[ "$mode" = library ] || files=${found#*'"executable":'}
+ending=.${output##*.} artifact=
+IFS=,
+for file in $files; do
+    file=${file#\"} file=${file%%\"*}
+    case $mode$file in program/*) artifact=$file; break ;; library*"$ending") artifact=$file ;; esac
+done
+[ -n "$artifact" ] || fail "Cargo wrote no $ending file for $1, set crate-type in Cargo.toml or name another output"
+cd "$SANGULUM_ROOT"
+mkdir -p "$(dirname "$output")"
+cp "$artifact" "$output"
+"##
+
+/// What the script starts by itself and through Cargo.
+pub const RUST_TOOLS: [str; 11] = ["cargo", "cat", "chmod", "cp", "dirname", "mkdir", "mktemp", "rustc", "sh", "tr", "wc"]
+
+/// The files that Cargo writes for a library, depending on its `crate-type`.
+priv const RUST_LIBRARIES: [str; 3] = [".a", ".rlib", ".so"]
+
+/// Whether a path looks like `tests/score.rs` or `tests/score/main.rs`, which Cargo builds as test programs of their own.
+/// Below `src` such a directory is usually an ordinary module.
+priv fn is_rust_test_name(path: str) -> bool {
+    let parts = path.split("/")
+    let last = parts.len() - 1
+    let is_named = last > 0 && parts[last - 1] == "tests" && path.ends_with(".rs") || last > 1 && parts[last - 2] == "tests" && parts[last] == "main.rs"
+    is_named && !parts.contains("src")
+}
+
+/// The package that `path` belongs to: the nearest directory above it for which `inputs` has a `Cargo.toml`. The
+/// project itself is the empty path.
+priv fn rust_package(inputs: Vec<str>, path: str) -> Option<str> {
+    let parts = path.split("/")
+    for i in 1..=parts.len() {
+        let dir = std.text.join(parts.slice(0, parts.len() - i), "/")
+        if listed(inputs, beside(dir, "Cargo.toml")) { return .Some(dir) }
+    }
+    .None
+}
+
+/// The `files` for a build of `target`, which leaves out the test programs that a target runs. An edit of them leaves
+/// the result as it is. A file without the word `test` stays, so that a build can still use it.
+priv fn without_rust_tests(target: sangulum_build.manifest.Target, move files: Vec<str>, libraries: Vec<sangulum_build.manifest.Target>) -> Vec<str> {
+    let all = files.clone()
+    files.filter { file =>
+        !is_own_rust_test(all, file) || uses_file(target, file) || libraries.any { library => uses_file(library, file) }
+    }
+}
+
+priv fn uses_file(target: sangulum_build.manifest.Target, file: str) -> bool { listed(target.inputs, file) && !listed(target.tests, file) }
+
+/// Whether `file` lies in the directory `tests` of a package that is not vendored. Cargo checks the files of a vendored
+/// one against a list, so that one has to stay complete.
+priv fn is_own_rust_test(files: Vec<str>, file: str) -> bool {
+    let .Some(dir) = rust_package(files, file) else { return false }
+    file.starts_with(beside(dir, "tests/")) && !listed(files, beside(dir, ".cargo-checksum.json"))
+}
+
+/// Whether `inputs` has the lock for the package in `dir`. It lies beside the `Cargo.toml` of the package or of a
+/// workspace above it. Only Cargo reads these files and says if the package is no member.
+priv fn has_rust_lock(inputs: Vec<str>, dir: str) -> bool {
+    listed(inputs, beside(dir, "Cargo.lock")) && listed(inputs, beside(dir, "Cargo.toml")) || !dir.is_empty() && has_rust_lock(inputs, std.path.parent(dir) ?? "")
+}
+
+priv fn beside(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else { "$dir/$name" } }
+
+priv fn check_rust_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    let roots = declared.inputs.items.filter { item => item.mark == .Test }
+    for item in roots {
+        if item.value.ends_with(".rs") { continue }
+        let label = sangulum_build.language.quote(item.value)
+        fail sangulum_build.manifest.fault(declared, "inputs", item.start, "$label is marked as `test` but is not a `.rs` file")
+    }
+    if declared.entry is .Some(entry) {
+        if !entry.value.ends_with(".rs") || !listed(target.inputs, entry.value) {
+            let example = if target.role == .Library { "src/lib.rs" } else { "src/main.rs" }
+            let reason = "expected the root source of the crate from `inputs`, such as `$example`, found ${sangulum_build.language.quote(entry.value)}"
+            fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
+        }
+        roots.push(entry.clone())
+    }
+    for root in roots {
+        let label = sangulum_build.language.quote(root.value)
+        let .Some(dir) = rust_package(target.inputs, root.value) else {
+            fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list the `Cargo.toml` of the package with $label")
+        }
+        if !has_rust_lock(target.inputs, dir) {
+            fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start,
+                "list the `Cargo.lock` for $label and the `Cargo.toml` beside it, `cargo generate-lockfile` writes the lock, because no build may change it")
+        }
+    }
+    if target.role != .Library { return }
+    for output in declared.outputs.items {
+        if (RUST_LIBRARIES.any { ending => output.value.ends_with(ending) }) { continue }
+        let label = sangulum_build.language.quote(output.value)
+        fail sangulum_build.manifest.fault(declared, "outputs", output.start, "$label must end with `.rlib`, `.a` or `.so`, which selects the file that Cargo writes for the library")
+    }
+}
+
+priv fn rust_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+    let mode = if kind == .Test { "test" } else if target.role == .Program { "program" } else if target.outputs.is_empty() { "check" } else { "library" }
+    let words: Vec<str> = [RUST_PROGRAM, name(target.rule, target.role), mode, if kind == .Build { target.outputs.get_cloned(0) ?? "" } else { "" }]
+    if kind == .Build && target.profile == .Release { words.push("--release") }
+    words.push("--")
+    if kind == .Build { words.push(target.entry.clone()) } else { words.append_cloned(target.tests) }
+    words
+}

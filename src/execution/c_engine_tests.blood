@@ -2,9 +2,14 @@ namespace sangulum_build.verify
 
 /// Copies the example `name` with all files that its manifest declares into `project`.
 priv fn copy_example(name: str, project: str) needs { std.sys.Fs } fails { std.sys.IoError, sangulum_build.Problem } {
-    let source = "examples/$name"
+    copy_project("examples/$name", project)?
+}
+
+priv fn copy_project(source: str, project: str) needs { std.sys.Fs } fails { std.sys.IoError, sangulum_build.Problem } {
     for target in sangulum_build.manifest.load(source)?.targets {
-        for path in target.inputs { sangulum_build.workspace.write(project, path, std.sys.Fs.read("$source/$path")?)? }
+        let files = target.inputs.clone()
+        files.append_cloned(target.lists)
+        for path in files { sangulum_build.workspace.write(project, path, std.sys.Fs.read("$source/$path")?)? }
     }
     sangulum_build.workspace.write(project, "BUILD.sangulum", std.sys.Fs.read("$source/BUILD.sangulum")?)?
 }

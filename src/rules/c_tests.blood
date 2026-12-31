@@ -28,7 +28,7 @@ target gate {
 /// The command of the action `id` in the plan for `app`, without the name of the script in front.
 priv fn words_of(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
     for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
-        if action.id == id && is_c_command(action.command) { return action.command.slice(1, action.command.len()) }
+        if action.id == id && is_command(.CProgram, action.command) { return action.command.slice(1, action.command.len()) }
     }
     []
 }
@@ -47,8 +47,8 @@ test "a C program compiles its sources and those of its libraries, and a test re
     let run = words_of(C, "app:test")?
     assert run.slice(0, 7) == ["c-program", "test", "", "-O1", "-I.", "-Iinclude", "-Iscore/include"]
     assert run.slice(7, run.len()) == ["--", "app/util.c", "base/base.c", "score/score.c", "--", "app/util_test.c"]
-    assert c_tests(run) == ["app/util_test.c"] && c_tests(build).is_empty()
-    assert c_words(["sangulum-c", "c-test", "test"]) == ["sh", "-c", C_SCRIPT, "c-test", "test"]
+    assert script_tests(run) == ["app/util_test.c"] && script_tests(build).is_empty()
+    assert real_words(.CppProgram, ["sangulum-c", "c-test", "test"]) == ["sh", "-c", C_SCRIPT, "c-test", "test"]
     assert words_of(C, "score:build")? == ["c-library", "check", "", "-O1", "-I.", "-Iinclude", "-Iscore/include", "--", "score/score.c", "--"]
     assert words_of(C, "score:test")? == ["c-library", "test", "", "-O1", "-I.", "-Iinclude", "-Iscore/include", "--", "base/base.c", "score/score.c", "--", "score/score_test.c"]
     assert words_of(C, "base:build")? == ["c-library", "archive", "build/base.a", "-O1", "-I.", "-Iinclude", "--", "base/base.c", "--"]
@@ -109,11 +109,11 @@ test "C manifest errors locate the bad value and tell the author how to fix it" 
         ("test \"app/util_test.c\"", "\"app/util_test.c\"", "write `test` before each file whose tests the target runs"),
         ("\"base/base.c\", ", "", "list a `.c` file for the library"),
         ("outputs [\"build/app\"]", "outputs [\"build/app\", \"build/more\"]", "the rule `c-program` has exactly one output, found 2"),
-        ("outputs [\"build/base.a\"]", "outputs [\"a\", \"b\"]", "use no output to check the library or one output for a static archive, found 2"),
+        ("outputs [\"build/base.a\"]", "outputs [\"a\", \"b\"]", "use no output to check the library or one output, found 2"),
         ("entry", "native [\"c\"] entry", "the rule `c-program` always uses C, remove `c`"),
         ("rule \"c-library\"\n    inputs [\"base", "rule \"c-library\"\n    entry \"base/base.c\"\n    inputs [\"base", "the rule `c-library` has no entry point"),
         ("rule \"c-test\"", "rule \"c-test\" profile \"dev\"", "the rule `c-test` has no profiles"),
-        ("rule \"c-test\"", "rule \"c++-test\"", "unknown rule `c++-test`, use `blood`, `c`, `cpp` or `go` with"),
+        ("rule \"c-test\"", "rule \"c++-test\"", "unknown rule `c++-test`, use `blood`, `c`, `cpp`, `go` or `rust` with"),
     ] {
         let source = C.replace(from, to)
         assert source != C

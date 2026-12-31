@@ -76,21 +76,50 @@ priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, 
     match rule {
         // Blood inspects the mounts below its store before it opens it.
         .BloodProgram => files.push("/proc/self/mountinfo"),
-        .CProgram | .CppProgram | .GoProgram => {},
+        .CProgram | .CppProgram | .GoProgram | .RustProgram => {},
     }
     for file in files { words.append_cloned(["--landlock-rule", "path-beneath:read-file:$file"]) }
     words.push("--")
 }
 
-/// The files whose C code can learn something about the host. The restriction covers reading, but not the question
+/// The files whose C code or build script can learn something about the host. The restriction covers reading, but not the question
 /// whether a file exists, and it follows a link into the Nix store. The answer can change although no input does.
 priv fn find_asking(files: Map<str, std.bytes.Bytes>) -> Set<str> {
     let found: Set<str> = Set.new()
     for path in files.keys_view() {
         let .Some(bytes) = files.get_view(path) else { continue }
-        if asks_for_host_files(std.text.from_utf8_lossy(bytes.view_of())) { let _ = found.insert(path.clone()) }
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if asks_for_host_files(text) || (std.path.file_name(path) ?? "") == "build.rs" && names_host_files(text) { let _ = found.insert(path.clone()) }
     }
     found
+}
+
+/// Whether a build script of Cargo has a string that starts with an absolute path or has one behind `=`. Other questions,
+/// such as the search for a program, only reach the tools of the closed environment. This is a search for the usual
+/// spellings as well.
+priv fn names_host_files(text: str) -> bool {
+    let parts = text.split("\"/")
+    for i in 1..parts.len() {
+        let rest = parts[i]
+        // A comment right behind the text looks like the start of another one.
+        let is_followed = rest.is_empty() && i + 1 < parts.len()
+        if is_followed || rest.starts_with("\"") {
+            // The root itself, unless a call for texts uses it as a separator.
+            if is_separator(parts[i - 1].trim_end(), if is_followed { "/" } else { rest[1..].clone().trim_start() }) { continue }
+            return true
+        }
+        // Generated code has comments, whose text usually stands behind a space.
+        if (rest.is_empty() || ["* ", "** ", "*!", "/ ", "/!", "// ", "/\"", "//\""].any { start => rest.starts_with(start) }) { continue }
+        return true
+    }
+    text.contains("=/")
+}
+
+/// Whether the text between `before` and `after` is a separator in one of a few calls such as `split("/")` or
+/// `replace("\\", "/")`. In any other place it counts as a path.
+priv fn is_separator(before: str, after: str) -> bool {
+    let is_call = [".split(", ".contains(", ".starts_with(", ".ends_with(", ".replace(\"\\\\\",", ".replace('\\\\',"].any { call => before.ends_with(call) }
+    is_call && after.starts_with(")")
 }
 
 /// Looks for the usual spellings and does not imitate the preprocessor, so a source could hide such a question.

@@ -1,0 +1,205 @@
+namespace sangulum_build.verify
+
+/// What `verify` refuses for `target`.
+priv fn refusal_of(project: str, target: str) -> str needs { sangulum_build.workspace.Machine } {
+    try { "finished with ${verify_target(project, target)?.steps.len()} actions" } catch {
+        sangulum_build.Problem { code, message } => "$code: $message",
+        sangulum_build.engine.Interrupted { .. } => "interrupted",
+    }
+}
+
+@timeout(ms: 80000)
+test "Rust reuses a verified program and builds it again after an edit of a crate, a vendored package or the profile" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        copy_project("fixtures/crates", project)?
+        sangulum_build.workspace.commit(project)?
+        // Neither the variables nor the settings of the host may reach Cargo, which looks for settings in every directory above.
+        sangulum_build.workspace.write(temp.path(), ".cargo/config.toml", "[build]\ntarget = \"missing\"\n")?
+        let settings = sangulum_build.workspace.with_home(home)?.set("RUSTFLAGS", "-Cmissing")?.set("CARGO_HOME", "/missing")?
+            .set("RUSTC", "/missing")?.set("CARGO_BUILD_TARGET", "missing")?.set("SANGULUM_BLOOD_V1_PATH", "")?.set("SANGULUM_GO_V1_PATH", "")?
+        provide { std.sys.Env.Overlay(settings) } {
+            let first = verify_target(project, "hello", .Some("first"))?
+            assert first.failures().is_empty() && first.steps.len() == 4 && first.artifacts.len() == 1
+            assert output_of(home, "first")? == "Hello, Sangulum! Your score is 42.\n"
+            assert step_of(first, "hello:test")?.tests == .Some(.Some(Counters { executed: 3, passed: 3, failed: 0, cached: 0 }))
+            assert step_of(first, "score:test")?.tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
+            // The directory of the workspace is new for each command and must not be a part of the program.
+            assert !std.text.from_utf8_lossy(std.sys.Fs.read("$home/outputs/first/build/hello")?).contains(temp.path())
+
+            assert verify_target(project, "total", .Some("example"))?.failures().is_empty()
+            assert std.sys.Fs.exists("$home/outputs/example/build/total")?
+
+            // A test is no input of the program.
+            replace_text(project, "app/tests/output.rs", "is 42", "is 41")?
+            let failed = verify_target(project, "hello")?
+            assert failed.failures() == ["hello:test"] && step_of(failed, "hello:build")?.decision == .Reused
+            assert step_of(failed, "hello:test")?.tests == .Some(.Some(Counters { executed: 3, passed: 2, failed: 1, cached: 0 }))
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            assert shown.contains("app/tests/output.rs ended with status 101") && shown.contains("Your score is 41")
+            replace_text(project, "app/tests/output.rs", "is 41", "is 42")?
+            assert verify_target(project, "hello")?.artifacts == first.artifacts
+
+            for (name, path, from, to, reason) in [
+                ("score", "score/src/lib.rs", "iter().sum()", "iter().copied().sum()", "inputs_changed"),
+                ("vendor", "vendor/greeting/src/lib.rs", "pub fn", "#[inline]\npub fn", "inputs_changed"),
+                ("lock", "Cargo.lock", "# This", "#\n# This", "inputs_changed"),
+                ("dev", "BUILD.sangulum", "    profile \"release\"\n", "", "arguments_changed"),
+            ] {
+                replace_text(project, path, from, to)?
+                let edited = verify_target(project, "hello", .Some(name.clone()))?
+                assert edited.failures().is_empty() && step_of(edited, "hello:build")?.reason == reason
+            }
+            assert output_of(home, "dev")? == "Hello, Sangulum! Your score is 42.\n"
+            replace_text(project, "score/src/lib.rs", "u32 {", "u23 {")?
+            let broken = verify_target(project, "hello")?
+            assert broken.failures() == ["hello:test", "score:build", "score:test"] && step_of(broken, "hello:build")?.decision == .Skipped
+            assert step_of(broken, "hello:test")?.tests == .Some(.None) && std.sys.Stdio.Capture.stderr_text()?.contains("--> score/src/lib.rs:")
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Rust writes a library with SQLite, and a build script cannot read undeclared files" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let script = "fn main() {\n    std::fs::write(format!(\"{}/value.rs\", std::env::var(\"OUT_DIR\").unwrap()), \"42\").unwrap();\n}\n"
+        let source = r#"#[link(name = "sqlite3")]
+unsafe extern "C" { fn sqlite3_libversion_number() -> i32; }
+#[unsafe(no_mangle)]
+pub extern "C" fn answer() -> i32 { if unsafe { sqlite3_libversion_number() } > 3000000 { include!(concat!(env!("OUT_DIR"), "/value.rs")) } else { 0 } }
+#[test]
+fn answers() { assert_eq!((answer(), env!("SETTING")), (42, "declared")); }
+"#
+        sangulum_build.workspace.write(project, "Cargo.toml", "[package]\nname = \"answer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n\n[workspace]\nmembers = [\"other\"]\ndefault-members = [\"other\"]\n")?
+        sangulum_build.workspace.write(project, "Cargo.lock", "version = 4\n\n[[package]]\nname = \"answer\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"other\"\nversion = \"0.1.0\"\n")?
+        // Without the name of a package, Cargo would take this one instead.
+        sangulum_build.workspace.write(project, "other/Cargo.toml", "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")?
+        sangulum_build.workspace.write(project, "other/src/lib.rs", "#[test]\nfn fails() { panic!() }\n")?
+        sangulum_build.workspace.write(project, "build.rs", script)?
+        // The settings may have a runner of their own. The ones below the package do not count, as for Cargo.
+        let runners = std.text.join(["x86_64", "aarch64"].to_vec().map { name => "[target.$name-unknown-linux-gnu]\nrunner = \"/missing\"\nrustflags = [\"-Clink-arg=-Wl,--defsym=linker=0\", \"--cfg\", \"linker=\\\"lld\\\"\"]\n" }, "")
+        sangulum_build.workspace.write(project, ".cargo/config", "$runners[env]\nSETTING = \"declared\"\n")?
+        sangulum_build.workspace.write(project, "src/.cargo/config.toml", "[env]\nSETTING = \"below\"\n")?
+        sangulum_build.workspace.write(project, "src/lib.rs", source)?
+        let manifest = r#"target answer {
+    rule "rust-library"
+    native ["sqlite3"]
+    entry "src/lib.rs"
+    inputs [".cargo/config", "Cargo.lock", "Cargo.toml", "build.rs", "src/.cargo/config.toml", "other/Cargo.toml", "other/src/lib.rs", test "src/lib.rs"]
+    outputs ["build/libanswer.so"]
+    needs []
+}
+"#
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "answer", .Some("so"))?.failures().is_empty()
+            assert std.sys.Fs.read("$home/outputs/so/build/libanswer.so")?.view_of().starts_with(b"\x7fELF")
+            assert step_of(verify_target(project, "answer")?, "answer:build")?.decision == .Reused
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("libanswer.so", "libanswer.a"))?
+            assert verify_target(project, "answer")?.failures() == ["answer:build"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: Cargo wrote no .a file for src/lib.rs, set crate-type in Cargo.toml or name another output")
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+
+            // Whether a file of the host exists is no secret. Then nothing is reused, so the answer is always the current one.
+            let secret = temp.join("secret")?
+            sangulum_build.workspace.write(temp.path(), "secret", "text")?
+            replace_text(project, "build.rs", "fn main() {\n", "fn main() {\n    assert!(std::path::Path::new(\"$secret\").exists());\n")?
+            for _ in 0..2 { assert step_of(verify_target(project, "answer")?, "answer:build")?.reason == "unsupported_inputs" }
+            replace_text(project, "build.rs", "std::path::Path::new(\"$secret\").exists()", "std::fs::read(\"$secret\").is_ok()")?
+            assert verify_target(project, "answer")?.failures() == ["answer:build", "answer:test"]
+            sangulum_build.workspace.write(project, "build.rs", script)?
+
+            sangulum_build.workspace.write(project, "src/lib.rs", source.replace("#[test]", "#[test]\n#[ignore]"))?
+            assert refusal_of(project, "answer").starts_with("tests_unproved: `answer:test` succeeded, but its report does not prove that all tests ran afresh: `src/lib.rs` ignores 1 of its tests")
+            sangulum_build.workspace.write(project, "src/lib.rs", source)?
+
+            // A harness of its own runs its tests whatever Build asks, so it must not start twice.
+            let cargo = std.text.from_utf8_lossy(std.sys.Fs.read("$project/Cargo.toml")?)
+            sangulum_build.workspace.write(project, "Cargo.toml", "$cargo\n[[test]]\nname = \"own\"\npath = \"tests/own/cases.rs\"\nharness = false\n")?
+            sangulum_build.workspace.write(project, "tests/own/cases.rs", "fn main() { eprintln!(\"quiet harness\"); }\n")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("test \"src/lib.rs\"", "test \"src/lib.rs\", test \"tests/own/cases.rs\""))?
+            assert refusal_of(project, "answer").contains("`tests/own/cases.rs` lists no tests, remove `test` in front of it or `harness = false`")
+            sangulum_build.workspace.write(project, "tests/own/cases.rs", "fn main() { eprintln!(\"loud harness\"); print!(\"12:34:56: test\"); }\n")?
+            assert verify_target(project, "answer")?.failures() == ["answer:test"]
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            assert shown.contains("error: tests/own/cases.rs does not list its tests like the standard harness, remove `harness = false`")
+            assert shown.split("loud harness").len() == 2 && shown.split("quiet harness").len() <= 2
+            sangulum_build.workspace.write(project, "Cargo.toml", cargo)?
+            std.sys.Fs.remove("$project/tests/own/cases.rs")?
+            sangulum_build.workspace.write(project, "src/lib.rs", source.replace("#[test]", "#[cfg(test)] mod more;"))?
+            sangulum_build.workspace.write(project, "src/more.rs", "#[test] fn more() {}\n")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("test \"src/lib.rs\"", "\"src/lib.rs\", test \"src/more.rs\""))?
+            assert verify_target(project, "answer")?.failures() == ["answer:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: Cargo builds no test from src/more.rs, name the root source of one such as src/main.rs or src/lib.rs")
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "packages with the same name do not share their test programs" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for (dir, result) in [("a", "assert!(true)"), ("b", "assert!(false)")] {
+            sangulum_build.workspace.write(project, "$dir/Cargo.toml", "[package]\nname = \"same\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")?
+            sangulum_build.workspace.write(project, "$dir/Cargo.lock", "version = 4\n\n[[package]]\nname = \"same\"\nversion = \"0.1.0\"\n")?
+            sangulum_build.workspace.write(project, "$dir/tests/-api.rs", "#[test]\nfn works() { $result; }\n")?
+        }
+        // Cargo also takes tests from benchmarks, and a library from an example.
+        sangulum_build.workspace.write(project, "a/benches/score.rs", "#[test]\nfn adds() { assert_eq!(1 + 1, 2); }\n")?
+        sangulum_build.workspace.write(project, "a/examples/plugin.rs", "#[unsafe(no_mangle)]\npub extern \"C\" fn plugin() -> i32 { 1 }\n")?
+        let example = "\n[[example]]\nname = \"plugin\"\ncrate-type = [\"staticlib\"]\n"
+        let package = std.text.from_utf8_lossy(std.sys.Fs.read("$project/a/Cargo.toml")?)
+        sangulum_build.workspace.write(project, "a/Cargo.toml", "$package$example")?
+        let manifest = r#"target plugin {
+    rule "rust-library"
+    entry "a/examples/plugin.rs"
+    inputs ["a/Cargo.lock", "a/Cargo.toml", test "a/benches/score.rs", "a/examples/plugin.rs"]
+    outputs ["build/libplugin.a"]
+    needs []
+}
+
+target suite {
+    rule "rust-test"
+    inputs ["a/Cargo.lock", "a/Cargo.toml", "a/examples/plugin.rs", test "a/tests/-api.rs", "b/Cargo.lock", "b/Cargo.toml", test "b/tests/-api.rs"]
+    needs []
+}
+"#
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "plugin", .Some("plugin"))?.failures().is_empty()
+            // The commands of every Rust target get the restriction, also without an entry in `native`.
+            sangulum_build.workspace.write(temp.path(), "secret", "text")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("\"a/examples/plugin.rs\"]\n    outputs", "\"a/build.rs\", \"a/examples/plugin.rs\"]\n    outputs"))?
+            sangulum_build.workspace.write(project, "a/build.rs", "fn main() { assert!(std::path::Path::new(\"${temp.join("secret")?}\").exists()); }\n")?
+            for _ in 0..2 { assert step_of(verify_target(project, "plugin")?, "plugin:build")?.reason == "unsupported_inputs" }
+            replace_text(project, "a/build.rs", "std::path::Path::new(", "std::fs::read(")?
+            replace_text(project, "a/build.rs", ".exists()", ".is_ok()")?
+            assert verify_target(project, "plugin")?.failures() == ["plugin:build", "plugin:test"]
+            std.sys.Fs.remove("$project/a/build.rs")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("    outputs [\"build/libplugin.a\"]\n", ""))?
+            assert verify_target(project, "plugin")?.failures().is_empty()
+            sangulum_build.workspace.write(project, "a/Cargo.toml", "$package$example".replace("staticlib", "bin"))?
+            assert verify_target(project, "plugin")?.failures() == ["plugin:build"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: Cargo builds no check from a/examples/plugin.rs")
+            sangulum_build.workspace.write(project, "a/Cargo.toml", "$package$example")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+            assert std.sys.Fs.read("$home/outputs/plugin/build/libplugin.a")?.view_of().starts_with(b"!<arch>")
+            let report = verify_target(project, "suite")?
+            assert report.failures() == ["suite:test"]
+            assert step_of(report, "suite:test")?.tests == .Some(.Some(Counters { executed: 2, passed: 1, failed: 1, cached: 0 }))
+        }
+    }
+}

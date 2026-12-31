@@ -1,0 +1,13 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+# With their paths, Cargo needs these sources only for the targets that build them.
+[[bin]]
+name = "hello"
+path = "src/main.rs"
+
+[dependencies]
+greeting = "1.0.0"
+score = { path = "../score" }

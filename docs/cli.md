@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.0.13
+Sangulum Build 0.0.14
 Build and test exactly what a change affects.
 
 Usage
@@ -491,8 +491,9 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
-| `SANGULUM_C_V1_PATH`          | For C, C++ and `native`, directories with `sh`, `env`, `ar`, coreutils and util-linux `setpriv`          |
-| `SANGULUM_CC`                 | For C, C++ and Go with `c`, absolute path to the C compiler driver                                       |
+| `SANGULUM_RUST_V1_PATH`       | Colon-separated absolute directories for `cargo` and `rustc` themselves, not the ones of `rustup`        |
+| `SANGULUM_C_V1_PATH`          | For C, C++, Rust and `native`, directories with `sh`, `env`, `ar`, coreutils and util-linux `setpriv`    |
+| `SANGULUM_CC`                 | For C, C++, Rust and Go with `c`, absolute path to the C compiler driver                                 |
 | `SANGULUM_CXX`                | For C++, absolute path to the C++ compiler driver                                                        |
 | `SANGULUM_SQLITE3_INCLUDE`    | For `sqlite3`, absolute directory containing `sqlite3.h`                                                 |
 | `SANGULUM_SQLITE3_LIB`        | For `sqlite3`, absolute directory containing `libsqlite3.so`                                             |

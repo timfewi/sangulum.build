@@ -343,7 +343,7 @@ priv fn check_output(project: str, target: str, toolset: sangulum_build.manifest
     for i in 0..parts.len() {
         let part = parts[i]
         if std.text.eq_ignore_ascii_case(part, ".git") { fail unsafe_output(target, output, "lies in Git metadata") }
-        let is_archive = library && i + 1 == parts.len() && part.ends_with(".a")
+        let is_archive = library && i + 1 == parts.len() && sangulum_build.rules.is_library_name(toolset.rule, part)
         if !is_archive && sangulum_build.rules.reader(toolset, part) is .Some(tool) {
             fail unsafe_output(target, output, "has a name that $tool reads itself")
         }

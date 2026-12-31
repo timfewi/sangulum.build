@@ -1,0 +1,7 @@
+target hello {
+    rule "rust-program"
+    entry "src/main.rs"
+    inputs ["Cargo.lock", "Cargo.toml", test "src/main.rs", test "tests/output.rs"]
+    outputs ["build/hello"]
+    needs []
+}

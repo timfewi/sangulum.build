@@ -208,3 +208,51 @@ test "Go fingerprints require the right toolchain, module, source bytes and envi
     item.action.inputs = ["main.go"]
     assert fingerprint_of(item).is_none()
 }
+
+test "Rust fingerprints cover the command, every crate, each tool and SQLite" {
+    let item = example()
+    item.action.inputs = ["Cargo.lock", "Cargo.toml", "src/main.rs", "vendor/x/src/lib.rs"]
+    item.action.command = ["sangulum-rust", "rust-program", "program", "build/app", "--", "src/main.rs"]
+    item.action.native = ["c", "sqlite3"]
+    for path in item.action.inputs { item.files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str("content of $path"))) }
+    let tools = Tools {
+        toolset: sangulum_build.manifest.Toolset { rule: .RustProgram, native: sangulum_build.manifest.Native { c: true, sqlite3: true } },
+        path: "/tools", compiler: "/tools/clang", env: "/tools/env", sqlite_include: "/sqlite/include", sqlite_lib: "/sqlite/lib",
+    }
+    item.settings.toolset = tools.toolset
+    item.settings.tools = [sangulum_build.rules.RUST_SCRIPT.clone(), "env"]
+    item.settings.tools.append_cloned(sangulum_build.rules.RUST_TOOLS.to_vec())
+    item.settings.tools.append_cloned(["native-v1", "clang", "sangulum-cc", "sqlite3.h", "libsqlite3.so", "setpriv"])
+    item.settings.environment = declared_environment(tools)
+    let .Some(before) = fingerprint_of(item) else { assert false; return }
+    for path in item.action.inputs {
+        let edited = item.clone()
+        edited.files.insert(path.clone(), std.bytes.Bytes.new())
+        let .Some(after) = fingerprint_of(edited) else { assert false; return }
+        assert difference(after, before) == .Some("inputs")
+    }
+    for i in 0..item.settings.tools.len() {
+        let updated = item.clone()
+        updated.settings.tools[i] = "replacement"
+        let .Some(after) = fingerprint_of(updated) else { assert false; return }
+        assert difference(after, before) == .Some("tools")
+    }
+    for value in ["/sqlite/include", "/sqlite/lib", "-I/sqlite/include", "/tools/clang"] {
+        let moved = item.clone()
+        let .Some(at) = moved.settings.environment.find_index { field => field == value } else { assert false; return }
+        moved.settings.environment[at] = "other"
+        let .Some(after) = fingerprint_of(moved) else { assert false; return }
+        assert difference(after, before) == .Some("environment")
+    }
+    let release = item.clone()
+    release.action.command.insert(4, "--release") ?? ()
+    let .Some(other) = fingerprint_of(release) else { assert false; return }
+    assert difference(other, before) == .Some("arguments")
+    // The declaration and the tools must agree about SQLite, and no other command counts as one of Rust.
+    let undeclared = item.clone()
+    undeclared.action.native = ["c"]
+    assert fingerprint_of(undeclared).is_none()
+    let foreign = item.clone()
+    foreign.action.command[0] = "sangulum-c"
+    assert fingerprint_of(foreign).is_none()
+}

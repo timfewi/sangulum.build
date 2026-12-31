@@ -224,8 +224,7 @@ pub fn Report.describe(report: Report) -> Vec<str> {
 
 /// The planned command as it runs. A test in Blood also reports its counters.
 priv fn command(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action) -> Vec<str> {
-    if sangulum_build.rules.is_c(rule) { return sangulum_build.rules.c_words(action.command) }
-    let words = action.command.clone()
+    let words = sangulum_build.rules.real_words(rule, action.command)
     let at = words.find_index { word => word == "test" }
     if rule == .BloodProgram && action.kind == .Test && at is .Some(found) { words.insert(found + 1, "--json") ?? () }
     words
@@ -241,6 +240,7 @@ priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.A
             .BloodProgram => blood_evidence(outcome),
             .CProgram | .CppProgram => c_evidence(action, outcome),
             .GoProgram => go_evidence(action, outcome),
+            .RustProgram => rust_evidence(action, outcome),
         }
     } else { Evidence {} }
     if !succeeded {

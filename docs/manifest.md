@@ -30,12 +30,12 @@ A file holds one or more targets. Each field can appear at most once.
 
 | Field     | Value |
 | --------- | ----- |
-| `rule`    | A [language](#languages), `blood`, `c`, `cpp` or `go`, followed by `-program`, `-library` or `-test`. See [rules](#rules). |
+| `rule`    | A [language](#languages), `blood`, `c`, `cpp`, `go` or `rust`, followed by `-program`, `-library` or `-test`. See [rules](#rules). |
 | `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go. |
 | `native`  | Optional. What the target uses from C, `c` and `sqlite3`. See [native code](#native-code). |
-| `entry`   | A Blood main function, the C or C++ source with `main` or a local Go package. Omit for standalone tests and for libraries, except in Go. |
+| `entry`   | A Blood main function, the C or C++ source with `main`, a local Go package or the root source of a Rust crate. Omit for standalone tests and for libraries, except in Go and Rust. |
 | `inputs`  | The target's own files, including package files. [`test`](#tests-and-file-lists) stands before a file whose tests the target runs. |
-| `outputs` | One executable for a program, one archive for a library, which only Go requires. Omit or use `[]` for tests. |
+| `outputs` | One executable for a program, one archive for a library, which only Go requires. A Rust library can also be a shared one. Omit or use `[]` for tests. |
 | `needs`   | Direct dependencies, possibly `[]`. |
 
 The order of targets, fields and list entries has no meaning. No list may name the
@@ -135,7 +135,7 @@ excluded ["store_manual_test.go", "tools"]
 - An entry is a file or a directory with everything below it, including files that are
   added later. It must not be an input, lie below one or hold one. It need not exist,
   so that it can name generated files.
-- Blood rules check `.blood` files and Go rules check `.go` files. Targets with
+- Blood rules check `.blood` files, Go rules `.go` files and Rust rules `.rs` files. Except in Rust, targets with
   [`native ["c"]`](#native-code) also check what Go's build package hands to a C compiler:
   C (`.c`, `.h`), C++ (`.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`), Objective-C (`.m`), Fortran
   (`.f`, `.F`, `.for`, `.f90`) and assembly (`.s`, `.S`, `.sx`). Only Go then checks `.syso`,
@@ -143,10 +143,12 @@ excluded ["store_manual_test.go", "tools"]
   The search includes files that Git ignores. Declare linked libraries and embedded
   data explicitly, as the search cannot infer them from their names.
 - Hidden directories are skipped. For Go this also holds for names that start with `.`
-  or `_` and for directories called `testdata` or `vendor`.
+  or `_` and for directories called `testdata` or `vendor`, for Rust for directories called
+  `target` or `vendor`.
 - A directory with its own `BUILD.sangulum` is another project and is skipped. One with
   its own `go.mod` or `package.blood` is skipped for that language, even if a target
-  declares files in it.
+  declares files in it. A `Cargo.toml` ends no search, because its package could be a forgotten
+  member of the workspace. List packages that are no members in `excluded`.
 - In a [Blood workspace](#blood-workspaces), which is a project with a target that declares
   `workspace.blood`, neither a `package.blood` nor a `BUILD.sangulum` ends the search for
   Blood sources, because it could belong to a forgotten member. List packages and projects
@@ -243,18 +245,18 @@ The fields, the graph, the checks for undeclared sources, the isolation of comma
 proof of fresh tests and the reports are the same for every language. The languages differ
 in these points:
 
-| | Blood | C and C++ | Go |
-| --- | --- | --- | --- |
-| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | None | `go.mod` |
-| `entry` of a program | A function such as `app.main` | A source such as `src/main.c` | A package such as `./cmd/app` |
-| One test | A `test` block | A source with its own `main` | A `Test` function or subtest |
-| Library without an output | Checks the sources | Compiles the sources | Not available |
-| `profile` | `dev` and `release` | `dev` and `release` | Not available |
-| Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module |
-| C sources | `native ["c"]` | Always | `native ["c"]` |
-| SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` |
-| [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C |
-| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C |
+| | Blood | C and C++ | Go | Rust |
+| --- | --- | --- | --- | --- |
+| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | None | `go.mod` | `Cargo.toml` and `Cargo.lock` |
+| `entry` of a program | A function such as `app.main` | A source such as `src/main.c` | A package such as `./cmd/app` | A source such as `src/main.rs` |
+| One test | A `test` block | A source with its own `main` | A `Test` function or subtest | A `#[test]` function |
+| Library without an output | Checks the sources | Compiles the sources | Not available | Checks the sources |
+| `profile` | `dev` and `release` | `dev` and `release` | Not available | `dev` and `release` |
+| Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module | Cargo workspaces |
+| C sources | `native ["c"]` | Always | `native ["c"]` | Always, through a build script |
+| SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | `native ["sqlite3"]` |
+| [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C | Yes |
+| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | None yet for crates, `ccache` for C |
 
 ## Libraries and standalone tests
 
@@ -290,6 +292,8 @@ sangulum verify calc-tests --project fixtures/libraries --json
   `entry` and builds an archive using `-buildmode=archive`.
 - `c-library` and `cpp-library` compile their sources and write an archive
   if they declare an output.
+- `rust-library` runs `cargo check` for the crate in `entry` without an output. Otherwise the ending
+  of the output, `.rlib`, `.a` or `.so`, selects a file that Cargo builds for it.
 - The rules ending with `-test` run just a test action. Each
   declares its package or module files and the selected test sources.
   A test reads the sources of its ordinary dependencies. Depending on
@@ -301,8 +305,9 @@ a separately usable result. Build does not inject it into a linker command.
 
 ## Profile
 
-Programs and archives in Blood, C and C++ accept profiles. `profile "release"` replaces `--dev` with `--release`
-in the build command of Blood, and `-O1` with `-O2 -DNDEBUG` in the one of C and C++. The test command stays
+Programs and archives in Blood, C, C++ and Rust accept profiles. `profile "release"` replaces `--dev` with `--release`
+in the build command of Blood and `-O1` with `-O2 -DNDEBUG` in the one of C and C++. In Rust it adds `--release`, which
+selects the profile of this name in `Cargo.toml`. The test command stays
 the same. Blood on its own builds for release without either option, so `plan` always names one. The profile is
 part of the command, and a build of one profile is never reused for the other.
 
@@ -316,7 +321,7 @@ Everything else about the rule of the language still applies.
 | `c` | The target may compile C. Undeclared C sources and headers are reported. Its outputs may not be named like the C files below. |
 | `sqlite3` | Also links the SQLite library of the system. It needs `c`. |
 
-Targets in C and C++ always work as with `c` and do not list it.
+Targets in C, C++ and Rust always work as with `c` and do not list it. Rust needs a C compiler to link.
 
 If all tools and libraries lie on immutable Nix store paths, the compiler and the tests of
 such a target cannot [read other files of the host](reuse.md#build-reuse). With any other path
@@ -325,9 +330,9 @@ their reads are not restricted, and no build is reused.
 In Blood and Go the endings of C files are `.c`, `.cc`, `.cpp`, `.cxx`, `.m`, `.h`, `.hh`,
 `.hpp`, `.hxx`, `.f`, `.F`, `.for`, `.f90`, `.s`, `.S` and `.sx`. A target in C knows `.c` and `.h`, one in
 C++ also `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp` and `.hxx`. A file with one of these endings that
-no target declares is reported. No part of an output path of any target with C may
+no target declares is reported. Rust targets do not look for them. No part of an output path of any target with C may
 have one of the endings of the first list, `.syso`, `.swig`, `.swigcxx`, `.gch`, `.pch`, `.o`, `.a`, `.so` or a
-version of it such as `.so.1.2`. Only the archive of a library ends with `.a`. The list is
+version of it such as `.so.1.2`. Only the archive of a library ends with `.a` and only a Rust library with `.so`. The list is
 closed. Build does not look for other files that C code includes.
 
 A Blood package names its C sources in the `ffi` field of `package.blood`. The compiler is
@@ -520,3 +525,61 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   runs and verdicts, including subtests. At least one test must run per
   selected package. Skips, cached results and missing verdicts cannot prove
   success. The counts describe named runs, including subtests.
+
+## Rust programs
+
+The [Rust example](../examples/hello-rust) is a package without dependencies. The
+[workspace fixture](../fixtures/crates) has two packages of its own and a vendored one:
+
+```text
+target hello {
+    rule "rust-program"
+    profile "release"
+    entry "app/src/main.rs"
+    inputs [list "cargo.files", test "app/src/main.rs", test "app/tests/output.rs"]
+    outputs ["build/hello"]
+    needs [score]
+}
+```
+
+- `entry` is the root source of a crate that Cargo builds, such as `src/main.rs`, `src/bin/tool.rs`,
+  `examples/demo.rs` or `src/lib.rs`. Build looks for the crate in the workspace of the nearest `Cargo.toml` above
+  this file. Each crate there needs a root source of its own.
+- `test` stands before root sources too. `test "src/lib.rs"` runs all unit tests of this library and
+  `test "tests/output.rs"` the integration tests in this file. Do not mark other modules. All tests of the
+  crate have to run, so one with `#[ignore]` and a crate without tests fail with `tests_unproved`. So does a
+  test that ends the whole program. A crate with `harness = false` fails, because nothing tells which tests it
+  has. Documentation tests do not run.
+- List `Cargo.lock`, the `Cargo.toml` beside it and the one of **every** workspace member, because Cargo reads them
+  for each command. Cargo also looks for the sources of each crate. If a member names their paths in `Cargo.toml`, as
+  the fixture does with `[lib]` and `[[bin]]`, only the targets that build a crate need them. A
+  shared [file list](#tests-and-file-lists) keeps such files in one place.
+- Nothing is downloaded. `cargo vendor` copies all packages of the lock into the project and prints
+  settings for `.cargo/config.toml`. List both. The settings of the host do not count. Of the project, those in the
+  directory of the package and above it do, as if Cargo ran there. Do not set `rustc-wrapper` or a
+  `runner` there, because Build uses both itself: such a value has no effect or makes Cargo stop. Tests run on the
+  host, so they need its platform as `target`.
+- A package builds with its default features. The lock must be up to date, because `--frozen` is always set.
+- A build does not see files with the word `test` in the directory `tests` of a package, so an edit of them leaves it
+  as it is. If a build needs such a file, list it without the word and run it with a `rust-test` of its own. If
+  `Cargo.toml` has a `[[test]]`, name its `path` there.
+- Build scripts and macros are code of the project that runs during the build. With pinned tools they cannot read
+  other files of the host, apart from the [Nix store and a few more](reuse.md#build-reuse). With tools that can change,
+  they can, and nothing is reused. Nothing ever keeps them from using the network or the time, and a result that
+  depends on either stays in the cache.
+- With `native ["sqlite3"]`, `#[link(name = "sqlite3")]` finds the library, and `SQLITE3_LIB_DIR` and
+  `SQLITE3_INCLUDE_DIR` tell a build script where it lies.
+
+A plan names the commands `sangulum-rust`, followed by the rule, what to do, the output, the options
+and the root sources.
+
+```sh
+sangulum-rust rust-program program build/hello --release -- app/src/main.rs
+sangulum-rust rust-program test '' -- app/src/main.rs app/tests/output.rs
+```
+
+The name stands for a [fixed shell script](../src/rules/rust.blood) that `verify` passes to `sh`. It asks
+Cargo which crate has this source and runs `cargo build`, `cargo check` or `cargo test` for its package. Messages and
+programs have paths relative to the project, so the place of the workspace changes nothing in them. Only a path that
+the code itself asks for at build time, such as `env!("CARGO_MANIFEST_DIR")`, is the one of the workspace.
+The rules for [native code](#native-code) apply to Rust as well.
