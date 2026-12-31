@@ -5,6 +5,15 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- The package and the development shell have Sangulum Engine 0.1.3.
+
+### Fixed
+
+- The package works if another `tar`, `cp`, `chmod` or `find` is on `PATH`, such as those of BusyBox. It also has the
+  license files.
+
 ## [0.0.12] - 2026-12-31
 
 ### Added

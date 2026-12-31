@@ -25,17 +25,17 @@
     "sangulum-engine": {
       "flake": false,
       "locked": {
-        "lastModified": 1798688368,
-        "narHash": "sha256-WKCeht6WaIwPv/MZJOOZEZ39w/ZDAKtwEKr7fD1WIt8=",
+        "lastModified": 1798692257,
+        "narHash": "sha256-MFWuqBg/BkfursCZpllXtcXYtqg02xGn0kHDusCWSsc=",
         "owner": "timfewi",
         "repo": "sangulum.engine",
-        "rev": "925059c16faef0782cb0c0107838225ea0ca7adb",
+        "rev": "247f65ebd8fc9ff8604afae6ab92567a98796234",
         "type": "github"
       },
       "original": {
         "owner": "timfewi",
         "repo": "sangulum.engine",
-        "rev": "925059c16faef0782cb0c0107838225ea0ca7adb",
+        "rev": "247f65ebd8fc9ff8604afae6ab92567a98796234",
         "type": "github"
       }
     }

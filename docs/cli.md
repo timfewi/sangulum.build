@@ -86,7 +86,8 @@ This installs `default`. Append `#programs` for the small package instead. A pro
 them, because their programs have the same names.
 
 In `default`, a variable that is set wins over the one of the package, so `SANGULUM_GO_V1_PATH` can name
-another Go. Tools on `PATH` come before those of the package.
+another Go. Tools on `PATH` come before those of the package, except for GNU tar, coreutils and findutils, which
+the Engine needs. The licenses are in `share/licenses`.
 
 A flake of your own pins the version. Add the package to the development shell of a project, and
 everybody who works on it, person or agent, calls the same `sangulum`:
