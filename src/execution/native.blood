@@ -84,17 +84,28 @@ priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, 
     words.push("--")
 }
 
-/// The files whose C code or build script can learn something about the host. The restriction covers reading, but not the question
-/// whether a file exists, and it follows a link into the Nix store. The answer can change although no input does.
+/// The files whose C code, flags or build script can learn something about the host. The restriction covers reading, but not
+/// the question whether a file exists, and it follows a link into the Nix store. The answer can change although no input does.
 priv fn find_asking(files: Map<str, std.bytes.Bytes>) -> Set<str> {
     let found: Set<str> = Set.new()
     for path in files.keys_view() {
         let .Some(bytes) = files.get_view(path) else { continue }
         let text = std.text.from_utf8_lossy(bytes.view_of())
-        if asks_for_host_files(text) || (std.path.file_name(path) ?? "") == "build.rs" && names_host_files(text) { let _ = found.insert(path.clone()) }
+        let name = std.path.file_name(path) ?? ""
+        let is_asking = asks_for_host_files(text) || asks_for_processor(text)
+            || name == "build.rs" && names_host_files(text) || name == "package.blood" && has_host_flags(text)
+        if is_asking { let _ = found.insert(path.clone()) }
     }
     found
 }
+
+/// Whether a compiler shall use whatever the processor of the host can do.
+priv fn asks_for_processor(text: str) -> bool {
+    ["-march=native", "-mcpu=native", "-mtune=native", "target-cpu=native"].any { flag => text.contains(flag) }
+}
+
+/// Whether a Blood package names a directory or file of the host, alone or behind a flag for its C code.
+priv fn has_host_flags(text: str) -> bool { ["\"/", "-I/", "-L/", "=/", ",/"].any { start => text.contains(start) } }
 
 /// Whether a build script of Cargo has a string that starts with an absolute path or has one behind `=`. Other questions,
 /// such as the search for a program, only reach the tools of the closed environment. This is a search for the usual

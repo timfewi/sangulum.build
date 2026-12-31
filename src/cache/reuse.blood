@@ -61,52 +61,94 @@ priv fn find_build(store: ObjectStore, id: str, current: Fingerprint) -> Lookup
     .Hit { digest: record.digest, bytes: program }
 }
 
-/// Accept only single packages with bundled std, a fixed source root
-/// and no dependencies or link inputs. An empty symbol grant lets a
-/// program provide std.os.Libc without importing any external symbols.
+/// Accept only single packages with bundled std, a fixed source root and no dependencies or link inputs. External
+/// symbols can only come from the libraries of the pinned compiler then.
 priv fn standalone(text: str) -> bool {
-    let tokens = std.text.split_whitespace(text)
-    let name = (tokens.get_cloned(3) ?? "").replace("\"", "")
-    if name.is_empty() { return false }
-    for byte in std.bytes.of_str(name) {
-        if !std.text.is_ascii_alnum(byte) && byte != '_' && byte != '-' { return false }
-    }
-    let package = std.text.join(tokens, " ")
-    let start = "Package { name: \"$name\" toolchain: \"0.0.26\" src: \"src\""
-    if tokens.get_cloned(8) == .Some("entry:") {
-        let entry = (tokens.get_cloned(9) ?? "").replace("\"", "")
-        for part in entry.split(".") {
-            if part.is_empty() { return false }
-            for byte in std.bytes.of_str(part) {
-                if !std.text.is_ascii_alnum(byte) && byte != '_' { return false }
-            }
+    let words = package_words(text)
+    if words.len() < 3 || words[0] != "Package" || words[1] != "{" { return false }
+    let has_root = false
+    let at: u64 = 2
+    while at + 2 < words.len() && words[at + 1] == ":" {
+        let value = at + 2
+        let end = match words[at] {
+            "name" | "version" | "entry" => if words[value].starts_with("\"") { value + 1 } else { return false },
+            "toolchain" => if words[value] == "\"0.0.26\"" { value + 1 } else { return false },
+            "src" => {
+                if words[value] != "\"src\"" { return false }
+                has_root = true
+                value + 1
+            },
+            "caps" | "test_caps" => list_end(words, value, false) ?? return false,
+            "ffi" => ffi_end(words, value) ?? return false,
+            _ => return false,
         }
-        start.push(" entry: \"$entry\"")
+        at = end
     }
-    if !package.starts_with(start) { return false }
-    let rest = package[start.len()..].clone()
-    for ending in [" }", " ffi: Ffi { symbols: [] } }"] {
-        if rest == ending { return true }
-        let prefix = " caps: ["
-        let suffix = "]$ending"
-        if !rest.starts_with(prefix) || !rest.ends_with(suffix) { continue }
-        let list = rest[prefix.len()..rest.len() - suffix.len()].clone()
-        if list.is_empty() { return true }
-        return list.split(", ").all { cap => cap is ".Clock" | ".Env" | ".Fs" | ".Process" | ".Stdio" }
-    }
-    false
+    has_root && at + 1 == words.len() && words[at] == "}"
 }
 
-/// Whether the code in `text` can only read the package itself. Allow the built-in derivations, JSON field
-/// annotations and test timeouts used by ordinary packages. Literals and comments may contain anything.
+/// The words, texts and marks of a package file. A comma means as little as a space, and a comment is left out.
+priv fn package_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        let byte = text.byte(at)
+        at += 1
+        if byte is ',' | ' ' | '\n' | '\r' | '\t' { continue }
+        if byte == '/' && text[start..].starts_with("//") {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+            continue
+        }
+        if byte == '"' {
+            while at < text.len() && text.byte(at) != '"' { at += 1 }
+            // Neither an escape nor a missing end is worth an answer.
+            if at == text.len() || text[start..at].contains("\\") { return [] }
+            at += 1
+        } else if is_name(byte) {
+            while at < text.len() && is_name(text.byte(at)) { at += 1 }
+        }
+        words.push(text[start..at].clone())
+    }
+    words
+}
+
+priv fn is_name(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte == '.' }
+
+/// The place behind the list at `at`, whose items are all texts or all capabilities such as `.Fs`.
+priv fn list_end(words: Vec<str>, at: u64, has_texts: bool) -> Option<u64> {
+    if words.get_cloned(at) != .Some("[") { return .None }
+    for i in at + 1..words.len() {
+        if words[i] == "]" { return .Some(i + 1) }
+        let name = words[i]
+        let is_capability = name.len() > 1 && name.starts_with(".") && std.bytes.of_str(name[1..]).all { byte => std.text.is_ascii_alnum(byte) }
+        if !(if has_texts { name.starts_with("\"") } else { is_capability }) { return .None }
+    }
+    .None
+}
+
+/// The place behind an `Ffi` that names symbols alone.
+priv fn ffi_end(words: Vec<str>, at: u64) -> Option<u64> {
+    if words.get_cloned(at) != .Some("Ffi") || words.get_cloned(at + 1) != .Some("{") { return .None }
+    let end = if words.get_cloned(at + 2) == .Some("symbols") && words.get_cloned(at + 3) == .Some(":") { list_end(words, at + 4, true)? } else { at + 2 }
+    if words.get_cloned(end) == .Some("}") { .Some(end + 1) } else { .None }
+}
+
+/// The attributes of Blood that name no file.
+priv const ATTRIBUTES: [str; 16] = [
+    "align", "budget", "c_fn", "cold", "derive", "export", "indirect", "inline", "overflow", "ptr", "repr", "skip", "std.Json",
+    "tag", "target", "timeout",
+]
+
+/// Whether the code in `text` can only read the package itself, because it has no unknown attribute. Literals and
+/// comments may contain anything.
 priv fn closed_source(text: str) -> bool { skip_code(text, 0, 0).is_some() }
 
 /// How many strings can stand inside of each other. Ordinary code has a few.
 priv const MAX_LEVEL: u64 = 32
 
 /// Reads code from the byte `start` to the end of `text`. On a `level` above 0 it stands in a hole of a string and
-/// ends behind the brace that closes it. Nothing if the code has another attribute or a native declaration, or
-/// if a literal does not end.
+/// ends behind the brace that closes it. Nothing if the code has an unknown attribute or a literal does not end.
 priv fn skip_code(text: str, start: u64, level: u64) -> Option<u64> {
     if level > MAX_LEVEL { return .None }
     let at = start
@@ -134,10 +176,13 @@ priv fn skip_code(text: str, start: u64, level: u64) -> Option<u64> {
             if byte == '}' && depth > 0 {
                 depth -= 1
             } else if byte == '}' && level > 0 { return .Some(at + 1) }
-            if byte == 'e' && is_start && text[at..].starts_with("extern") { return .None }
-            if byte == '@' && !text[at..].starts_with("@derive(") && !text[at..].starts_with("@std.Json(")
-                && !text[at..].starts_with("@timeout(") { return .None }
             at += 1
+            if byte == '@' {
+                let start = at
+                while at < text.len() && is_name(text.byte(at)) { at += 1 }
+                let name = text[start..at].clone()
+                if !(ATTRIBUTES.any { known => known == name }) { return .None }
+            }
         }
     }
     if level > 0 { .None } else { .Some(at) }
@@ -240,12 +285,12 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
     })
 }
 
-/// C has no closed set of names, whether Go uses it or a target is written in it, Cargo runs code of the project, and a
+/// C has no closed set of names, whether another language uses it or a target is written in it, Cargo runs code of the project, and a
 /// Java archive can name others.
 /// Their reads are restricted instead. What such code still learns about the host is up to `asks_host`.
 priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     match toolset.rule {
-        .BloodProgram => closed_blood_inputs(toolset, action, files),
+        .BloodProgram => toolset.native.c || closed_blood_inputs(toolset, action, files),
         .CProgram | .CppProgram | .JavaProgram | .RustProgram => true,
         .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }

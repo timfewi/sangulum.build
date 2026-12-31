@@ -261,7 +261,14 @@ test "Blood compiles declared C sources and cannot read a header of the host" {
             assert built.steps[1].tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
             let ran = std.sys.run_bytes(std.sys.command("$home/outputs/built/build/answer"), 0)?
             assert ran.status == .Code(42)
+            let again = verify_target(project, "answer", .Some("again"))?
+            assert again.steps[0].reason == "cache_hit" && again.artifacts == built.artifacts && again.steps[1].reason == "tests_always_run"
             assert_needs_guard(project, "SANGULUM_BLOOD_V1_PATH")?
+            let header = std.sys.Fs.read_text("$project/src/native/answer.h")?
+            sangulum_build.workspace.write(project, "src/native/answer.h", header.replace("42", "43"))?
+            let edited = verify_target(project, "answer", .Some("edited"))?
+            assert edited.failures().is_empty() && edited.steps[0].reason == "inputs_changed"
+            assert std.sys.run_bytes(std.sys.command("$home/outputs/edited/build/answer"), 0)?.status == .Code(43)
             let outside = temp.join("outside.h")?
             sangulum_build.workspace.write(temp.path(), "outside.h", "#define ANSWER 7\n")?
             sangulum_build.workspace.write(project, "src/native/answer.h", "#include \"$outside\"\n")?

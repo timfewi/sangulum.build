@@ -123,11 +123,13 @@ test "reuse declines unknown package inputs and native or generated dependencies
         ("package.lock", "Lock { deps: [unknown] }"),
         ("package.blood", manifest.replace("0.0.26", "0.0.25")),
         ("package.blood", manifest.replace("src:", "deps: [other] src:")),
-        ("src/lib.blood", "extern fn outside()"), ("src/app.blood", "@embed(\"../other\")"),
+        ("src/lib.blood", "@bad service Native {}"), ("src/app.blood", "@embed(\"../other\")"),
     ] {
         let files = item.files.clone()
         files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
         assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, files)
+        // With C the reads of the compiler are restricted, whatever the package says.
+        assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram, native: sangulum_build.manifest.Native { c: true } }, item.action, files)
     }
     item.action.inputs.push("workspace.blood")
     item.files.insert("workspace.blood", std.bytes.Bytes.new())
@@ -187,12 +189,21 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     item.files.insert("examples/data.json", std.bytes.Bytes.new())
     let .Some(after) = fingerprint_of(item) else { assert false; return }
     assert difference(after, before) == .Some("inputs")
-    for invalid in [package.replace("symbols: []", "symbols: [\"*\"]"), package.replace("symbols: []", "common: Link {}"),
-        package.replace("tool.main", "../main"), package.replace("src: \"src\"", "src: \"fixtures\"")] {
+    for invalid in [package.replace("symbols: []", "common: Link {}"), package.replace("symbols: []", "symbols: [] linux: Link { libs: [\"z\"] }"),
+        package.replace("src: \"src\"", "src: \"fixtures\""), package.replace("src: \"src\"", ""), package.replace("0.0.26", "0.0.25"),
+        package.replace("caps:", "deps: [] caps:"), package.replace("caps: [", "caps: "), package.replace("\"tool.main\"", "\"tool"), package.replace("Package", "Workspace"),
+        package.replace("name: \"tool\"", "name: \"to\\\"ol\""), package.replace("symbols: []", "symbols: [.]"), package.replace(".Clock", "\"Clock\""), package.replace(".Clock", "."), package.replace(".Clock", "...."), package.replace(".Clock", ".Clo.ck"), package.replace(".Clock", "Clock"),
+        "$package }", "", "Package {", "Package {}"] {
         assert !standalone(invalid)
     }
+    for valid in [package.replace("symbols: []", "symbols: [\"alarm\", \"tool_*\", \"@indirect\"]"), package.replace("symbols: []", ""),
+        package.replace("toolchain:", "version: \"1.2.3\", // deps: []\ntoolchain:"), package.replace(".Stdio]", ".Stdio, .Random, .Net,]\n test_caps: []"),
+        package.replace("toolchain: \"0.0.26\"", "")] {
+        assert standalone(valid)
+    }
     assert closed_source("@derive(std.Json)\n@std.Json(omit_empty)\n@timeout(ms: 100)\nlet sample = \"extern @embed(\\\"x\\\")\"")
-    assert !closed_source("let s = \"data\"\n@embed(\"../other\")")
+    assert closed_source("@repr(C)\npub struct Point { x: i32 }\nextern service Native { fn read(@ptr data: [u8]) -> i32 = \"read\" }")
+    assert !closed_source("let s = \"data\"\n@embed(\"../other\")") && !closed_source("@representation(1)") && !closed_source("@")
     assert namespace_source("/// Notes\n\nnamespace tool.workspace")
     assert !namespace_source("// namespace tool\nWorkspace { members: [] }")
     for file in ["go.mod", "main.go", "score.h", "src/helper.c", "src/helper.cpp"] {
@@ -200,9 +211,6 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
         mixed.action.inputs.push(file.clone())
         mixed.files.insert(file.clone(), std.bytes.Bytes.new())
         assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, mixed.action, mixed.files)
-        // With C the compiler reads C sources itself. Then they are no longer foreign.
-        let native = sangulum_build.manifest.Toolset { rule: .BloodProgram, native: sangulum_build.manifest.Native { c: true } }
-        assert closed_inputs(native, mixed.action, mixed.files) == (file is "go.mod" | "main.go")
     }
     for file in ["workspace.blood", "src/workspace.blood", "src/sub/package.blood", "src/data.txt", "blood-lint.json", "Makefile", "_notes.go", "src/_notes.go", "go.work", ".config/data", ".config/main.go"] {
         let changed = item.clone()
@@ -222,7 +230,7 @@ test "a literal hides no code that could read another file" {
         let source = "const S: str = $literal; "
         assert closed_source("${source}const D: str = \"extern @embed(\"")
         assert !closed_source("${source}@embed(\"../other\") const D: str = \"\"")
-        assert !closed_source("${source}extern service Native {}")
+        assert !closed_source("${source}@bad service Native {}")
     }
     // Code in a hole of a string counts, whatever surrounds it.
     assert !closed_source(r#"let s = "a $$ ${ x(@embed("../other")) }""#)
