@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.6] - 2026-12-31
+
 ### Added
 
 - `sangulum-lang add_input` declares a new file for one target if a host grants it. It picks the file list or
