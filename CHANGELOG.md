@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.9] - 2026-12-31
+
 ### Added
 
 - [C and C++](docs/cli.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
