@@ -426,7 +426,7 @@ test "Go setup errors name its own tool path and need no Blood settings" {
             ("/tools", "no entry of SANGULUM_GO_V1_PATH has the program `env`, got `/tools`"),
         ] {
             std.sys.Env.Test.set("SANGULUM_GO_V1_PATH", path)
-            let .Err(error) = try find_tools(.GoProgram) else { assert false; return }
+            let .Err(error) = try find_tools(sangulum_build.manifest.Toolset { rule: .GoProgram }) else { assert false; return }
             assert error.code == "usage" && error.message == message
         }
     }

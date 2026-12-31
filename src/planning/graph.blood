@@ -32,6 +32,9 @@ pub struct Action {
     pub outputs: Vec<str>,
     /// The literal arguments, starting with the program.
     pub command: Vec<str>,
+    /// What the command uses from C. The arguments alone do not show it.
+    @std.Json(omit_empty)
+    pub native: Vec<str> = [],
 }
 
 /// An action that is not written out yet. `target` is a position in the manifest.
@@ -97,6 +100,7 @@ pub fn prepare(graph: Graph, name: str, move layout: Layout) -> Expansion fails 
             inputs: sangulum_build.rules.inputs(target, step.kind, inputs.sets[step.target].to_vec().map { file => inputs.files[file].clone() }),
             outputs: if step.kind == .Build { target.outputs.clone() } else { [] },
             command: sangulum_build.rules.command(target, step.kind),
+            native: target.native.names(),
         })
     }
     Expansion { actions, layout, sources_reused, order_reused }

@@ -25,15 +25,21 @@ test "the Go example plans without Blood inputs or a toolchain" {
     }
 }
 
-test "CGo opts into the SQLite tag for both commands and keeps native inputs" {
-    let source = GO.replace("go-program", "cgo-program").replace("inputs [", "inputs [\"schema.sql\", \"include/value.h\", \"lib/helper.c\", ")
+test "Go with SQLite uses its build tag for both commands and keeps native inputs" {
+    let source = GO.replace("entry", "native [\"sqlite3\", \"c\"] entry").replace("inputs [", "inputs [\"schema.sql\", \"include/value.h\", \"lib/helper.c\", ")
     let manifest = sangulum_build.manifest.parse(source)?
-    assert manifest.targets[0].rule == .CgoProgram
+    assert manifest.targets[0].native.names() == ["c", "sqlite3"]
     let actions = sangulum_build.graph.expand(sangulum_build.graph.resolve(move manifest)?, "app")?
     assert actions[0].command == ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-tags=libsqlite3", "-buildmode=exe", "-o", "build/app", "./cmd/app"]
     assert actions[1].command == ["go", "test", "-mod=vendor", "-trimpath", "-buildvcs=false", "-tags=libsqlite3", "-count=1", "-json", "./cmd/app", "./lib"]
     assert actions[0].inputs == ["cmd/app/main.go", "go.mod", "include/value.h", "lib/helper.c", "lib/lib.go", "schema.sql"]
     for path in actions[0].inputs { assert actions[1].inputs.contains(path) }
+    for action in actions { assert std.json.encode(action).ends_with(",\"native\":[\"c\",\"sqlite3\"]}") }
+    let plain = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(GO)?)?, "app")?
+    assert !std.json.encode(plain[0]).contains("native")
+    let compiled = sangulum_build.manifest.parse(source.replace("\"sqlite3\", ", ""))?
+    let without = sangulum_build.graph.expand(sangulum_build.graph.resolve(move compiled)?, "app")?
+    assert without[0].command == plain[0].command && without[0].native == ["c"]
     let .Err(error) = try sangulum_build.manifest.parse(source.replace("go.mod", "go.sum")) else { assert false; return }
     assert error.code == "invalid_manifest" && error.message.contains("list `go.mod` at the project root")
 }

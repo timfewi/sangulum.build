@@ -99,8 +99,10 @@ reported object under `$SANGULUM_BUILD_HOME/objects`. It trusts Build to
 associate output paths with digests. Missing or evicted objects prevent
 verification. A digest mismatch gives `invalid_artifacts`. The adapter
 rechecks the snapshot after execution. It records paths and hashes for
-the tools selected by the plan. For CGo these include the C compiler,
+the tools that the plan can use. For Go with C and SQLite these include the C compiler,
 the optional cache driver, `setpriv`, the SQLite header and shared library.
+A run need not use all of them. Build leaves out `setpriv` if another tool can change.
+The hashes are recorded anyway, so a change to any of them needs a new approval.
 Transitive system dependencies are outside the snapshot. Build reports its
 own cache decisions. A reused build still needs fresh tests.
 A nonzero exit never certifies success. A missing record supplies no

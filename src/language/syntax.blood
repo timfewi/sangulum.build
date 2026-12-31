@@ -4,7 +4,7 @@
 /// ```text
 /// file     = { target | excluded }
 /// target   = "target" name "{" { field } "}"
-/// field    = "rule" string | "profile" string | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
+/// field    = "rule" string | "profile" string | "native" strings | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
 /// excluded = "excluded" strings
 /// strings  = "[" [ string { "," string } [ "," ] ] "]"
 /// names    = "[" [ name { "," name } [ "," ] ] "]"
@@ -75,6 +75,7 @@ pub struct Declaration {
     pub name: Text,
     pub rule: Text,
     pub profile: Option<Text>,
+    pub native: List,
     pub entry: Option<Text>,
     pub inputs: List,
     pub tests: List,
@@ -102,7 +103,7 @@ pub struct Source {
 }
 
 /// The fields of a target in the order in which `format` writes them.
-const FIELDS: [str; 7] = ["rule", "profile", "entry", "inputs", "tests", "outputs", "needs"]
+const FIELDS: [str; 8] = ["rule", "profile", "native", "entry", "inputs", "tests", "outputs", "needs"]
 
 /// The position in a source text and what surrounds it.
 priv struct Reader {
@@ -116,6 +117,7 @@ priv struct Reader {
 priv struct Draft {
     rule: Option<Text> = .None,
     profile: Option<Text> = .None,
+    native: Option<List> = .None,
     entry: Option<Text> = .None,
     inputs: Option<List> = .None,
     tests: Option<List> = .None,
@@ -189,6 +191,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     let is_repeated = match word {
         "rule" => draft.rule.is_some(),
         "profile" => draft.profile.is_some(),
+        "native" => draft.native.is_some(),
         "entry" => draft.entry.is_some(),
         "inputs" => draft.inputs.is_some(),
         "tests" => draft.tests.is_some(),
@@ -199,6 +202,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     match word {
         "rule" => draft.rule = .Some(r.string(comments)?),
         "profile" => draft.profile = .Some(r.string(comments)?),
+        "native" => draft.native = .Some(r.list(comments, false)?),
         "entry" => draft.entry = .Some(r.string(comments)?),
         "inputs" => draft.inputs = .Some(r.list(comments, false)?),
         "tests" => draft.tests = .Some(r.list(comments, false)?),
@@ -209,7 +213,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
 
 /// Requires that `draft` has every field that must be there.
 priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>) -> Declaration fails { Fault } {
-    let Draft { rule, profile, entry, inputs, tests, outputs, needs } = move draft
+    let Draft { rule, profile, native, entry, inputs, tests, outputs, needs } = move draft
     let rule = rule ?? fail missing(r, name, "rule")
     let shape = role(rule.value)
     let source_library = rule.value == "blood-library"
@@ -219,7 +223,7 @@ priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>
     if outputs.is_none() && shape != .Test && !source_library { fail missing(r, name, "outputs") }
     let omitted = List { present: false, items: [], comments: [], trailing: [], start: name.start, tail: name.end }
     Declaration {
-        name: name.clone(), rule, profile, entry, inputs,
+        name: name.clone(), rule, profile, native: native ?? omitted.clone(), entry, inputs,
         tests: tests ?? omitted.clone(), outputs: outputs ?? omitted.clone(),
         needs: needs ?? fail missing(r, name, "needs"),
         trailing,

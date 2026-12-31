@@ -1,0 +1,172 @@
+namespace sangulum_build.workspace
+
+/// Go or Blood with C, and with SQLite on request.
+priv fn native_tools(rule: sangulum_build.manifest.Rule, sqlite3: bool = false) -> sangulum_build.manifest.Toolset {
+    sangulum_build.manifest.Toolset { rule, native: sangulum_build.manifest.Native { c: true, sqlite3 } }
+}
+
+priv fn native_example() -> Example {
+    let item = example()
+    item.action.inputs = ["go.mod", "include/value.h", "lib/helper.c", "lib/value.a", "main.go", "schema.sql"]
+    item.action.command = ["go", "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-tags=libsqlite3", "-buildmode=exe", "-o", "build/app", "."]
+    for path in item.action.inputs {
+        item.files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str("content of $path")))
+    }
+    item.action.native = ["c", "sqlite3"]
+    item.settings.toolset = native_tools(.GoProgram, true)
+    item.settings.tools = ["go", "env", "native-v1", "clang", "sangulum-cc", "sqlite3.h", "libsqlite3.so", "setpriv"]
+    item.settings.environment = declared_environment(Tools {
+        toolset: item.settings.toolset, path: "/tools", compiler: "/tools/clang", env: "/tools/env",
+        sqlite_include: "/sqlite/include", sqlite_lib: "/sqlite/lib", cached_compiler: "/tools/sangulum-cc",
+    })
+    item
+}
+
+priv fn flags_of(item: Example) -> str fails { sangulum_build.Problem } {
+    native_flags(item.settings, item.action.inputs, file_digests(item.files))?
+}
+
+test "native executables cannot replace inputs of their language or of the C toolchain" {
+    provide { std.sys.MemFs } {
+        for (rule, own) in [(sangulum_build.manifest.Rule.GoProgram, ["go.mod", "main.go"]), (.BloodProgram, ["package.lock", "main.blood"])] {
+            let tools = native_tools(rule)
+            check_output("/", "app", tools, "build/app")?
+            check_output("/", "lib", tools, "build/lib.a", true)?
+            for path in ["not.so.fast/hello", "hello.1.2", "lib.so.", "so.1"] { check_output("/", "app", tools, path)? }
+            for path in ["build.a/lib.a", "build/lib.so", "build/lib.so.1", "build/lib.h"] {
+                assert (try check_output("/", "lib", tools, path, true)).is_err()
+            }
+            let names: Vec<str> = ["helper.c", "helper.cpp", "helper.m", "helper.f90", "start.sx", "include/name.h", "include/name.hh", "include/name.h.gch", "api.swig", "lib/data.a", "lib/value.so", "lib/value.so.1", "lib/value.so.1.2", "data.syso"]
+            for name in names { check_output("/", "app", sangulum_build.manifest.Toolset { rule }, name)? }
+            names.append_cloned(own.to_vec())
+            for path in names {
+                let .Err(error) = try check_output("/", "app", tools, path) else { assert false; return }
+                assert error.code == "invalid_manifest" && error.message.contains("output `$path` of target `app`")
+            }
+        }
+    }
+}
+
+test "native source, headers, libraries and embedded bytes invalidate both caches" {
+    let item = native_example()
+    let .Some(before) = fingerprint_of(item) else { assert false; return }
+    let flags = flags_of(item)?
+    assert flags.starts_with(NATIVE_CFLAGS)
+    for path in item.action.inputs {
+        let changed = item.clone()
+        changed.files.insert(path.clone(), std.bytes.Bytes.from_vec(b"\xff\x00".to_vec()))
+        let .Some(after) = fingerprint_of(changed) else { assert false; return }
+        assert difference(after, before) == .Some("inputs")
+        assert flags_of(changed)? != flags
+    }
+    item.files.insert("unrelated.h", std.bytes.Bytes.new())
+    assert flags_of(item)? == flags && fingerprint_of(item) == .Some(before.clone())
+    let _ = item.files.remove("include/value.h")
+    assert fingerprint_of(item).is_none() && (try flags_of(item)).is_err()
+}
+
+test "native tool identities and actual linker flags invalidate both caches" {
+    let item = native_example()
+    let .Some(before) = fingerprint_of(item) else { assert false; return }
+    let flags = flags_of(item)?
+    for i in 0..item.settings.tools.len() {
+        let changed = item.clone()
+        changed.settings.tools[i] = "replacement"
+        let .Some(after) = fingerprint_of(changed) else { assert false; return }
+        assert difference(after, before) == .Some("tools")
+        assert flags_of(changed)? != flags
+    }
+    let linker = "-L/sqlite/lib -Wl,-rpath,/sqlite/lib -lsqlite3"
+    for value in ["-I/sqlite/include", linker, "/tools/clang", "/tools/sangulum-cc", NATIVE_CFLAGS, assembler_flags("")] {
+        let changed = item.clone()
+        let .Some(at) = changed.settings.environment.find_index { field => field == value } else { assert false; return }
+        changed.settings.environment[at] = "other"
+        let .Some(after) = fingerprint_of(changed) else { assert false; return }
+        assert difference(after, before) == .Some("environment")
+        assert flags_of(changed)? != flags
+    }
+    // The declaration, the command and the tools must agree about SQLite.
+    for command in [["go", "build", "."], ["blood", "build", "-tags=libsqlite3"]] {
+        let changed = item.clone()
+        changed.action.command = command.to_vec()
+        assert fingerprint_of(changed).is_none()
+    }
+    let undeclared = item.clone()
+    undeclared.action.native = ["c"]
+    assert fingerprint_of(undeclared).is_none()
+}
+
+test "Go with C alone gets a compiler but neither a build tag nor SQLite" {
+    let tools = Tools { toolset: native_tools(.GoProgram), path: "/tools", compiler: "/tools/clang", env: "/tools/env" }
+    let names = variables(tools).map { pair => pair.0.clone() }
+    assert names.contains("CC") && names.contains("CGO_CFLAGS")
+    assert !names.contains("CGO_LDFLAGS") && !names.contains("CGO_CPPFLAGS")
+    let item = native_example()
+    item.settings.toolset = tools.toolset
+    item.action.native = ["c"]
+    assert fingerprint_of(item).is_none()
+    item.action.command = item.action.command.filter { word => word != "-tags=libsqlite3" }
+    assert fingerprint_of(item).is_some()
+}
+
+test "reads are restricted for C with pinned tools, even if the caches cannot be used" {
+    let tools = Tools { toolset: native_tools(.BloodProgram), path: "/tools", compiler: "/tools/clang", env: "/tools/env" }
+    assert !is_restricted(tools)
+    tools.pins = ["blood", "clang"]
+    assert tools.identity.is_none() && is_restricted(tools)
+    tools.toolset = sangulum_build.manifest.Toolset { rule: .BloodProgram }
+    assert !is_restricted(tools)
+    let words: Vec<str> = []
+    restrict_reads(mut words, .GoProgram, ["/state/cache"])
+    assert words[0] == "setpriv" && words[words.len() - 1] == "--"
+    assert words.contains("path-beneath:read-file,read-dir,refer:/state/cache")
+    assert words.contains("path-beneath:read-file,read-dir:/nix/store") && !words.contains("path-beneath:read-file:/proc/self/mountinfo")
+    restrict_reads(mut words, .BloodProgram, [])
+    assert words.contains("path-beneath:read-file:/proc/self/mountinfo")
+}
+
+test "native tools need explicit compiler and SQLite paths and are never trusted if they can change" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("sangulum-tools")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let toolset = native_tools(.GoProgram, true)
+        write(dir, "env", "")?
+        write_copy("$dir/clang", "compiler", true)?
+        write(dir, "include/sqlite3.h", "")?
+        write(dir, "lib/libsqlite3.so", "")?
+        for (name, value) in [
+            ("SANGULUM_GO_V1_PATH", dir.clone()),
+            ("SANGULUM_C_V1_PATH", dir.clone()),
+            ("SANGULUM_CC", "$dir/clang"),
+            ("SANGULUM_SQLITE3_INCLUDE", "$dir/include"),
+            ("SANGULUM_SQLITE3_LIB", "$dir/lib"),
+        ] {
+            let .Err(error) = try find_tools(toolset) else { assert false; return }
+            assert error.code == "usage" && error.message == "$name is not set"
+            std.sys.Env.Test.set(name, value)
+        }
+        let tools = find_tools(toolset)?
+        assert tools.identity.is_none() && tools.pins.is_empty() && tools.path == "$dir:$dir"
+        assert declared_environment(tools).contains("-L$dir/lib -Wl,-rpath,$dir/lib -lsqlite3")
+        for bad in ["$dir/missing", dir.clone(), "$dir/env"] {
+            std.sys.Env.Test.set("SANGULUM_CC", bad)
+            let .Err(error) = try find_tools(toolset) else { assert false; return }
+            assert error.code == "usage" && error.message.contains("SANGULUM_CC must name an executable C compiler")
+        }
+        std.sys.Env.Test.set("SANGULUM_CC", "$dir/clang")
+        for bad in ["subdir", "$dir/missing", "/path with spaces", "/lib,-L/untracked", "/lib\n-Lother"] {
+            std.sys.Env.Test.set("SANGULUM_SQLITE3_LIB", bad)
+            let .Err(error) = try find_tools(toolset) else { assert false; return }
+            assert error.code == "usage" && error.message.starts_with("SANGULUM_SQLITE3_LIB must be")
+        }
+        // Without a library its variables have no meaning.
+        assert find_tools(native_tools(.GoProgram))?.sqlite_lib.is_empty()
+        std.sys.Env.Test.set("SANGULUM_BLOOD_V1_PATH", dir)
+        std.sys.Env.Test.set("BLOOD_CC", "$dir/clang")
+        std.sys.Env.Test.set("SANGULUM_C_V1_PATH", "relative")
+        find_tools(sangulum_build.manifest.Toolset { rule: .BloodProgram })?
+        let .Err(error) = try find_tools(native_tools(.BloodProgram)) else { assert false; return }
+        assert error.message == "every entry of SANGULUM_C_V1_PATH must be an absolute path, got `relative`"
+    }
+}

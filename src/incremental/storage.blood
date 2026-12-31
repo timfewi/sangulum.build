@@ -91,15 +91,15 @@ pub fn prepare_plan(project: str, graph: sangulum_build.graph.Graph, name: str, 
 /// The key covers exact resolved tools, flags and platform. Unverified
 /// wrappers can run, but their derived computations stay dirty.
 priv fn tool_keys(run: Run) -> Map<str, str> {
-    let identities: Map<sangulum_build.manifest.Rule, str> = Map.new()
-    for rule in run.tools.keys_view() {
-        if run.tools.get_view(rule) is .Some(tools) && tools.identity is .Some(recipe) {
-            identities.insert(rule, component([component(recipe.tools), component(recipe.environment), component(recipe.platform)]))
+    let identities: Map<sangulum_build.manifest.Toolset, str> = Map.new()
+    for toolset in run.tools.keys_view() {
+        if run.tools.get_view(toolset) is .Some(tools) && tools.identity is .Some(recipe) {
+            identities.insert(toolset, component([component(recipe.tools), component(recipe.environment), component(recipe.platform)]))
         }
     }
     let result: Map<str, str> = Map.new()
-    for name in run.rules.keys_view() {
-        if run.rules.lookup(name) is .Some(rule) && identities.lookup(rule) is .Some(key) {
+    for name in run.toolsets.keys_view() {
+        if run.toolsets.lookup(name) is .Some(toolset) && identities.lookup(toolset) is .Some(key) {
             result.insert(name.clone(), key)
         }
     }

@@ -19,15 +19,14 @@ priv fn go_package(path: str) -> str {
     if dir.is_empty() || dir == "." { "." } else { "./$dir" }
 }
 
-/// Native package inputs that a CGo build can pick up alongside Go files.
-pub fn native_source_name(name: str) -> bool {
-    name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".s") || name.ends_with(".S") || name.ends_with(".syso")
-}
+/// Prebuilt objects and SWIG interfaces, which only Go picks up.
+pub fn is_go_native_source(name: str) -> bool { name.ends_with(".syso") || name.ends_with(".swig") || name.ends_with(".swigcxx") }
 
+/// With C, Go also picks up native files beside its own sources.
 priv fn go_source(path: str, native: bool = false) -> bool {
     let file = std.path.file_name(path) ?? ""
     if file.starts_with(".") || file.starts_with("_") { return false }
-    file.ends_with(".go") || (native && native_source_name(file))
+    file.ends_with(".go") || native && (is_c_source(file) || is_go_native_source(file))
 }
 
 priv fn check_go_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
@@ -63,7 +62,7 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
 
 priv fn go_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
     let words: Vec<str> = ["go", if kind == .Build { "build" } else { "test" }, "-mod=vendor", "-trimpath", "-buildvcs=false"]
-    if target.rule == .CgoProgram { words.push("-tags=libsqlite3") }
+    if target.native.sqlite3 { words.push("-tags=libsqlite3") }
     if kind == .Build {
         let mode = if target.role == .Library { "-buildmode=archive" } else { "-buildmode=exe" }
         words.append_cloned([mode, "-o", target.outputs[0].clone(), target.entry.clone()])

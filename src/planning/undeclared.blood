@@ -5,10 +5,10 @@ namespace sangulum_build.undeclared
 /// How many files a message names.
 priv const MAX_NAMED: u64 = 20
 
-/// A directory below the project and the rules whose sources count there. The project itself has no path.
+/// A directory below the project and the tools whose sources count there. The project itself has no path.
 priv struct Place {
     path: str,
-    rules: Vec<sangulum_build.manifest.Rule>,
+    toolsets: Vec<sangulum_build.manifest.Toolset>,
 }
 
 /// Requires that every source of `project` is an input of some target or excluded and that every target
@@ -48,14 +48,15 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
     let is_test = false
     let suitable = ""
     for target in m.targets {
-        if !sangulum_build.rules.is_source(target.rule, file) { continue }
-        suitable = sangulum_build.rules.name(target.rule, target.role)
+        if !sangulum_build.rules.is_source(target.toolset(), file) { continue }
+        suitable = "`${sangulum_build.rules.name(target.rule, target.role)}` target"
+        if !sangulum_build.rules.is_source(sangulum_build.manifest.Toolset { rule: target.rule }, file) { suitable.push(" with `native [\"c\"]`") }
         if sangulum_build.rules.is_test_name(target.rule, file) {
             if !sangulum_build.rules.accepts_test(target.rule, file) { return "no target accepts the name of its directory, so rename that or exclude it" }
             is_test = true
         }
         let is_near = target.inputs.any { input =>
-            (std.path.parent(input) ?? "") == dir && sangulum_build.rules.is_source(target.rule, input)
+            (std.path.parent(input) ?? "") == dir && sangulum_build.rules.is_source(target.toolset(), input)
         }
         if is_near { owners.push("`${target.name}`") }
     }
@@ -64,34 +65,34 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
         return "exclude it too or remove all paths below it from `excluded` first"
     }
     let fields = if is_test { "`inputs` and `tests`" } else { "`inputs`" }
-    "add to $fields of ${if owners.is_empty() { "a `$suitable` target" } else { std.text.join(owners, " or ") }}"
+    "add to $fields of ${if owners.is_empty() { "a $suitable" } else { std.text.join(owners, " or ") }}"
 }
 
 /// The sources that are neither declared nor excluded, sorted bytewise. No link is followed. A directory with a
 /// manifest of its own is another project, except in a Blood workspace.
 priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
     let declared: Set<str> = Set.new()
-    let rules: Vec<sangulum_build.manifest.Rule> = []
+    let toolsets: Vec<sangulum_build.manifest.Toolset> = []
     for target in m.targets {
-        if !rules.contains(target.rule) { rules.push(target.rule) }
+        if !toolsets.contains(target.toolset()) { toolsets.push(target.toolset()) }
         for input in target.inputs { let _ = declared.insert(input.clone()) }
     }
     let excluded: Set<str> = Set.new()
     for path in m.excluded { let _ = excluded.insert(path.clone()) }
     let in_workspace = m.targets.any(sangulum_build.rules.in_workspace)
     let found: Vec<str> = []
-    let waiting: Vec<Place> = [Place { path: "", rules }]
+    let waiting: Vec<Place> = [Place { path: "", toolsets }]
     while (try waiting.pop()) is .Ok(place) {
         let listing = list(project, place.path, m)?
-        let active = if place.path.is_empty() { place.rules.clone() } else { inner_rules(place, listing.entries, in_workspace) }
+        let active = if place.path.is_empty() { place.toolsets.clone() } else { inner_toolsets(place, listing.entries, in_workspace) }
         check_names(place.path, active, listing.invalid, m)?
         for entry in listing.entries {
             let path = below(place.path, entry.name)
             if excluded.contains(path) { continue }
             if entry.kind == .Dir {
-                let inside = active.filter { rule => sangulum_build.rules.holds_sources(rule, path) }
-                if !inside.is_empty() { waiting.push(Place { path, rules: inside }) }
-            } else if !declared.contains(path) && (active.any { rule => sangulum_build.rules.is_source(rule, path) }) {
+                let inside = active.filter { tools => sangulum_build.rules.holds_sources(tools.rule, path) }
+                if !inside.is_empty() { waiting.push(Place { path, toolsets: inside }) }
+            } else if !declared.contains(path) && (active.any { tools => sangulum_build.rules.is_source(tools, path) }) {
                 found.push(path)
             }
         }
@@ -100,13 +101,13 @@ priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> need
     found
 }
 
-/// The rules whose sources still count in `place`, which has `entries`. Another project, package or module looks
+/// The tools whose sources still count in `place`, which has `entries`. Another project, package or module looks
 /// after its own, even if a target declares some of its files, for example as data of a test. In a Blood workspace
 /// any of them may be a member that somebody forgot, so there the search for Blood sources ends nowhere.
-priv fn inner_rules(place: Place, entries: Vec<std.sys.DirEntry>, in_workspace: bool) -> Vec<sangulum_build.manifest.Rule> {
-    place.rules.filter { rule =>
-        in_workspace && rule == .BloodProgram
-            || !has(entries, sangulum_build.manifest.FILE) && !has(entries, sangulum_build.rules.root_file(rule))
+priv fn inner_toolsets(place: Place, entries: Vec<std.sys.DirEntry>, in_workspace: bool) -> Vec<sangulum_build.manifest.Toolset> {
+    place.toolsets.filter { tools =>
+        in_workspace && tools.rule == .BloodProgram
+            || !has(entries, sangulum_build.manifest.FILE) && !has(entries, sangulum_build.rules.root_file(tools.rule))
     }
 }
 
@@ -114,16 +115,16 @@ priv fn has(entries: Vec<std.sys.DirEntry>, name: str) -> bool {
     entries.any { entry => entry.name == name && entry.kind == .File }
 }
 
-/// Refuses the `names` in `dir` that are not UTF-8, unless the tools of all `rules` skip them. A manifest can
+/// Refuses the `names` in `dir` that are not UTF-8, unless all `toolsets` skip them. A manifest can
 /// neither declare nor exclude them, and a readable form may be the name of another file. The library cannot
 /// tell what they are without following a link, so each could be a source or a directory with some.
-priv fn check_names(dir: str, rules: Vec<sangulum_build.manifest.Rule>, names: Vec<Vec<u8>>, m: sangulum_build.manifest.Manifest)
+priv fn check_names(dir: str, toolsets: Vec<sangulum_build.manifest.Toolset>, names: Vec<Vec<u8>>, m: sangulum_build.manifest.Manifest)
     fails { sangulum_build.Problem } {
     let refused: Vec<str> = []
     for name in names {
         let path = below(dir, std.text.from_utf8_lossy(name))
-        let is_searched = rules.any { rule =>
-            sangulum_build.rules.is_source(rule, path) || sangulum_build.rules.holds_sources(rule, path)
+        let is_searched = toolsets.any { tools =>
+            sangulum_build.rules.is_source(tools, path) || sangulum_build.rules.holds_sources(tools.rule, path)
         }
         if is_searched { refused.push(path) }
     }

@@ -1,0 +1,95 @@
+/// The C compiler and libraries for targets that declare `native`, whatever their language is.
+/// Compiler flags derive from the same captured bytes as the executable cache.
+namespace sangulum_build.workspace
+
+/// Go splits CC and CGo flags. A directory must be one literal argument, also
+/// when passed to the linker as part of a comma-separated -Wl option.
+priv fn native_path(name: str) -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let path = read_path(name)?
+    for byte in std.bytes.of_str(path) {
+        if !std.text.is_ascii_alnum(byte) && !(byte is '/' | '-' | '_' | '.' | '+') {
+            fail usage("$name must be a single absolute path without spaces, commas or shell syntax")
+        }
+    }
+    path
+}
+
+priv fn native_compiler() -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let path = native_path("SANGULUM_CC")?
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(info)
+        && info.kind == .File && info.mode & 0o111 != 0 { return path }
+    fail usage("SANGULUM_CC must name an executable C compiler such as Clang or GCC, got `$path`")
+}
+
+/// Missing -I or -L directories would let the compiler silently pick another
+/// installation. Resolve the advertised files before either cache is touched.
+priv fn sqlite_dir(name: str, file: str) -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let dir = native_path(name)?
+    let path = std.path.join(dir, file)
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(info) && info.kind == .File { return dir }
+    fail usage("$name must be a directory containing `$file`, got `$dir`")
+}
+
+priv const NATIVE_CFLAGS: str = "-O2 -DSANGULUM_NATIVE_"
+
+/// Go does not track headers outside the package or changes to linked libraries.
+/// Include their identity in CGo's own compiler flags. Private forks can then
+/// share one Go cache, including ordinary Go packages across native edits.
+priv fn native_flags(settings: Recipe, inputs: Vec<str>, hashes: Map<str, str>) -> str fails { sangulum_build.Problem } {
+    "$NATIVE_CFLAGS${native_key(settings, inputs, hashes)?}"
+}
+
+/// Go assembles a package without CGo itself and ignores the C flags in its cache key, but such a file can
+/// include a header of another directory too. The standard library cannot, so it stays cached: the last
+/// pattern that matches a package decides.
+priv fn assembler_flags(key: str) -> str { "-asmflags=all=-D=SANGULUM_NATIVE_$key -asmflags=std=" }
+
+/// Identifies everything that a native command can read.
+priv fn native_key(settings: Recipe, inputs: Vec<str>, hashes: Map<str, str>) -> str fails { sangulum_build.Problem } {
+    let .Some(files) = input_identity(inputs, hashes) else { fail invalid("missing native inputs") }
+    component([component(settings.tools), component(settings.environment), component(settings.platform), files])
+}
+
+/// Whether commands get `restrict_reads`. Tools outside of the Nix store could not run with it. It does
+/// not depend on the caches, because a build without them must not read more either.
+priv fn is_restricted(tools: Tools) -> bool { tools.toolset.native.c && !tools.pins.is_empty() }
+
+/// The program that installs the restriction. Without it a build must not start, because it would read more
+/// than it says.
+priv fn find_guard(dirs: Vec<str>) -> str needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let .Some(guard) = locate(dirs, "setpriv") else {
+        fail usage("no entry of SANGULUM_C_V1_PATH has the program `setpriv`, which keeps `native` commands from reading other files")
+    }
+    guard
+}
+
+/// Includes and linker directives can name host files. Limit reads to the staged
+/// tree, immutable tools and the `private` directories of the command. The
+/// restriction must be installed before a compiler can populate any cache.
+/// Landlock refuses to move files between directories without `refer`.
+priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, private: Vec<str>) {
+    words.append_cloned(["setpriv", "--no-new-privs", "--landlock-access", "fs:read-file,read-dir,refer"])
+    words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir:/nix/store"])
+    words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir,refer:."])
+    for dir in private { words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir,refer:$dir"]) }
+    let files: Vec<str> = ["/dev/null", "/dev/urandom"]
+    match rule {
+        // Blood inspects the mounts below its store before it opens it.
+        .BloodProgram => files.push("/proc/self/mountinfo"),
+        .GoProgram => {},
+    }
+    for file in files { words.append_cloned(["--landlock-rule", "path-beneath:read-file:$file"]) }
+    words.push("--")
+}
+
+/// What `native` adds to the pins of its language, or `.None` if a part of it can change.
+priv fn native_identity(tools: Tools) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let .Some(compiler) = immutable_file(tools.compiler) else { return .None }
+    let found: Vec<str> = ["native-v1", compiler, tools.cached_compiler.clone()]
+    if tools.toolset.native.sqlite3 {
+        let .Some(header) = immutable_file("${tools.sqlite_include}/sqlite3.h", false) else { return .None }
+        let .Some(library) = immutable_file("${tools.sqlite_lib}/libsqlite3.so", false) else { return .None }
+        found.append_cloned([header, library])
+    }
+    .Some(found)
+}

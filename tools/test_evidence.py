@@ -34,17 +34,77 @@ class Plans(unittest.TestCase):
             os.environ, SANGULUM_BUILD=str(PROGRAMS / "sangulum"),
             SANGULUM_ENGINE=str(PROGRAMS / "sangulum"), SANGULUM_BUILD_HOME=state,
         ):
-            review = evidence.review(Path("examples/hello-cgo"), "hello")
+            review = evidence.review(Path("examples/hello-sqlite"), "hello")
         tools = review["toolchain"]
-        self.assertIn("SANGULUM_CGO_CC", tools)
-        self.assertIn("cgo_setpriv", tools)
-        if driver := shutil.which("sangulum-cc", path=os.environ["SANGULUM_CGO_V1_PATH"]):
-            self.assertEqual(tools["cgo_cached_compiler"]["path"], driver)
-        self.assertIn("sqlite_header", tools)
-        self.assertIn("sqlite_library", tools)
-        self.assertNotIn("go", tools)
+        self.assertIn("SANGULUM_CC", tools)
+        self.assertIn("go_setpriv", tools)
+        path = os.pathsep.join(os.environ[f"SANGULUM_{name}_V1_PATH"] for name in ("GO", "C"))
+        if driver := shutil.which("sangulum-cc", path=path):
+            self.assertEqual(tools["cached_compiler"]["path"], driver)
+        self.assertIn("sqlite3_header", tools)
+        self.assertIn("sqlite3_library", tools)
+        self.assertIn("go", tools)
+        self.assertNotIn("blood", tools)
         self.assertIn("include/name.h", review["inputs"])
         self.assertIn("message.txt", review["inputs"])
+
+    def test_a_plan_with_c_alone_names_its_tools_in_every_language(self):
+        languages = {
+            "blood": ('entry "app.main"', ["package.blood", "package.lock", "app.blood"], "app.blood"),
+            "go": ('entry "."', ["go.mod", "main.go", "main_test.go"], "main_test.go"),
+        }
+        for language, (entry, files, test) in languages.items():
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
+                project = Path(folder) / "project"
+                project.mkdir()
+                for name in [*files, "value.h"]:
+                    (project / name).touch()
+                (project / "BUILD.sangulum").write_text(
+                    f'target app {{ rule "{language}-program" native ["c"] {entry} '
+                    f'inputs {json.dumps([*files, "value.h"])} tests ["{test}"] '
+                    'outputs ["build/app"] needs [] }'
+                )
+                settings = {
+                    "SANGULUM_BUILD": str(PROGRAMS / "sangulum"),
+                    "SANGULUM_ENGINE": str(PROGRAMS / "sangulum"),
+                    "SANGULUM_BUILD_HOME": str(Path(folder) / "home"),
+                }
+                with patch.dict(os.environ, settings):
+                    review = evidence.review(project, "app")
+                self.assertEqual([a["native"] for a in review["plan"]["actions"]], [["c"], ["c"]])
+                tools = review["toolchain"]
+                self.assertIn(f"{language}_setpriv", tools)
+                self.assertEqual("SANGULUM_CC" in tools, language == "go")
+                self.assertFalse({"sqlite3_header", "sqlite3_library"} & tools.keys())
+                self.assertIn("SANGULUM_C_V1_PATH", review["environment"])
+                self.assertIn("value.h", review["inputs"])
+
+    def test_native_tools_belong_to_the_language_that_uses_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = {name: Path(folder) / name for name in ("blood", "go", "c")}
+            for name, tools in {
+                "blood": ("blood", "bash", "env", "git"),
+                "go": ("go", "env", "setpriv", "sangulum-cc"),
+                "c": ("setpriv", "sangulum-cc"),
+            }.items():
+                paths[name].mkdir()
+                for tool in tools:
+                    (paths[name] / tool).touch(0o755)
+            compiler = str(paths["blood"] / "blood")
+            settings = {
+                "SANGULUM_BUILD": compiler, "SANGULUM_ENGINE": compiler, "BLOOD_CC": compiler,
+                **{f"SANGULUM_{name.upper()}_V1_PATH": str(path) for name, path in paths.items()},
+            }
+            with patch.dict(os.environ, settings):
+                os.environ.pop("SANGULUM_CC", None)
+                mixed = evidence.toolchain({("blood", ("c",)), ("go", ())})
+                os.environ["SANGULUM_CC"] = compiler
+                native = evidence.toolchain({("go", ()), ("go", ("c",))})
+        self.assertEqual(mixed["blood_setpriv"]["path"], str(paths["c"] / "setpriv"))
+        self.assertFalse({"SANGULUM_CC", "cached_compiler", "go_setpriv"} & mixed.keys())
+        # Like `verify`, look into the directories of the language first.
+        self.assertEqual(native["go_setpriv"]["path"], str(paths["go"] / "setpriv"))
+        self.assertEqual(native["cached_compiler"]["path"], str(paths["go"] / "sangulum-cc"))
 
 
 class Workflow(unittest.TestCase):

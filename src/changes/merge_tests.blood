@@ -134,7 +134,7 @@ test "a change that the replay does not model stops it" {
     }
 }
 
-test "rule replay refuses a library role or profile switch with identical files" {
+test "rule replay refuses a library role, native or profile switch with identical files" {
     let source = r#"target package {
     rule "go-program"
     entry "."
@@ -146,6 +146,8 @@ test "rule replay refuses a library role or profile switch with identical files"
 "#
     let archive = source.replace("go-program", "go-library")
     assert_stopped(merge(snapshots(source, archive, source, archive), no_edit(), no_edit())?, .Unknown, "unmodeled rule change on `package`")
+    let native = source.replace("entry", "native [\"c\"] entry")
+    assert_stopped(merge(snapshots(source, native, source, native), no_edit(), no_edit())?, .Unknown, "unmodeled rule change on `package`")
     provide { std.sys.SystemFs } {
         let base = diamond([])?
         let release = base.replace("entry \"diamond.parser.main\"", "profile \"release\" entry \"diamond.parser.main\"")

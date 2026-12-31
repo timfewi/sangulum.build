@@ -1320,7 +1320,7 @@ test "a command has exactly the environment of the recipe" {
                 match source {
                     .ToolPath => assert Option.Some(value.clone()) == std.sys.Env.var("SANGULUM_BLOOD_V1_PATH"),
                     .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
-                    .GoCache | .NativeFlags | .CCache | .Workspace => assert false,
+                    .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
                     .Fixed(fixed) => assert value == fixed,
                 }
@@ -1372,7 +1372,7 @@ test "fingerprints use the actual pinned tools of a workspace or decline reuse" 
             assert plan[0].kind == .Build && plan[1].kind == .Test
             assert fingerprint(run, plan[1], completed).is_none()
             let key = fingerprint(run, plan[0], completed)
-            let tools = run.tools.get(.BloodProgram)?
+            let tools = run.tools.get(sangulum_build.manifest.Toolset { rule: .BloodProgram })?
             let store_path = tools.path.split(":").all { dir => dir.starts_with("/nix/store/") }
             if tools.compiler.starts_with("/nix/store/") && store_path {
                 assert key.is_some()

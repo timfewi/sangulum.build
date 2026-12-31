@@ -171,11 +171,11 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
     }
 }
 
-priv fn closed_inputs(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
-    match rule {
+/// Go with C has no closed set of names. Its reads are restricted instead.
+priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+    match toolset.rule {
         .BloodProgram => closed_blood_inputs(action, files),
-        .GoProgram => closed_go_inputs(action.inputs),
-        .CgoProgram => action.inputs.contains("go.mod"),
+        .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }
 }
 
@@ -211,11 +211,11 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     check_active(run)?
-    let rule = run.rule(action.target)?
+    let toolset = run.toolset(action.target)?
     let wait = jobs.is_empty_linear()
     let reason = if action.kind == .Test { "tests_always_run" } else if action.outputs.is_empty() { "source_check" } else { "unverified_recipe" }
     if fingerprint(run, action, completed) is .Some(value) {
-        if closed_inputs(rule, action, run.files) {
+        if closed_inputs(toolset, action, run.files) {
             if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {
                 check_active(run)?
                 keep_build(outputs, action, bytes.view_of())?
@@ -233,7 +233,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
                 },
                 .Miss(why) => why.clone(),
             }
-            let .Some(child) = launch(mut run, rule, words, action.inputs, wait)? else {
+            let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else {
                 std.sys.Fs.close_quiet(move lock)
                 return .Busy
             }
@@ -242,7 +242,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
         }
         reason = "unsupported_inputs"
     }
-    let .Some(child) = launch(mut run, rule, words, action.inputs, wait)? else { return .Busy }
+    let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else { return .Busy }
     jobs.push_linear(Job { at, reason, child, key: .None, lock: .None })
     .Started
 }

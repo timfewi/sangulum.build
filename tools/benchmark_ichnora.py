@@ -55,7 +55,7 @@ def prepare(project, tests):
         raise RuntimeError("offline vendoring changed the committed Go module files")
     inputs = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file())
     (project / "BUILD.sangulum").write_text(
-        'target ichnora {\n    rule "cgo-program"\n    entry "./cmd/ichnora"\n'
+        'target ichnora {\n    rule "go-program"\n    native ["c", "sqlite3"]\n    entry "./cmd/ichnora"\n'
         f"    inputs {json.dumps(inputs)}\n    tests {json.dumps(tests)}\n"
         '    outputs ["build/ichnora"]\n    needs []\n}\n'
     )

@@ -62,12 +62,12 @@ test "a Blood library can export an archive and attach its own tests" {
     assert actions[1].id == "lib:test" && actions[2].needs == ["lib:build", "lib:test"]
 }
 
-test "a standalone CGo test and its archive use the native settings" {
+test "a standalone test with SQLite and its archive use the native settings" {
     let source = r#"target native {
-    rule "cgo-library" entry "." inputs ["go.mod", "lib.go", "lib.c", "lib.h"] outputs ["build/lib.a"] needs []
+    rule "go-library" native ["c", "sqlite3"] entry "." inputs ["go.mod", "lib.go", "lib.c", "lib.h"] outputs ["build/lib.a"] needs []
 }
 target suite {
-    rule "cgo-test" inputs ["go.mod", "lib_test.go"] tests ["lib_test.go"] outputs [] needs [native]
+    rule "go-test" native ["c", "sqlite3"] inputs ["go.mod", "lib_test.go"] tests ["lib_test.go"] outputs [] needs [native]
 }"#
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
     let actions = sangulum_build.graph.expand(graph, "suite")?

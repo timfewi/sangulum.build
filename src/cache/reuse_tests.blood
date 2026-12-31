@@ -118,7 +118,7 @@ test "reuse declines unknown package inputs and native or generated dependencies
     let lock = "Lock { deps: [] }"
     item.files.insert("package.blood", std.bytes.Bytes.from_vec(std.bytes.of_str(manifest)))
     item.files.insert("package.lock", std.bytes.Bytes.from_vec(std.bytes.of_str(lock)))
-    assert closed_inputs(.BloodProgram, item.action, item.files)
+    assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, item.files)
     for (path, text) in [
         ("package.lock", "Lock { deps: [unknown] }"),
         ("package.blood", manifest.replace("0.0.26", "0.0.25")),
@@ -127,11 +127,11 @@ test "reuse declines unknown package inputs and native or generated dependencies
     ] {
         let files = item.files.clone()
         files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
-        assert !closed_inputs(.BloodProgram, item.action, files)
+        assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, files)
     }
     item.action.inputs.push("workspace.blood")
     item.files.insert("workspace.blood", std.bytes.Bytes.new())
-    assert !closed_inputs(.BloodProgram, item.action, item.files)
+    assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, item.files)
 }
 
 test "only declared pure Go sources and module files support Go cache reuse" {
@@ -179,7 +179,7 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
         item.action.inputs.push(path.clone())
         item.files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str("test data")))
     }
-    assert closed_inputs(.BloodProgram, item.action, item.files)
+    assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, item.files)
     let .Some(before) = fingerprint_of(item) else { assert false; return }
     item.files.insert("examples/data.json", std.bytes.Bytes.new())
     let .Some(after) = fingerprint_of(item) else { assert false; return }
@@ -198,6 +198,6 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
         let changed = item.clone()
         changed.action.inputs.push(file.clone())
         changed.files.insert(file.clone(), std.bytes.Bytes.new())
-        assert !closed_inputs(.BloodProgram, changed.action, changed.files)
+        assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, changed.action, changed.files)
     }
 }

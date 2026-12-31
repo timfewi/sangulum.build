@@ -94,6 +94,7 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
         run.close() ?? ()
         fail error
     } }
+    report.stats = history.stats.clone()
     run.close() catch {
         // The workspace already reported the leftover run on stderr.
         sangulum_build.Problem { code: "cleanup_failed", .. } if !report.failures().is_empty() => return report,
@@ -102,8 +103,8 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
     if report.failures().is_empty() {
         sangulum_build.workspace.publish_outputs(outputs)?
         sangulum_build.workspace.save_history(mut history)
+        report.stats = history.stats.clone()
     }
-    report.stats = history.stats.clone()
     report
 }
 
@@ -132,7 +133,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                 finish_action(mut queue, at, false)
                 continue
             }
-            let words = command(run.rule(action.target)?, action)
+            let words = command(run.toolset(action.target)?.rule, action)
             match run.dispatch(at, action, words, completed, outputs, mut jobs, !queue.ready.is_empty())? {
                 .Started => {
                     history.stats.commands += 1
@@ -169,7 +170,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                 index += 1
                 continue
             }
-            let step = judge(run.rule(action.target)?, action, outcome, mut diagnostics[at], jobs[index].reason)?
+            let step = judge(run.toolset(action.target)?.rule, action, outcome, mut diagnostics[at], jobs[index].reason)?
             if step.decision == .Executed && action.kind == .Build && !action.outputs.is_empty() {
                 let bytes = outcome.outputs[0].view_of()
                 sangulum_build.workspace.keep_build(outputs, action, bytes)?
@@ -237,7 +238,7 @@ priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.A
     let evidence = if is_test {
         match rule {
             .BloodProgram => blood_evidence(outcome),
-            .GoProgram | .CgoProgram => go_evidence(action, outcome),
+            .GoProgram => go_evidence(action, outcome),
         }
     } else { Evidence {} }
     if !succeeded {

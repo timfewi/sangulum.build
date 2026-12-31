@@ -65,7 +65,8 @@ priv fn describe_cycle(base: sangulum_build.manifest.Manifest, cycle: Vec<str>) 
 
 /// Whether two targets have the same rule, apart from their inputs and dependencies.
 priv fn same_rule(a: sangulum_build.manifest.Target, b: sangulum_build.manifest.Target) -> bool {
-    a.rule == b.rule && a.role == b.role && a.profile == b.profile && a.entry == b.entry && a.tests == b.tests && a.outputs == b.outputs
+    a.rule == b.rule && a.role == b.role && a.profile == b.profile && a.native == b.native && a.entry == b.entry
+        && a.tests == b.tests && a.outputs == b.outputs
 }
 
 /// The edges of `path` that `other` does not have. A path leads from a dependency to its users, an edit

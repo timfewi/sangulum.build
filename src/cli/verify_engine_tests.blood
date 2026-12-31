@@ -159,7 +159,8 @@ test "cleanup failure preserves a failed check or an interruption and allows rec
                     stdout: "{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"cleanup_failed\",\"message\":\"$trouble\"}}\n",
                     stderr: "$trouble\n",
                 }
-                let failed = request(project, ["verify", "compiler", "--json", "--keep-outputs", "failed"])?
+                let failed = request(project, ["verify", "compiler", "--json", "--stats", "--keep-outputs", "failed"])?
+                assert failed.stdout.contains("\"stored\":false") && failed.stdout.contains("\"commands\":5")
                 assert std.sys.Fs.list("${project.home}/outputs")?.is_empty()
                 assert failed.status == 1
                 assert failed.stdout.starts_with("{\"schema_version\":1,\"operation\":\"verify\",\"ok\":false,\"error\":{\"code\":\"check_failed\",\"message\":\"failed: parser:test\"},\"target\":\"compiler\",\"actions\":[")

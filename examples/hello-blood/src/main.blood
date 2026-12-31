@@ -1,0 +1,7 @@
+namespace hello
+
+pub fn greeting(name: str) -> str { "Hello, $name!" }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${greeting("Sangulum")}\n")?
+}

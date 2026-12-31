@@ -160,8 +160,27 @@ test "target names are short and plain" {
 test "the rule must be known" {
     let rest = "\n    entry \"demo.app.main\""
     for rule in ["", "Blood-Program", "shell"] {
-        let message = "target `app`, field `rule`: unknown rule `$rule`, use `blood`, `go` or `cgo` with `-program`, `-library` or `-test`"
+        let message = "target `app`, field `rule`: unknown rule `$rule`, use `blood` or `go` with `-program`, `-library` or `-test`"
         assert_edit("\"blood-program\"$rest", "\"$rule\"$rest", message)
+    }
+    for role in ["program", "library", "test"] {
+        let message = "target `app`, field `rule`: unknown rule `cgo-$role`, use `go-$role` with `native [\"c\"]`, or `native [\"c\", \"sqlite3\"]` to link SQLite"
+        assert_edit("\"blood-program\"$rest", "\"cgo-$role\"$rest", message)
+    }
+}
+
+test "every language declares what it uses from C in the same field" {
+    let entry = "entry \"demo.app.main\""
+    assert !parse(VALID)?.targets[0].native.c
+    assert !parse(VALID.replace(entry, "native [] $entry"))?.targets[0].native.c
+    assert parse(VALID.replace(entry, "native [\"c\"] $entry"))?.targets[0].native == Native { c: true }
+    for (list, reason) in [
+        ("[\"C\"]", "unknown entry `C`, expected `c` or `sqlite3`"),
+        ("[\"c\", \"c\"]", "duplicate entry `c`"),
+        ("[\"sqlite3\"]", "`sqlite3` is a C library, list `c` as well"),
+        ("[\"c\", \"sqlite3\"]", "the rule `blood-program` cannot link `sqlite3`, because Blood leaves the library's directory out of the program"),
+    ] {
+        assert_edit(entry, "native $list $entry", "target `app`, field `native`: $reason")
     }
 }
 
