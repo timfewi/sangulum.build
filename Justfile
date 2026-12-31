@@ -20,13 +20,10 @@ build:
 test *args:
     @umask 077 && BLOOD_JOBS="${BLOOD_JOBS:-2}" blood --frozen test "$@"
 
-# Write BUILD.sangulum in the standard layout; a refused manifest stays as it is.
+# Write BUILD.sangulum and its lists in the standard layout; a refused file stays as it is.
 [group('Development')]
 format:
-    @test -f BUILD.sangulum -a ! -L BUILD.sangulum || { echo "error: BUILD.sangulum must be a regular file" >&2; exit 1; }
-    @new=$(mktemp ./.BUILD.sangulum.XXXXXXXX); trap 'rm -f -- "$new"' EXIT; \
-        blood --frozen run sangulum_build.lang.main -- fmt < BUILD.sangulum > "$new"; \
-        chmod --reference=BUILD.sangulum -- "$new"; mv -f -- "$new" BUILD.sangulum
+    @tools/format.sh
 
 # ── Checks ────────────────────────────────────────────────────────────────────
 

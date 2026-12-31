@@ -1,8 +1,7 @@
 target core {
     rule "blood-program"
     entry "diamond.core.main"
-    inputs ["package.blood", "package.lock", "src/core.blood"]
-    tests ["src/core.blood"]
+    inputs ["package.blood", "package.lock", test "src/core.blood"]
     outputs ["build/core"]
     needs []
 }
@@ -10,8 +9,7 @@ target core {
 target parser {
     rule "blood-program"
     entry "diamond.parser.main"
-    inputs ["package.blood", "package.lock", "src/parser.blood"]
-    tests ["src/parser.blood"]
+    inputs ["package.blood", "package.lock", test "src/parser.blood"]
     outputs ["build/parser"]
     needs [core]
 }
@@ -19,8 +17,7 @@ target parser {
 target formatter {
     rule "blood-program"
     entry "diamond.formatter.main"
-    inputs ["package.blood", "package.lock", "src/formatter.blood"]
-    tests ["src/formatter.blood"]
+    inputs ["package.blood", "package.lock", test "src/formatter.blood"]
     outputs ["build/formatter"]
     needs [core]
 }
@@ -28,8 +25,7 @@ target formatter {
 target compiler {
     rule "blood-program"
     entry "diamond.compiler.main"
-    inputs ["package.blood", "package.lock", "src/compiler.blood"]
-    tests ["src/compiler.blood"]
+    inputs ["package.blood", "package.lock", test "src/compiler.blood"]
     outputs ["build/compiler"]
     needs [parser]
 }

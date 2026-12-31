@@ -91,7 +91,7 @@ def review(project, target):
     plan = invoke(project, target, "plan")
     if not plan["ok"]:
         raise ValueError("planning failed")
-    inputs = {"BUILD.sangulum"}
+    inputs = set(plan["manifests"])
     for action in plan["actions"]:
         inputs.update(action["inputs"])
     for name in inputs:

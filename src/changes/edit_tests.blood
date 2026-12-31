@@ -6,9 +6,12 @@ priv fn edge(target: str, dependency: str) -> sangulum_build.proof.Edit {
     sangulum_build.proof.Edit { op: "add_dependency", target: target.clone(), dependency: dependency.clone() }
 }
 
+/// A manifest without lists.
+priv fn only(root: str) -> sangulum_build.manifest.Files { sangulum_build.manifest.alone(std.bytes.of_str(root)) }
+
 /// The code of the refusal of an edit that names the right base and has a matching grant.
 priv fn refusal(source: str, target: str, dependency: str) -> str {
-    let result = try apply(source, identity(source), edge(target, dependency), edge(target, dependency))
+    let result = try apply(only(source), identity(only(source)), edge(target, dependency), edge(target, dependency))
     match result {
         .Ok(_) => "",
         .Err(problem) => problem.code.clone(),
@@ -19,7 +22,7 @@ test "an edit changes only the needs of its target" {
     provide { std.sys.SystemFs } {
         let source = "// Kept.\n${std.sys.Fs.read_text(DIAMOND)?}".replace("\n", "\r\n")
         let allowed = edge("parser", "formatter")
-        let edited = apply(source, identity(source), edge("parser", "formatter"), allowed)?
+        let edited = apply(only(source), identity(only(source)), edge("parser", "formatter"), allowed)?
         assert edited != source
         assert edited.replace("[core, formatter]", "[core]") == source
     }
@@ -28,7 +31,7 @@ test "an edit changes only the needs of its target" {
 test "an edit fills an empty list" {
     provide { std.sys.SystemFs } {
         let source = std.sys.Fs.read_text(DIAMOND)?.replace("needs [parser]", "needs [ ]")
-        let edited = apply(source, identity(source), edge("compiler", "core"), edge("compiler", "core"))?
+        let edited = apply(only(source), identity(only(source)), edge("compiler", "core"), edge("compiler", "core"))?
         assert edited == source.replace("needs [ ]", "needs [core ]")
     }
 }
@@ -36,7 +39,7 @@ test "an edit fills an empty list" {
 test "an edit goes behind the last entry, not behind its comma" {
     provide { std.sys.SystemFs } {
         let source = std.sys.Fs.read_text(DIAMOND)?.replace("needs [parser]", "needs [\n        parser,\n        // More.\n    ]")
-        let edited = apply(source, identity(source), edge("compiler", "core"), edge("compiler", "core"))?
+        let edited = apply(only(source), identity(only(source)), edge("compiler", "core"), edge("compiler", "core"))?
         assert edited == source.replace("parser,\n", "parser, core,\n")
     }
 }
@@ -47,7 +50,7 @@ test "an edit cannot outgrow the size limit" {
         let added = ", formatter".len()
         let full = "$source${std.text.repeat(" ", 1_048_576 - added - source.len())}"
         let allowed = edge("parser", "formatter")
-        assert apply(full, identity(full), edge("parser", "formatter"), allowed)?.len() == 1_048_576
+        assert apply(only(full), identity(only(full)), edge("parser", "formatter"), allowed)?.len() == 1_048_576
         assert refusal("$full ", "parser", "formatter") == "invalid_manifest"
     }
 }
@@ -56,10 +59,10 @@ test "a stale base is refused before anything else" {
     provide { std.sys.SystemFs } {
         let source = std.sys.Fs.read_text(DIAMOND)?
         let allowed = edge("parser", "formatter")
-        let edited = apply(source, identity(source), edge("parser", "formatter"), allowed)?
-        let stale = (try apply(edited, identity(source), edge("parser", "formatter"), allowed)).err()
+        let edited = apply(only(source), identity(only(source)), edge("parser", "formatter"), allowed)?
+        let stale = (try apply(only(edited), identity(only(source)), edge("parser", "formatter"), allowed)).err()
         assert stale.map { move problem => problem.code } == .Some("stale_base")
-        assert apply(edited, identity(edited), edge("parser", "formatter"), allowed)? == edited
+        assert apply(only(edited), identity(only(edited)), edge("parser", "formatter"), allowed)? == edited
     }
 }
 
@@ -69,7 +72,7 @@ test "an edit needs a grant for exactly this edge" {
         let other = edge("parser", "formatter")
         other.op = "remove_dependency"
         for given in [edge("parser", "compiler"), edge("compiler", "formatter"), other] {
-            let refused = (try apply(source, identity(source), edge("parser", "formatter"), given)).err()
+            let refused = (try apply(only(source), identity(only(source)), edge("parser", "formatter"), given)).err()
             assert refused.map { move problem => problem.code } == .Some("not_granted")
         }
     }
@@ -91,11 +94,38 @@ test "an edit cannot create or hide a fault" {
             ("diamond.core.main", "invalid", "invalid_manifest"),
             ("build/parser", "src/core.blood", "invalid_manifest"),
             ("build/parser", "build/compiler", "output_collision"),
-            ("\"src/core.blood\"]\n    tests", "\"src/core.blood\", \"src\"]\n    tests", "inexact_inputs"),
-            ("\"src/core.blood\"]\n    tests", "\"src/core.blood\", \"BUILD.sangulum/x\"]\n    tests", "inexact_inputs"),
+            ("\"src/core.blood\"]", "\"src/core.blood\", \"src\"]", "inexact_inputs"),
+            ("\"src/core.blood\"]", "\"src/core.blood\", \"BUILD.sangulum/x\"]", "inexact_inputs"),
         ] {
             assert source.contains(from)
             assert refusal(source.replace(from, to), "parser", "formatter") == code
         }
     }
+}
+
+test "the lists belong to the identity and stay as they are" {
+    provide { std.sys.SystemFs } {
+        let root = std.sys.Fs.read_text(DIAMOND)?.replace("test \"src/core.blood\"", "list \"src/core.files\"")
+        let list = sangulum_build.manifest.list_text("src/core.files", "test \"core.blood\"\n")
+        let files = only(root)
+        assert (try read_manifest(files)).is_err()
+        let missing = identity(files)
+        files.lists.push(list)
+        let base = identity(files)
+        assert base != missing
+        let edited = apply(files, base, edge("parser", "formatter"), edge("parser", "formatter"))?
+        assert edited == root.replace("needs [core]\n}\n\ntarget formatter", "needs [core, formatter]\n}\n\ntarget formatter") && edited != root
+        // Only a comment changes, but the agent did not see it.
+        files.lists[0].text = std.bytes.Bytes.from_vec(std.bytes.of_str("// Slow.\ntest \"core.blood\"\n"))
+        let stale = (try apply(files, base, edge("parser", "formatter"), edge("parser", "formatter"))).err()
+        assert stale.map { move problem => problem.code } == .Some("stale_base")
+    }
+}
+
+test "a file below a list has no clear owner" {
+    let manifest = sangulum_build.manifest.Files {
+        root: only("target app { rule \"blood-library\" inputs [\"package.blood\", \"package.lock\", \"src/app.files/x.blood\", list \"src/app.files\"] needs [] }").root,
+        lists: [sangulum_build.manifest.list_text("src/app.files", "source \"app.blood\"")],
+    }
+    assert (try read_manifest(manifest)).err().map { move problem => problem.code } == .Some("inexact_inputs")
 }

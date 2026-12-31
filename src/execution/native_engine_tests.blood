@@ -77,8 +77,7 @@ test "native builds reuse verified bytes, refresh SQLite tests and track headers
 target suite {
     rule "go-test"
     native ["c", "sqlite3"]
-    inputs ["go.mod", "main_test.go"]
-    tests ["main_test.go"]
+    inputs ["go.mod", test "main_test.go"]
     needs [lib]
 }
 "#)?
@@ -118,11 +117,10 @@ TEXT ·Value(SB), 4, $0-8
         "go.mod",
         "include/value.h",
         "main.go",
-        "main_test.go",
+        test "main_test.go",
         "number/number.go",
         "number/number_amd64.s",
     ]
-    tests ["main_test.go"]
     outputs ["build/answer"]
     needs []
 }
@@ -173,8 +171,7 @@ test "Go compiles C without SQLite even if the shared caches cannot be used" {
     rule "go-program"
     native ["c"]
     entry "."
-    inputs ["answer.h", "go.mod", "main.go", "main_test.go"]
-    tests ["main_test.go"]
+    inputs ["answer.h", "go.mod", "main.go", test "main_test.go"]
     outputs ["build/answer"]
     needs []
 }
@@ -221,8 +218,7 @@ test "C returns a value" { provide { Native } { assert Native.value() > 0 } }
     rule "blood-program"
     native ["c"]
     entry "answer.main"
-    inputs ["package.blood", "package.lock", "src/main.blood", "src/native/answer.c", "src/native/answer.h"]
-    tests ["src/main.blood"]
+    inputs ["package.blood", "package.lock", test "src/main.blood", "src/native/answer.c", "src/native/answer.h"]
     outputs ["build/answer"]
     needs []
 }

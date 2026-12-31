@@ -9,7 +9,7 @@ pub struct Selection {
     pub edited: std.BitSet,
     /// The edited targets and all that depend on one of them, directly or through others.
     pub affected: std.BitSet,
-    /// The changed paths that touch no declared input, in the order in which they were given.
+    /// The changed paths that touch neither a declared input nor a list, in the order in which they were given.
     pub undeclared: Vec<str>,
 }
 
@@ -42,10 +42,11 @@ pub fn select(graph: sangulum_build.graph.Graph, paths: Vec<str>) -> Selection {
     Selection { edited, affected, undeclared }
 }
 
-/// Whether the changed `path` touches an input that `target` itself owns: it is the input, a
-/// directory above it or a path below it, because each of them can replace what the input holds.
+/// Whether the changed `path` touches an input that `target` itself owns or a list that names some of them: it is
+/// the file, a directory above it or a path below it, because each of them can replace what the file holds.
 pub fn touches(path: str, target: sangulum_build.manifest.Target) -> bool {
     target.inputs.any { input => sangulum_build.manifest.overlaps(path, input) }
+        || target.lists.any { list => sangulum_build.manifest.overlaps(path, list) }
 }
 
 /// Brings changed paths into the form of declared inputs: relative to `project`, with one spelling

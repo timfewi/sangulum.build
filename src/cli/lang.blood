@@ -1,5 +1,6 @@
 /// The command line of `sangulum-lang`: it formats `BUILD.sangulum`, applies granted edits and checks
-/// claims about their impact. It reads its main input from stdin and never writes a file.
+/// claims about their impact. It never writes a file. An operation that needs a whole manifest takes its path
+/// and reads the lists beside it. `fmt`, policies and certificates come from stdin.
 ///
 /// An operation that checks a claim exits with 0 only if the claim holds and with 1 if it is refuted.
 /// `diff` exits with 1 if the manifests differ and `owners` if no target declares the path.
@@ -23,17 +24,18 @@ priv const MAX_BYTES: u64 = 1048576
 priv const USAGE: str = """
     usage: sangulum-lang OPERATION [OPERAND...]
 
-      fmt                                          format the BUILD.sangulum on stdin
-      id                                           identify the exact bytes on stdin
-      graph                                        print the declared graph as JSON
-      add_dependency BASE TARGET DEPENDENCY GRANT  add a dependency that the file GRANT allows
-      diff OLD NEW [--json]                        show which declarations differ between two manifests
-      owners FILE PATH [--json]                    show which targets of FILE declare PATH, and where
-      impact FILE                                  check the obligation on stdin against FILE
-      merge BASE LEFT RIGHT MERGED                 replay the two obligations on stdin on a merge
-      demo                                         check the claim of examples/diamond.json
-      certificate                                  export the certificate of that claim
-      verify                                       verify the certificate on stdin against that claim
+      fmt                            format the BUILD.sangulum or the list on stdin
+      id FILE                        identify the exact bytes of the manifest FILE and its lists
+      graph FILE                     print the declared graph as JSON
+      add_dependency FILE BASE TARGET DEPENDENCY GRANT
+                                     print FILE with a dependency that the file GRANT allows
+      diff OLD NEW [--json]          show which declarations differ between two manifests
+      owners FILE PATH [--json]      show which targets of FILE declare PATH, and where
+      impact FILE                    check the obligation on stdin against FILE
+      merge BASE LEFT RIGHT MERGED   replay the two obligations on stdin on a merge
+      demo                           check the claim of examples/diamond.json
+      certificate                    export the certificate of that claim
+      verify                         verify the certificate on stdin against that claim
     """
 
 /// What an operation prints on stdout and how the program ends.
@@ -67,53 +69,57 @@ priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails 
     match operation {
         "fmt" => {
             expect_operands(operation, operands, [])?
-            let source = sangulum_build.manifest.read_source(std.bytes.of_str(read_input()?))?
-            let formatted = sangulum_build.language.format(source)
+            let source = read_input()?
+            let formatted = if sangulum_build.language.is_list(source) {
+                sangulum_build.language.format_list(sangulum_build.manifest.read_listing("stdin", std.bytes.of_str(source))?)
+            } else {
+                sangulum_build.language.format(sangulum_build.manifest.read_source(std.bytes.of_str(source))?)
+            }
             sangulum_build.manifest.check_size(formatted.len())?
             Answer { output: formatted }
         },
         "id" => {
-            expect_operands(operation, operands, [])?
-            Answer { output: "${sangulum_build.changes.identity(read_input()?)}\n" }
+            expect_operands(operation, operands, ["FILE"])?
+            Answer { output: "${sangulum_build.changes.identity(read_manifest(operands[0])?)}\n" }
         },
         "graph" => {
-            expect_operands(operation, operands, [])?
-            let manifest = sangulum_build.changes.read_manifest(read_input()?)?
+            expect_operands(operation, operands, ["FILE"])?
+            let manifest = sangulum_build.changes.read_manifest(read_manifest(operands[0])?)?
             Answer { output: "${std.json.encode(sangulum_build.proof.reduce(manifest))}\n" }
         },
         "add_dependency" => {
-            expect_operands(operation, operands, ["BASE", "TARGET", "DEPENDENCY", "GRANT"])?
-            let grant = sangulum_build.changes.read_grant(std.bytes.of_str(read_file(operands[3])?))?
-            let edit = sangulum_build.proof.Edit { op: operation.clone(), target: operands[1].clone(), dependency: operands[2].clone() }
-            Answer { output: sangulum_build.changes.apply(read_input()?, operands[0], edit, grant)? }
+            expect_operands(operation, operands, ["FILE", "BASE", "TARGET", "DEPENDENCY", "GRANT"])?
+            let grant = sangulum_build.changes.read_grant(std.bytes.of_str(read_file(operands[4])?))?
+            let edit = sangulum_build.proof.Edit { op: operation.clone(), target: operands[2].clone(), dependency: operands[3].clone() }
+            Answer { output: sangulum_build.changes.apply(read_manifest(operands[0])?, operands[1], edit, grant)? }
         },
         "diff" => {
             let is_json = take_json(mut operands)
             expect_operands(operation, operands, ["OLD", "NEW"])?
-            let found = sangulum_build.changes.compare(read_file(operands[0])?, read_file(operands[1])?)?
+            let found = sangulum_build.changes.compare(read_manifest(operands[0])?, read_manifest(operands[1])?)?
             let output = if is_json { "${std.json.encode(found)}\n" } else { sangulum_build.changes.show_comparison(found) }
             Answer { output, status: if found.equal { 0 } else { 1 } }
         },
         "owners" => {
             let is_json = take_json(mut operands)
             expect_operands(operation, operands, ["FILE", "PATH"])?
-            let found = sangulum_build.changes.find_owners(read_file(operands[0])?, operands[0], operands[1])?
+            let found = sangulum_build.changes.find_owners(read_manifest(operands[0])?, operands[0], operands[1])?
             let output = if is_json { "${std.json.encode(found)}\n" } else { sangulum_build.changes.show_owners(found) }
             Answer { output, status: if found.owners.is_empty() { 1 } else { 0 } }
         },
         "impact" => {
             expect_operands(operation, operands, ["FILE"])?
-            let manifest = sangulum_build.changes.read_manifest(read_file(operands[0])?)?
+            let manifest = sangulum_build.changes.read_manifest(read_manifest(operands[0])?)?
             let rule = sangulum_build.changes.read_obligation(std.bytes.of_str(read_input()?))?
             judge(sangulum_build.proof.check_impact(sangulum_build.proof.reduce(manifest), rule.changed, rule.allowed_targets))
         },
         "merge" => {
             expect_operands(operation, operands, ["BASE", "LEFT", "RIGHT", "MERGED"])?
             let files = sangulum_build.changes.Snapshots {
-                base: read_file(operands[0])?,
-                left: read_file(operands[1])?,
-                right: read_file(operands[2])?,
-                merged: read_file(operands[3])?,
+                base: read_manifest(operands[0])?,
+                left: read_manifest(operands[1])?,
+                right: read_manifest(operands[2])?,
+                merged: read_manifest(operands[3])?,
             }
             let (first, second) = sangulum_build.changes.read_obligations(std.bytes.of_str(read_input()?))?
             let report = sangulum_build.changes.merge(files, first, second)?
@@ -170,6 +176,14 @@ priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { sangulum_build.
     try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { kind, .. } => fail sangulum_build.problem("invalid_input", "cannot read `$path`: ${std.text.show(kind)}"),
         std.Malformed { at } => fail sangulum_build.problem("invalid_input", "`$path` is not valid UTF-8 at byte $at"),
+    }
+}
+
+/// Reads the manifest at `path` and the lists that it names. An operation can take several, so an error says which
+/// one it could not read.
+priv fn read_manifest(path: str) -> sangulum_build.manifest.Files needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    sangulum_build.manifest.read(path) catch {
+        sangulum_build.Problem { code, message } => fail sangulum_build.problem(code, "manifest `$path`: $message"),
     }
 }
 

@@ -45,8 +45,16 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
     }
     let dir = std.path.parent(file) ?? ""
     let owners: Vec<str> = []
+    // The lists that could name the file, and whether their target has a source beside it.
+    let lists: Vec<(str, bool)> = []
     let is_test = false
     let suitable = ""
+    // Every target that shares a list gets the file, so all of them must have a use for it.
+    let unsuitable: Set<str> = Set.new()
+    for target in m.targets {
+        if sangulum_build.rules.is_source(target.toolset(), file) { continue }
+        for list in target.lists { let _ = unsuitable.insert(list.clone()) }
+    }
     for target in m.targets {
         if !sangulum_build.rules.is_source(target.toolset(), file) { continue }
         suitable = "`${sangulum_build.rules.name(target.rule, target.role)}` target"
@@ -59,13 +67,29 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
             (std.path.parent(input) ?? "") == dir && sangulum_build.rules.is_source(target.toolset(), input)
         }
         if is_near { owners.push("`${target.name}`") }
+        for list in target.lists {
+            let above = std.path.parent(list) ?? ""
+            let is_below = above.is_empty() || std.path.is_under_in(.Posix, file, above)
+            if is_below && !unsuitable.contains(list) { lists.push((list.clone(), is_near)) }
+        }
     }
     // Every other way out would still be blocked by these entries, so they come last.
     if (m.excluded.any { path => sangulum_build.manifest.overlaps(file, path) }) {
         return "exclude it too or remove all paths below it from `excluded` first"
     }
-    let fields = if is_test { "`inputs` and `tests`" } else { "`inputs`" }
-    "add to $fields of ${if owners.is_empty() { "a $suitable" } else { std.text.join(owners, " or ") }}"
+    let nearest = ""
+    for (list, is_near) in lists {
+        // A list of a target without a source beside the file would hide the file from the one that has some.
+        if !is_near && !owners.is_empty() { continue }
+        if nearest.is_empty() || (std.path.parent(list) ?? "").len() > (std.path.parent(nearest) ?? "").len() { nearest = list.clone() }
+    }
+    if !nearest.is_empty() {
+        let above = std.path.parent(nearest) ?? ""
+        let entry = if above.is_empty() { file.clone() } else { file[above.len() + 1..].clone() }
+        return "add `${if is_test { "test" } else { "source" }} ${std.json.encode(entry)}` to ${label(nearest)}"
+    }
+    let place = if owners.is_empty() { "a $suitable" } else { std.text.join(owners, " or ") }
+    "add ${if is_test { "as `test` " } else { "" }}to `inputs` of $place"
 }
 
 /// The sources that are neither declared nor excluded, sorted bytewise. No link is followed. A directory with a

@@ -175,9 +175,9 @@ test "plan refuses a project without a valid manifest" {
     let args: Vec<str> = ["plan", "app", "--project", "/work", "--json"]
     assert_invalid(invoke(["plan", "app", "--project", "/", "--json"])?, " cannot read the file: No such file or directory")
     assert_invalid(invoke(args, .None, "target app")?, "1:11: target `app`: expected `{`, found the end of the file")
-    let inputs = "\"package.lock\", \"src/lib.blood\""
+    let inputs = "\"package.lock\", test \"src/lib.blood\""
     let absent = sangulum_build.manifest.VALID.replace(inputs, "$inputs, \"absent\"")
-    assert_invalid(invoke(args, .None, absent)?, " target `lib`, field `inputs`: `absent` does not exist")
+    assert_invalid(invoke(args, .None, absent)?, "12:68: target `lib`, field `inputs`: `absent` does not exist")
     let text = invoke(["plan", "app", "--project", "/work"], .None, "[]")?
     assert text.status == 1
     assert text.stdout == ""
@@ -221,7 +221,7 @@ test "plan prints every action of each diamond target" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Process.Test } {
         for (target, actions, ids) in plans {
             let (json, text) = plan_fixture("diamond", target)?
-            let head = "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true,\"target\":\"$target\""
+            let head = "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true,\"target\":\"$target\",\"manifests\":[\"BUILD.sangulum\"]"
             let object = "$head,\"actions\":[${std.text.join(actions, ",")}]}"
             assert json == Outcome { status: 0, stdout: "$object\n", stderr: "" }
             assert text == Outcome { status: 0, stdout: "$ids\n", stderr: "" }
@@ -240,7 +240,7 @@ test "the workspace fixture has one plan, and every member affects its program" 
         let tested = "{\"id\":\"initials:test\",\"target\":\"initials\",\"kind\":\"test\",\"needs\":[],$MEMBERS,\"outputs\":[],\"command\":[\"blood\",\"--frozen\",\"test\",\"words/src/words_tests.blood\"]}"
         assert json == Outcome {
             status: 0,
-            stdout: "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true,\"target\":\"initials\",\"actions\":[$build,$tested]}\n",
+            stdout: "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true,\"target\":\"initials\",\"manifests\":[\"BUILD.sangulum\"],\"actions\":[$build,$tested]}\n",
             stderr: "",
         }
         assert text == Outcome { status: 0, stdout: "initials:build\ninitials:test\n", stderr: "" }
@@ -249,6 +249,14 @@ test "the workspace fixture has one plan, and every member affects its program" 
             let (_, affected) = invoke_fixture("workspace", ["affected", "--changed", path.clone()])?
             assert affected == Outcome { status: 0, stdout: "initials\n", stderr: "" }
         }
+    }
+}
+
+test "plan names each list once and has the actions of both languages" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Process.Test } {
+        let (json, _) = plan_fixture("libraries", "suite")?
+        assert json.status == 0
+        assert json.stdout.contains("\"manifests\":[\"BUILD.sangulum\",\"calc/tests.files\",\"src/score.files\"],\"actions\":[")
     }
 }
 
@@ -290,14 +298,14 @@ test "plan refuses a linked manifest" {
 
 /// Declares the targets of `VALID` and `all`, which owns their sources too, in two orders.
 const SORTED: str = r#"
-target all { rule "blood-program" entry "demo.all.main" inputs ["package.blood", "package.lock", "src/app.blood", "src/lib.blood"] tests ["src/app.blood", "src/lib.blood"] outputs ["build/all"] needs [app, lib] }
-target app { rule "blood-program" entry "demo.app.main" inputs ["package.blood", "package.lock", "src/app.blood"] tests ["src/app.blood"] outputs ["build/app"] needs [lib] }
-target lib { rule "blood-program" entry "demo.lib.main" inputs ["package.blood", "package.lock", "src/lib.blood"] tests ["src/lib.blood"] outputs ["build/lib"] needs [] }
+target all { rule "blood-program" entry "demo.all.main" inputs ["package.blood", "package.lock", test "src/app.blood", test "src/lib.blood"] outputs ["build/all"] needs [app, lib] }
+target app { rule "blood-program" entry "demo.app.main" inputs ["package.blood", "package.lock", test "src/app.blood"] outputs ["build/app"] needs [lib] }
+target lib { rule "blood-program" entry "demo.lib.main" inputs ["package.blood", "package.lock", test "src/lib.blood"] outputs ["build/lib"] needs [] }
 "#
 const SHUFFLED: str = r#"
-target lib { needs [] outputs ["build/lib"] tests ["src/lib.blood"] inputs ["src/lib.blood", "package.lock", "package.blood"] entry "demo.lib.main" rule "blood-program" }
-target all { entry "demo.all.main" needs [lib, app] inputs ["src/lib.blood", "package.lock", "src/app.blood", "package.blood"] outputs ["build/all"] rule "blood-program" tests ["src/lib.blood", "src/app.blood"] }
-target app { tests ["src/app.blood"] rule "blood-program" needs [lib] entry "demo.app.main" outputs ["build/app"] inputs ["package.lock", "src/app.blood", "package.blood"] }
+target lib { needs [] outputs ["build/lib"] inputs [test "src/lib.blood", "package.lock", "package.blood"] entry "demo.lib.main" rule "blood-program" }
+target all { entry "demo.all.main" needs [lib, app] inputs [test "src/lib.blood", "package.lock", test "src/app.blood", "package.blood"] outputs ["build/all"] rule "blood-program" }
+target app { rule "blood-program" needs [lib] entry "demo.app.main" outputs ["build/app"] inputs ["package.lock", test "src/app.blood", "package.blood"] }
 "#
 
 test "declaration order does not change a plan" {
@@ -327,11 +335,11 @@ test "declaration order does not change which fault of the graph is reported" {
 /// other brings up the next.
 test "plan reports the kinds of faults in a fixed order" {
     let faults = [
-        (r#"tests ["src/app.blood", "src/lib.blood"] "#, "", "invalid_manifest: BUILD.sangulum:2:8: target `all`: missing field `tests`"),
+        (r#"test "src/app.blood", test "src/lib.blood"]"#, r#""src/app.blood", "src/lib.blood"]"#, "invalid_manifest: BUILD.sangulum:2:64: target `all`, field `inputs`: write `test` before each file whose tests the target runs, at least one"),
         ("needs [app, lib]", "needs [absent, app]", "missing_dependency: target `all` depends on `absent`, but the manifest has no such target"),
         ("needs [lib]", "needs [all]", "cycle: dependencies form a cycle: all -> app -> all"),
         ("build/all", "build/app/all", "output_collision: output `build/app` of target `app` collides with output `build/app/all` of target `all`"),
-        (r#""src/app.blood"] tests ["src/app.blood"]"#, r#""src/app.blood", "src/no"] tests ["src/app.blood"]"#, "invalid_manifest: BUILD.sangulum: target `app`, field `inputs`: `src/no` does not exist"),
+        (r#"test "src/app.blood"] outputs"#, r#"test "src/app.blood", "src/no"] outputs"#, "invalid_manifest: BUILD.sangulum:3:120: target `app`, field `inputs`: `src/no` does not exist"),
     ]
     let manifest = SORTED.clone()
     for i in 1..=faults.len() {
@@ -350,7 +358,7 @@ test "plan reports the kinds of faults in a fixed order" {
 
 /// A missing input comes first, because a renamed source is both missing and undeclared.
 test "plan refuses an undeclared source of any target until it is declared or excluded" {
-    let hint = "add to `inputs` and `tests` of `app` or `lib`"
+    let hint = "add as `test` to `inputs` of `app` or `lib`"
     let message = "BUILD.sangulum: declare these sources or list them in `excluded`, no command sees them: `src/new_tests.blood` ($hint)"
     let valid = sangulum_build.manifest.VALID
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
@@ -373,7 +381,7 @@ test "plan refuses an undeclared source of any target until it is declared or ex
         }
         std.sys.Fs.rename("/work/src/lib.blood", "/work/src/moved.blood")?
         let renamed = capture(to_bytes(["plan", "app", "--project", "/work"]))?
-        assert renamed.stderr == "error: invalid_manifest: BUILD.sangulum: target `lib`, field `inputs`: `src/lib.blood` does not exist\n"
+        assert renamed.stderr == "error: invalid_manifest: BUILD.sangulum:12:51: target `lib`, field `inputs`: `src/lib.blood` does not exist\n"
         std.sys.Fs.rename("/work/src/moved.blood", "/work/src/lib.blood")?
         std.sys.write_text("/work/BUILD.sangulum", "$valid\nexcluded [\"src/new_tests.blood\"]\n")?
         let excluded = capture(to_bytes(["plan", "app", "--project", "/work", "--json"]))?

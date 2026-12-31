@@ -2,8 +2,7 @@ target hello {
     rule "go-program"
     native ["c", "sqlite3"]
     entry "."
-    inputs ["go.mod", "include/name.h", "main.go", "main_test.go", "message.txt"]
-    tests ["main_test.go"]
+    inputs ["go.mod", "include/name.h", "main.go", test "main_test.go", "message.txt"]
     outputs ["build/hello"]
     needs []
 }

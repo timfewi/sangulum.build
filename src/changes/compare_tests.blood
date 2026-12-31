@@ -3,8 +3,7 @@ namespace sangulum_build.changes
 priv const OLD: str = r#"target app {
     rule "blood-program"
     entry "app.main"
-    inputs ["package.blood", "package.lock", "src/app.blood", "src/app_tests.blood", "src/parser_tests.blood"]
-    tests ["src/app_tests.blood", "src/parser_tests.blood"]
+    inputs ["package.blood", "package.lock", "src/app.blood", test "src/app_tests.blood", test "src/parser_tests.blood"]
     outputs ["build/app"]
     needs [core]
 }
@@ -19,21 +18,20 @@ target core {
 
 target suite {
     rule "go-test"
-    inputs ["core/core_test.go", "go.mod"]
-    tests ["core/core_test.go"]
+    inputs [test "core/core_test.go", "go.mod"]
     needs [core]
 }
 
 excluded ["docs"]
 "#
 
-priv fn describe(before: str, after: str) -> str fails { sangulum_build.Problem } { show_comparison(compare(before, after)?) }
+priv fn describe(before: str, after: str) -> str fails { sangulum_build.Problem } { show_comparison(compare(only(before), only(after))?) }
 
 test "layout, comments and order are no difference" {
     let written = OLD.replace("    inputs [\"package.blood\", \"package.lock\", \"src/app.blood\"", "    // Moved.\n    inputs [\"src/app.blood\", \"package.lock\", \"package.blood\"")
         .replace("    rule \"blood-program\"\n", "    rule \"blood-program\"\n    profile \"dev\"\n")
     assert written.contains("// Moved.") && written.contains("profile \"dev\"")
-    let found = compare(OLD, written)?
+    let found = compare(only(OLD), only(written))?
     assert found.equal && found.targets.is_empty()
     assert show_comparison(found) == ""
 }
@@ -67,9 +65,9 @@ changed list excluded
   + excluded docs/old
   + excluded notes
 "#
-    let reverse = compare(after, OLD)?
+    let reverse = compare(only(after), only(OLD))?
     for i in 0..reverse.targets.len() {
-        let forward = compare(OLD, after)?.targets[i]
+        let forward = compare(only(OLD), only(after))?.targets[i]
         for j in 0..forward.changes.len() {
             assert reverse.targets[i].changes[j].added == forward.changes[j].removed
             assert reverse.targets[i].changes[j].removed == forward.changes[j].added
@@ -78,15 +76,15 @@ changed list excluded
 }
 
 test "a test that no target selects any more shows up" {
-    let blood = OLD.replace("tests [\"src/app_tests.blood\", \"src/parser_tests.blood\"]", "tests [\"src/app_tests.blood\"]")
+    let blood = OLD.replace("test \"src/parser_tests.blood\"", "\"src/parser_tests.blood\"")
     assert describe(OLD, blood)? == "changed target app\n  - tests src/parser_tests.blood\nno target runs src/parser_tests.blood\n"
     // It stays silent about what was so before.
     assert !describe(blood, blood.replace("app.main", "app.start"))?.contains("no target runs")
     assert describe(blood, OLD)? == "changed target app\n  + tests src/parser_tests.blood\n"
     // Go runs every test of a package, so a manifest that leaves one out is a fault already.
     let go = OLD.replace("inputs [\"core/core.go\"", "inputs [\"core/core.go\", \"core/new_test.go\"")
-    let fault = (try compare(OLD, go)).err()
-    assert fault is .Some(problem) && problem.message.ends_with("list `core/new_test.go` in `tests` as well")
+    let fault = (try compare(only(OLD), only(go))).err()
+    assert fault is .Some(problem) && problem.message.ends_with("Go runs the tests in `core/new_test.go`, so mark it as `test`")
     // A library can own the test that another target selects.
     let library = r#"
 target lib {
@@ -96,7 +94,7 @@ target lib {
 }
 "#
     let suite = library.replace("target lib", "target lib-suite").replace("blood-library", "blood-test")
-        .replace("needs []", "tests [\"src/lib_tests.blood\"]\n    needs [lib]")
+        .replace("\"src/lib_tests", "test \"src/lib_tests").replace("needs []", "needs [lib]")
     assert !describe(OLD, "$OLD$library$suite")?.contains("no target runs")
     assert describe("$OLD$library$suite", "$OLD$library")?.ends_with("  - needs lib\nno target runs src/lib_tests.blood\n")
     assert describe(OLD, "$OLD$library")?.ends_with("  + inputs src/lib_tests.blood\nno target runs src/lib_tests.blood\n")
@@ -108,25 +106,40 @@ test "a moved file is a removal and an addition" {
 }
 
 /// The owners of `path` in `OLD` for people. The manifest has this name.
-priv fn owners(name: str, path: str) -> str fails { sangulum_build.Problem } { show_owners(find_owners(OLD, name, path)?) }
+priv fn owners(name: str, path: str) -> str fails { sangulum_build.Problem } { show_owners(find_owners(only(OLD), name, path)?) }
 
 test "owners have a role and every place that names the file" {
-    assert owners("BUILD.sangulum", "src/app_tests.blood")? == "app: test\n  BUILD.sangulum:4:63: inputs\n  BUILD.sangulum:5:12: tests\n"
+    assert owners("BUILD.sangulum", "src/app_tests.blood")? == "app: test\n  BUILD.sangulum:4:68: inputs\n"
     // A copy of an old version can have any name.
-    assert owners("/tmp/old.txt", "go.mod")? == "core: input\n  /tmp/old.txt:13:29: inputs\nsuite: input\n  /tmp/old.txt:20:34: inputs\n"
-    assert owners("old", "build/core.a")? == "core: output\n  old:14:14: outputs\n"
-    let absent = find_owners(OLD, "old", "src")?
+    assert owners("/tmp/old.txt", "go.mod")? == "core: input\n  /tmp/old.txt:12:29: inputs\nsuite: input\n  /tmp/old.txt:19:39: inputs\n"
+    assert owners("old", "build/core.a")? == "core: output\n  old:13:14: outputs\n"
+    let absent = find_owners(only(OLD), "old", "src")?
     assert absent.owners.is_empty() && absent.excluded.is_empty()
     assert show_owners(absent) == "no target declares `src`\n"
 }
 
 test "an excluded path names the entry that covers it" {
-    assert owners("old", "docs")? == "excluded by `docs`\n  old:25:11: excluded\n"
-    assert owners("old", "docs/guide.md")? == "excluded by `docs`\n  old:25:11: excluded\n"
+    assert owners("old", "docs")? == "excluded by `docs`\n  old:23:11: excluded\n"
+    assert owners("old", "docs/guide.md")? == "excluded by `docs`\n  old:23:11: excluded\n"
     assert owners("old", "docs-old")? == "no target declares `docs-old`\n"
-    let found = find_owners(OLD, "old", "docs/guide.md")?
+    let found = find_owners(only(OLD), "old", "docs/guide.md")?
     assert found.owners.is_empty()
-    assert std.json.encode(found.excluded) == "[{\"entry\":\"docs\",\"place\":{\"file\":\"old\",\"field\":\"excluded\",\"line\":25,\"column\":11}}]"
+    assert std.json.encode(found.excluded) == "[{\"entry\":\"docs\",\"place\":{\"file\":\"old\",\"field\":\"excluded\",\"line\":23,\"column\":11}}]"
+}
+
+test "a list is no difference and has the places of its files" {
+    let own = "test \"src/app_tests.blood\", test \"src/parser_tests.blood\""
+    let split = only(OLD.replace(own, "list \"src/app.files\""))
+    split.lists.push(sangulum_build.manifest.list_text("src/app.files", "// Fast.\ntest \"app_tests.blood\"\ntest \"parser_tests.blood\"\n"))
+    assert compare(only(OLD), split)?.equal && compare(split, only(OLD))?.equal
+    assert show_owners(find_owners(split, "/work/old.sangulum", "src/parser_tests.blood")?) == "app: test\n  /work/src/app.files:3:6: inputs\n"
+    assert show_owners(find_owners(split, "old", "src/app.files")?) == "app: list\n  old:4:68: inputs\n"
+    assert std.json.encode(find_owners(split, "old", "src/app.files")?.owners[0].role) == "\"list\""
+    split.lists[0].text = std.bytes.Bytes.from_vec(std.bytes.of_str("test \"app_tests.blood\"\nsource \"parser_tests.blood\"\n"))
+    assert show_comparison(compare(only(OLD), split)?) == "changed target app\n  - tests src/parser_tests.blood\nno target runs src/parser_tests.blood\n"
+    split.lists = []
+    let .Err(error) = try find_owners(split, "old", "src/app.blood") else { assert false; return }
+    assert error.message == "BUILD.sangulum:4:68: target `app`, field `inputs`: the list `src/app.files` is missing"
 }
 
 test "a manifest that could not be planned is no empty answer" {
@@ -137,15 +150,15 @@ test "a manifest that could not be planned is no empty answer" {
         (OLD.replace("needs []", "needs [suite]"), "cycle"),
     ]
     for (broken, code) in cases {
-        let .Err(old) = try compare(broken, OLD) else { assert false; return }
+        let .Err(old) = try compare(only(broken), only(OLD)) else { assert false; return }
         assert old.message.starts_with("old manifest: ")
-        let .Err(new) = try compare(OLD, broken) else { assert false; return }
+        let .Err(new) = try compare(only(OLD), only(broken)) else { assert false; return }
         assert new.message.starts_with("new manifest: ") && new.code == old.code
-        let .Err(owner) = try find_owners(broken, "old", "src/app.blood") else { assert false; return }
+        let .Err(owner) = try find_owners(only(broken), "old", "src/app.blood") else { assert false; return }
         assert owner.code == old.code
         assert old.code == code
     }
     for path in ["", "/src", "../src", "src/./app.blood"] {
-        assert (try find_owners(OLD, "old", path)).err().map { move problem => problem.code } == .Some("invalid_input")
+        assert (try find_owners(only(OLD), "old", path)).err().map { move problem => problem.code } == .Some("invalid_input")
     }
 }

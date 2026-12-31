@@ -50,18 +50,18 @@ class Plans(unittest.TestCase):
 
     def test_a_plan_with_c_alone_names_its_tools_in_every_language(self):
         languages = {
-            "blood": ('entry "app.main"', ["package.blood", "package.lock", "app.blood"], "app.blood"),
-            "go": ('entry "."', ["go.mod", "main.go", "main_test.go"], "main_test.go"),
+            "blood": ('entry "app.main"', ["package.blood", "package.lock"], "app.blood"),
+            "go": ('entry "."', ["go.mod", "main.go"], "main_test.go"),
         }
         for language, (entry, files, test) in languages.items():
             with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
                 project = Path(folder) / "project"
                 project.mkdir()
-                for name in [*files, "value.h"]:
+                for name in [*files, test, "value.h"]:
                     (project / name).touch()
                 (project / "BUILD.sangulum").write_text(
                     f'target app {{ rule "{language}-program" native ["c"] {entry} '
-                    f'inputs {json.dumps([*files, "value.h"])} tests ["{test}"] '
+                    f'inputs [{", ".join(json.dumps(name) for name in files)}, test "{test}", "value.h"] '
                     'outputs ["build/app"] needs [] }'
                 )
                 settings = {

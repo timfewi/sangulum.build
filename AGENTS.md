@@ -8,7 +8,8 @@ Preserve existing work and stage only the files you reviewed.
 
 One Blood package holds two programs, `sangulum` and `sangulum-lang`. The
 [source layout](CONTRIBUTING.md#source-layout) says what each directory owns. Add new
-files to `BUILD.sangulum`, which Build uses to build itself. Keep the package and
+files to the `*.files` list of their directory. Build uses `BUILD.sangulum` and these lists to
+build itself. Keep the package and
 `fixtures/diamond` on the same Blood release.
 
 ## Development

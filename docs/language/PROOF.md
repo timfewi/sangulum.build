@@ -38,8 +38,7 @@ matters when checking an agent's explanation.
 target parser {
     rule "blood-program"
     entry "diamond.parser.main"
-    inputs ["package.blood", "package.lock", "src/parser.blood"]
-    tests ["src/parser.blood"]
+    inputs ["package.blood", "package.lock", test "src/parser.blood"]
     outputs ["build/parser"]
     needs [core]
 }

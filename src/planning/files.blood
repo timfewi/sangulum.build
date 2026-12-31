@@ -1,0 +1,239 @@
+/// The text of a manifest and of the lists that it names. The lists belong to the manifest: whoever reads,
+/// identifies or compares one needs the same version of all of them, so they travel together.
+namespace sangulum_build.manifest
+
+/// A list and its path in the project.
+pub struct ListText {
+    pub path: str,
+    pub text: std.bytes.Bytes,
+}
+
+/// A position counts through the root and then through each list, with one byte between two files. So it says
+/// alone where a value stands.
+pub struct Files {
+    pub root: std.bytes.Bytes,
+    /// Sorted bytewise by path.
+    pub lists: Vec<ListText>,
+}
+
+/// A manifest that names no list, or whose lists are of no interest.
+pub fn alone(root: [u8]) -> Files { Files { root: std.bytes.Bytes.from_vec(root.to_vec()), lists: [] } }
+
+/// Reads the manifest at `path` and its lists, which it names relative to its own directory. All must be the
+/// files themselves: a symbolic link is refused without a look at its destination. The directory may be one.
+pub fn read(path: str) -> Files needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let root = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail invalid(read_fault(path, kind)),
+    }
+    let files = Files { root, lists: [] }
+    let project = std.path.parent(path) ?? ""
+    if project.is_empty() { project = "." }
+    let size = files.root.len()
+    for (target, item) in named_lists(files)? {
+        let name = item.value
+        if input_fault(project, name) is .Some(reason) { fail files.located(list_fault(target, item, "the list ${quote(name)} $reason")) }
+        let text = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(project, name), MAX_BYTES - size) catch {
+            std.sys.IoError { kind: .Invalid, .. } => fail files.located(list_fault(target, item, too_large(name))),
+            std.sys.IoError { kind, .. } => fail files.located(list_fault(target, item, "cannot read the list ${quote(name)}: ${std.text.show(kind)}")),
+        }
+        size += text.len()
+        files.lists.push(ListText { path: name.clone(), text })
+    }
+    files
+}
+
+/// Why the manifest at `path` could not be read. File systems report a refused link in different
+/// ways, so the entry itself decides whether it is one.
+priv fn read_fault(path: str, kind: std.sys.IoKind) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(entry) && entry.kind == .Symlink {
+        return "the manifest is a symbolic link, put the real file in its place"
+    }
+    if kind == .Invalid { return "must be a regular file of at most ${MAX_BYTES} bytes" }
+    "cannot read the file: ${std.text.show(kind)}"
+}
+
+/// Every list that the root names, sorted by path, and the target that names it first.
+priv fn named_lists(files: Files) -> Vec<(str, sangulum_build.language.Text)> fails { sangulum_build.Problem } {
+    let found: Vec<(str, sangulum_build.language.Text)> = []
+    let names: Set<str> = Set.new()
+    for target in read_source(files.root.view_of())?.targets {
+        for item in target.inputs.items {
+            if item.mark != .List || !names.insert(item.value.clone()) { continue }
+            check_list_path(target.name.value, item) catch { fault => fail files.located(fault) }
+            found.push((target.name.value.clone(), item.clone()))
+        }
+    }
+    found.sort_by { a, b => a.1.value.cmp(b.1.value) }
+    found
+}
+
+priv fn list_fault(target: str, item: sangulum_build.language.Text, reason: str) -> sangulum_build.language.Fault {
+    fault_of(target, "inputs", item.start, reason)
+}
+
+priv fn check_list_path(target: str, item: sangulum_build.language.Text) fails { sangulum_build.language.Fault } {
+    if path_fault(item.value) is .Some(reason) { fail list_fault(target, item, "path ${quote(item.value)} $reason") }
+    if !item.value.ends_with(LIST_SUFFIX) { fail list_fault(target, item, "the name of the list ${quote(item.value)} must end with `$LIST_SUFFIX`") }
+}
+
+/// Requires that `load` can read a file of this size.
+pub fn check_size(bytes: u64) fails { sangulum_build.Problem } {
+    if bytes > MAX_BYTES { fail invalid("the manifest has more than $MAX_BYTES bytes") }
+}
+
+/// The declarations of a manifest as they are written, without the content of its lists. Only the size and the
+/// syntax are checked.
+pub fn read_source(source: [u8]) -> sangulum_build.language.Source fails { sangulum_build.Problem } {
+    check_size(source.len())?
+    let text = check_text(FILE, source)?
+    sangulum_build.language.parse(text) catch { fault => fail alone(source).located(fault) }
+}
+
+/// The same for one list. An error calls it `name`.
+pub fn read_listing(name: str, source: [u8]) -> sangulum_build.language.Listing fails { sangulum_build.Problem } {
+    if source.len() > MAX_BYTES { fail problem_at(name, source, MAX_BYTES, "a list has at most $MAX_BYTES bytes") }
+    let text = check_text(name, source)?
+    let listing = sangulum_build.language.parse_list(text) catch { fault => fail problem_at(name, source, fault.at, fault.reason) }
+    if listing.items.is_empty() { fail problem_at(name, source, 0, "expected at least one `source` or `test`") }
+    listing
+}
+
+/// Requires plain UTF-8, which is what the grammar works on.
+priv fn check_text(name: str, source: [u8]) -> str fails { sangulum_build.Problem } {
+    std.bytes.validate_utf8(source) catch {
+        std.Malformed { at } => fail problem_at(name, source, at, "the text is not valid UTF-8"),
+    }
+    if source.starts_with(b"\xef\xbb\xbf") {
+        fail problem_at(name, source, 0, "the file starts with a byte order mark, save it as plain UTF-8")
+    }
+    std.text.from_utf8_lossy(source)
+}
+
+/// The declarations with the entries of each list in its place. Their paths are relative to the project, and their
+/// positions count through all files.
+pub fn expand(files: Files) -> sangulum_build.language.Source fails { sangulum_build.Problem } {
+    let entries: Map<str, Vec<sangulum_build.language.Text>> = Map.new()
+    // The bytes of the paths in each list.
+    let lengths: Map<str, u64> = Map.new()
+    let base = files.root.len() + 1
+    let size = files.root.len()
+    // How much all paths have so far. Every list counts once here and once for each target below.
+    let total: u64 = 0
+    for list in files.lists {
+        let source = list.text.view_of()
+        size += source.len()
+        if size > MAX_BYTES { fail refused_list(files, list.path, too_large(list.path))? }
+        if entries.contains(list.path) { fail refused_list(files, list.path, "the list ${quote(list.path)} is given twice")? }
+        let dir = std.path.parent(list.path) ?? ""
+        let items: Vec<sangulum_build.language.Text> = []
+        let known: Map<str, u64> = Map.new()
+        let bytes: u64 = 0
+        for item in read_listing(list.path, source)?.items {
+            bytes += dir.len() + 1 + item.value.len()
+            if total + bytes > MAX_PATH_BYTES { fail problem_at(list.path, source, item.start, too_long()) }
+            let value = if dir.is_empty() { item.value.clone() } else { "$dir/${item.value}" }
+            // Below a directory a name can start with a hyphen, because no tool takes the whole path for a flag.
+            let checked = if item.value.starts_with("-") { value.clone() } else { item.value.clone() }
+            if path_fault(checked) is .Some(reason) {
+                fail problem_at(list.path, source, item.start, "path ${quote(item.value)} $reason")
+            }
+            let start = base + item.start
+            if known.lookup(value) is .Some(first) { fail files.located(repeated(sangulum_build.language.Fault { target: "", field: "", at: start, reason: "" }, value, first)) }
+            known.insert(value.clone(), start)
+            // Comments stay in the list. Every target that names it would get a copy of them.
+            items.push(sangulum_build.language.Text { value, start, end: base + item.end, comments: [], ..item.clone() })
+        }
+        entries.insert(list.path.clone(), items)
+        lengths.insert(list.path.clone(), bytes)
+        total += bytes
+        base += source.len() + 1
+    }
+    let file = read_source(files.root.view_of())?
+    let count: u64 = 0
+    for target in mut file.targets {
+        let items: Vec<sangulum_build.language.Text> = []
+        let known: Map<str, u64> = Map.new()
+        let written = target.inputs.items.clone()
+        let name = target.name.value.clone()
+        for item in written {
+            if item.mark != .List {
+                count += 1
+                if count > MAX_INPUTS { fail files.located(list_fault(name, item, too_many())) }
+                items.push(item.clone())
+                continue
+            }
+            check_list_path(name, item) catch { fault => fail files.located(fault) }
+            let .Some(found) = entries.lookup(item.value) else {
+                fail files.located(list_fault(name, item, "the list ${quote(item.value)} is missing"))
+            }
+            if known.lookup(item.value) is .Some(first) {
+                fail files.located(repeated(list_fault(name, item, ""), item.value, first))
+            }
+            count += found.len()
+            if count > MAX_INPUTS { fail files.located(list_fault(name, item, too_many())) }
+            total += lengths.lookup(item.value) ?? 0
+            if total > MAX_PATH_BYTES { fail files.located(list_fault(name, item, too_long())) }
+            known.insert(item.value.clone(), item.start)
+            target.lists.push(item.clone())
+            items.append_cloned(found)
+        }
+        target.inputs.items = items
+    }
+    file
+}
+
+priv fn repeated(fault: sangulum_build.language.Fault, value: str, first: u64) -> sangulum_build.language.Fault {
+    sangulum_build.language.Fault { reason: "duplicate entry ${quote(value)}", other: .Some(first), ..fault.clone() }
+}
+
+/// Something is wrong with the list at `path` as a whole. The target that names it first gives the place.
+priv fn refused_list(files: Files, path: str, reason: str) -> sangulum_build.Problem fails { sangulum_build.Problem } {
+    for (target, item) in named_lists(files)? {
+        if item.value == path { return files.located(list_fault(target, item, reason)) }
+    }
+    invalid(reason)
+}
+
+priv fn too_long() -> str { "the paths of all inputs together have more than $MAX_PATH_BYTES bytes" }
+
+priv fn too_large(list: str) -> str { "with the list ${quote(list)} the manifest has more than $MAX_BYTES bytes" }
+
+priv fn too_many() -> str { "all targets together have more than $MAX_INPUTS inputs" }
+
+/// The file at the position `at` with the line and column there.
+pub fn Files.place(files: Files, at: u64) -> (str, u64, u64) {
+    let rest = at
+    let texts = [(FILE.clone(), files.root.clone())].to_vec()
+    for list in files.lists { texts.push((list.path.clone(), list.text.clone())) }
+    let last = texts.len() - 1
+    for i in 0..last {
+        if rest <= texts[i].1.len() { return place_in(texts[i].0, texts[i].1, rest) }
+        rest -= texts[i].1.len() + 1
+    }
+    place_in(texts[last].0, texts[last].1, rest)
+}
+
+priv fn place_in(name: str, text: std.bytes.Bytes, at: u64) -> (str, u64, u64) {
+    let (line, column) = sangulum_build.language.position(text.view_of(), std.num.min(at, text.len()))
+    (name.clone(), line, column)
+}
+
+pub fn Files.located(files: Files, fault: sangulum_build.language.Fault) -> sangulum_build.Problem {
+    let places: Vec<str> = []
+    if !fault.target.is_empty() { places.push("target `${fault.target}`") }
+    if !fault.field.is_empty() { places.push("field `${fault.field}`") }
+    let place = if places.is_empty() { "" } else { "${std.text.join(places, ", ")}: " }
+    let (file, line, column) = files.place(fault.at)
+    let first = ""
+    if fault.other is .Some(other) {
+        let (file, line, column) = files.place(other)
+        first = ", which $file:$line:$column has already"
+    }
+    sangulum_build.problem("invalid_manifest", "$file:$line:$column: $place${fault.reason}$first")
+}
+
+/// A fault at the byte `at` of one file, in the form that editors and terminals turn into a link.
+priv fn problem_at(name: str, source: [u8], at: u64, message: str) -> sangulum_build.Problem {
+    let (line, column) = sangulum_build.language.position(source, at)
+    sangulum_build.problem("invalid_manifest", "$name:$line:$column: $message")
+}

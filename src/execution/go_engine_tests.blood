@@ -24,8 +24,7 @@ test "Go reuses a verified executable, reruns tests and gates a Blood build" {
 target core {
     rule "blood-program"
     entry "diamond.core.main"
-    inputs ["package.blood", "package.lock", "src/core.blood"]
-    tests ["src/core.blood"]
+    inputs ["package.blood", "package.lock", test "src/core.blood"]
     outputs ["build/core"]
     needs [hello]
 }

@@ -49,20 +49,20 @@ priv fn check_blood_program(declared: sangulum_build.language.Declaration, targe
         && !((std.path.file_name(path) ?? "") is "package.blood" | "workspace.blood") }) {
         fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list a Blood source for the library")
     }
-    for file in declared.tests.items {
-        if test_fault(file.value, target.inputs) is .Some(reason) {
-            fail sangulum_build.manifest.fault(declared, "tests", file.start, "${sangulum_build.language.quote(file.value)} $reason")
+    for file in declared.inputs.items {
+        if file.mark != .Test { continue }
+        if test_fault(file.value) is .Some(reason) {
+            fail sangulum_build.manifest.fault(declared, "inputs", file.start, "${sangulum_build.language.quote(file.value)} $reason")
         }
     }
 }
 
-/// Why `file` cannot hold tests of a target with these `inputs`.
-priv fn test_fault(file: str, inputs: Vec<str>) -> Option<str> {
-    if !file.ends_with(".blood") { return .Some("is not a `.blood` file") }
+/// Why `file` cannot hold tests.
+priv fn test_fault(file: str) -> Option<str> {
+    if !file.ends_with(".blood") { return .Some("is marked as `test` but is not a `.blood` file") }
     if (std.path.file_name(file) ?? "") is "package.blood" | "workspace.blood" {
         return .Some("describes a package and holds no tests")
     }
-    if !listed(inputs, file) { return .Some("is missing in `inputs`") }
     .None
 }
 

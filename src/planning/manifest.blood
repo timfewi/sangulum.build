@@ -1,5 +1,5 @@
-/// The targets of a project: their types, the reader of `BUILD.sangulum` and the check of the files that
-/// it declares. `language` knows the grammar, `rules` knows what a target of each rule must look like.
+/// The targets of a project: their types, the reader of `BUILD.sangulum` with the lists that it names and the
+/// check of the files that they declare. `language` knows the grammar, `rules` knows what a target of each rule must look like.
 namespace sangulum_build.manifest
 
 /// Tool family. The role of a target selects a program, a library or tests.
@@ -54,7 +54,10 @@ pub struct Target {
     pub entry: str,
     /// The files that this target itself owns, without those of its dependencies.
     pub inputs: Vec<str>,
+    /// The inputs whose tests this target runs.
     pub tests: Vec<str>,
+    /// The files that name some of the inputs. Commands do not see them.
+    pub lists: Vec<str> = [],
     pub outputs: Vec<str>,
     /// The names in `needs`. They are well-formed, but `parse` does not require that they exist.
     pub deps: Vec<str>,
@@ -71,66 +74,55 @@ pub struct Manifest {
 }
 
 pub const FILE: str = "BUILD.sangulum"
+/// How the name of a list ends.
+const LIST_SUFFIX: str = ".files"
+/// The largest manifest together with its lists.
 const MAX_BYTES: u64 = 1_048_576
+/// How many inputs all targets can have together. Lists that many targets share would otherwise grow a small
+/// manifest without limit.
+const MAX_INPUTS: u64 = 250_000
+/// How many bytes the paths of all these inputs can have together, for the same reason: every entry of a list gets
+/// the directory of the list in front.
+const MAX_PATH_BYTES: u64 = 67_108_864
 
-/// Reads and parses the manifest of `project`. It must be the file itself: a symbolic link in its
-/// place is refused without a look at its destination. `project` itself may be a link.
+/// Reads and parses the manifest of `project`.
 pub fn load(project: str) -> Manifest needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    parse(read(std.path.join(project, FILE))?)?
-}
-
-/// The bytes of the manifest at `path`.
-priv fn read(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    std.sys.Fs.read_regular_bounded_nofollow(path, MAX_BYTES) catch {
-        std.sys.IoError { kind, .. } => fail invalid(read_fault(path, kind)),
-    }
-}
-
-/// Why the manifest at `path` could not be read. File systems report a refused link in different
-/// ways, so the entry itself decides whether it is one.
-priv fn read_fault(path: str, kind: std.sys.IoKind) -> str needs { std.sys.Fs } {
-    if (try std.sys.Fs.lstat(path)) is .Ok(entry) && entry.kind == .Symlink {
-        return "the manifest is a symbolic link, put the real file in its place"
-    }
-    if kind == .Invalid { return "must be a regular file of at most ${MAX_BYTES} bytes" }
-    "cannot read the file: ${std.text.show(kind)}"
+    parse_files(read(std.path.join(project, FILE))?)?
 }
 
 /// Parses a manifest and checks everything that needs neither the file system nor the graph.
 /// Unknown dependencies, cycles and colliding outputs are left to the graph.
-pub fn parse(source: [u8]) -> Manifest fails { sangulum_build.Problem } {
-    let file = read_source(source)?
-    try { read_targets(file)? } catch { fault => fail located(source, fault) }
-}
-
-/// Requires that `load` can read a manifest of this size.
-pub fn check_size(bytes: u64) fails { sangulum_build.Problem } {
-    if bytes > MAX_BYTES { fail invalid("the manifest has more than $MAX_BYTES bytes") }
-}
-
-/// The declarations of a manifest as they are written. Only its size and its syntax are checked.
-pub fn read_source(source: [u8]) -> sangulum_build.language.Source fails { sangulum_build.Problem } {
-    check_size(source.len())?
-    std.bytes.validate_utf8(source) catch {
-        std.Malformed { at } => fail invalid_at(source, at, "the text is not valid UTF-8"),
-    }
-    if source.starts_with(b"\xef\xbb\xbf") {
-        fail invalid_at(source, 0, "the file starts with a byte order mark, save it as plain UTF-8")
-    }
-    sangulum_build.language.parse(std.text.from_utf8_lossy(source)) catch { fault => fail located(source, fault) }
+pub fn parse_files(files: Files) -> Manifest fails { sangulum_build.Problem } {
+    let file = expand(files)?
+    try { read_targets(file)? } catch { fault => fail files.located(fault) }
 }
 
 /// Requires that every declared input is a readable regular file and that no part of its path below
 /// `project` is a symbolic link. A link would hide the file that is really read. `project` itself may
-/// be a link.
-pub fn check_inputs(project: str, m: Manifest) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+/// be a link. `files` is the text that `m` comes from, which gives a fault its place.
+pub fn check_inputs(project: str, m: Manifest, files: Files) needs { std.sys.Fs } fails { sangulum_build.Problem } {
     for target in m.targets {
         for input in target.inputs {
             if (input_fault(project, input)) is .Some(fault) {
-                fail invalid("target `${target.name}`, field `inputs`: ${sangulum_build.language.quote(input)} $fault")
+                let place = place_of_input(files, target.name, input)
+                fail sangulum_build.problem("invalid_manifest", "$place: target `${target.name}`, field `inputs`: ${sangulum_build.language.quote(input)} $fault")
             }
         }
     }
+}
+
+/// Where the target `name` of `files` declares `input`.
+priv fn place_of_input(files: Files, name: str, input: str) -> str {
+    let .Ok(source) = try expand(files) else { return FILE.clone() }
+    for target in source.targets {
+        if target.name.value != name { continue }
+        for item in target.inputs.items {
+            if item.value != input { continue }
+            let (file, line, column) = files.place(item.start)
+            return "$file:$line:$column"
+        }
+    }
+    FILE.clone()
 }
 
 /// What is wrong with the file `input` of `project`. Only a regular file is opened, because opening
@@ -175,20 +167,6 @@ priv fn invalid(message: str) -> sangulum_build.Problem {
     sangulum_build.problem("invalid_manifest", "$FILE: $message")
 }
 
-/// A fault at the byte `at`, in the form that editors and terminals turn into a link.
-priv fn invalid_at(source: [u8], at: u64, message: str) -> sangulum_build.Problem {
-    let (line, column) = sangulum_build.language.position(source, at)
-    sangulum_build.problem("invalid_manifest", "$FILE:$line:$column: $message")
-}
-
-priv fn located(source: [u8], fault: sangulum_build.language.Fault) -> sangulum_build.Problem {
-    let places: Vec<str> = []
-    if !fault.target.is_empty() { places.push("target `${fault.target}`") }
-    if !fault.field.is_empty() { places.push("field `${fault.field}`") }
-    let place = if places.is_empty() { "" } else { "${std.text.join(places, ", ")}: " }
-    invalid_at(source, fault.at, "$place${fault.reason}")
-}
-
 /// What is wrong with the value of `field` that starts at the byte `at`.
 pub fn fault(target: sangulum_build.language.Declaration, field: str, at: u64, reason: str) -> sangulum_build.language.Fault {
     fault_of(target.name.value, field, at, reason)
@@ -228,15 +206,36 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
         native: sangulum_build.rules.native(rule, declared, read_list(declared.name.value, "native", declared.native)?)?,
         entry: if declared.entry is .Some(entry) { entry.value.clone() } else { "" },
         inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
-        tests: read_paths(declared.name.value, "tests", declared.tests, role == .Library)?,
+        tests: sorted_values(declared.inputs.items.filter { item => item.mark == .Test }),
+        lists: sorted_values(declared.lists),
         outputs: read_paths(declared.name.value, "outputs", declared.outputs, role == .Test || role == .Library && rule == .BloodProgram)?,
         deps: read_list(declared.name.value, "needs", declared.needs)?,
     }
     for need in declared.needs.items {
         if !is_name(need.value) { fail fault(declared, "needs", need.start, "$NAME_RULE, found ${quote(need.value)}") }
     }
+    check_lists(declared, target.inputs)?
     sangulum_build.rules.check(rule, declared, target)?
+    if target.tests.is_empty() && role != .Library {
+        fail fault(declared, "inputs", declared.inputs.start, "write `test` before each file whose tests the target runs, at least one")
+    }
     target
+}
+
+/// Refuses a path that the target names both as a list and as a file of its own.
+priv fn check_lists(declared: sangulum_build.language.Declaration, inputs: Vec<str>) fails { sangulum_build.language.Fault } {
+    for list in declared.lists {
+        if (try inputs.binary_search(list.value)).is_err() { continue }
+        let both = declared.inputs.items.filter { item => item.value == list.value }
+        both.push(list.clone())
+        read_list(declared.name.value, "inputs", sangulum_build.language.List { items: both, ..declared.inputs.clone() })?
+    }
+}
+
+priv fn sorted_values(items: Vec<sangulum_build.language.Text>) -> Vec<str> {
+    let values = items.map { item => item.value.clone() }
+    values.sort()
+    values
 }
 
 /// The values of `list`, sorted. Refuses duplicates and names the second one in the order of the text.
@@ -245,7 +244,10 @@ priv fn read_list(owner: str, field: str, list: sangulum_build.language.List) ->
     let sorted = list.items.clone()
     sorted.sort_by_key { item => (item.value.clone(), item.start) }
     for i in 1..sorted.len() {
-        if sorted[i].value == sorted[i - 1].value { fail fault_of(owner, field, sorted[i].start, "duplicate entry ${quote(sorted[i].value)}") }
+        if sorted[i].value == sorted[i - 1].value {
+            let repeated = fault_of(owner, field, sorted[i].start, "duplicate entry ${quote(sorted[i].value)}")
+            fail sangulum_build.language.Fault { other: .Some(sorted[i - 1].start), ..repeated }
+        }
     }
     sorted.map { item => item.value.clone() }
 }
@@ -277,6 +279,7 @@ priv fn find_overlap(file: sangulum_build.language.Source, entries: Vec<sangulum
     let paths: Vec<(str, Option<sangulum_build.language.Text>)> = []
     for owner in file.targets {
         for input in owner.inputs.items { paths.push((order(input.value), .None)) }
+        for list in owner.lists { paths.push((order(list.value), .None)) }
     }
     for item in entries { paths.push((order(item.value), .Some(item.clone()))) }
     paths.sort_by { a, b => a.0.cmp(b.0) }
@@ -351,6 +354,9 @@ priv fn input_overlap(file: sangulum_build.language.Source, path: str) -> Option
             if overlaps(path, input.value) {
                 return .Some("${quote(path)} overlaps the input ${quote(input.value)} of target `${owner.name.value}`")
             }
+        }
+        for list in owner.lists {
+            if overlaps(path, list.value) { return .Some("${quote(path)} overlaps the list ${quote(list.value)} of the manifest") }
         }
     }
     .None

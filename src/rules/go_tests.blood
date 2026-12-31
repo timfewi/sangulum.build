@@ -3,8 +3,7 @@ namespace sangulum_build.rules
 priv const GO: str = r#"target app {
     rule "go-program"
     entry "./cmd/app"
-    inputs ["go.mod", "cmd/app/main.go", "cmd/app/main_test.go", "lib/a_test.go", "lib/b_test.go", "lib/lib.go"]
-    tests ["lib/b_test.go", "lib/a_test.go", "cmd/app/main_test.go"]
+    inputs ["go.mod", "cmd/app/main.go", test "cmd/app/main_test.go", test "lib/a_test.go", test "lib/b_test.go", "lib/lib.go"]
     outputs ["build/app"]
     needs []
 }
@@ -13,8 +12,9 @@ priv const GO: str = r#"target app {
 test "the Go example plans without Blood inputs or a toolchain" {
     provide { std.sys.SystemFs } {
         let project = "examples/hello-go"
-        let manifest = sangulum_build.manifest.load(project)?
-        sangulum_build.manifest.check_inputs(project, manifest)?
+        let files = sangulum_build.manifest.read("$project/BUILD.sangulum")?
+        let manifest = sangulum_build.manifest.parse_files(files)?
+        sangulum_build.manifest.check_inputs(project, manifest, files)?
         let graph = sangulum_build.graph.resolve(move manifest)?
         let actions = sangulum_build.graph.expand(graph, "hello")?
         assert actions.len() == 2
@@ -49,8 +49,7 @@ test "Go tests select each package once and keep dependency tests separate" {
     source.push(r#"target other {
     rule "go-program"
     entry "./cmd/other"
-    inputs ["go.mod", "cmd/other/main.go", "cmd/other/main_test.go"]
-    tests ["cmd/other/main_test.go"]
+    inputs ["go.mod", "cmd/other/main.go", test "cmd/other/main_test.go"]
     outputs ["build/other"]
     needs []
 }"#)
@@ -72,13 +71,16 @@ test "Go manifest errors locate the bad value and tell the author how to fix it"
     for (from, to, fault) in [
         ("go.mod", "go.sum", "list `go.mod` at the project root"),
         ("cmd/app/main.go", "cmd/lib/main.go", "list a non-test `.go` source of `./cmd/app`"),
-        ("lib/a_test.go", "lib/helper.go", "must be a `*_test.go` file"),
-        ("lib/a_test.go", "lib/_ignore_test.go", "must be a `*_test.go` file"),
-        ("tests [\"lib/b_test.go\", ", "tests [", "list `lib/b_test.go` in `tests` as well"),
-        ("tests [", "tests [\"missing_test.go\", ", "`missing_test.go` is missing in `inputs`"),
+        ("lib/a_test.go", "lib/helper.go", "`lib/helper.go` is marked as `test` but is not a `*_test.go` file"),
+        ("lib/a_test.go", "lib/_ignore_test.go", "is marked as `test` but is not a `*_test.go` file"),
+        ("test \"lib/b_test.go\"", "\"lib/b_test.go\"", "Go runs the tests in `lib/b_test.go`, so mark it as `test`"),
+        ("test \"cmd/app/main_test.go\", test \"lib/a_test.go\", test \"lib/b_test.go\", ", "", "write `test` before each file whose tests the target runs, at least one"),
         ("outputs [", "outputs [\"out\", ", "the rule `go-program` has exactly one output"),
     ] {
         let .Err(error) = try sangulum_build.manifest.parse(GO.replace(from, to)) else { assert false; return }
         assert error.code == "invalid_manifest" && error.message.contains(fault)
     }
+    // Go skips a name with an underscore in front, so such a file is data without a mark.
+    let data = sangulum_build.manifest.parse(GO.replace("\"lib/lib.go\"", "\"lib/_ignore_test.go\", \"lib/lib.go\""))?
+    assert data.targets[0].inputs.contains("lib/_ignore_test.go") && !data.targets[0].tests.contains("lib/_ignore_test.go")
 }

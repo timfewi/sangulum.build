@@ -1,8 +1,7 @@
 target first {
     rule "blood-program"
     entry "example.first.main"
-    inputs ["package.blood", "package.lock", "src/first.blood"]
-    tests ["src/first.blood"]
+    inputs ["package.blood", "package.lock", test "src/first.blood"]
     outputs ["build/first"]
     needs [absent]
 }

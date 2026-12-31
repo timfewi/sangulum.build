@@ -357,16 +357,14 @@ test "a second compiler verification sees an edit to its dependency" {
 target parser {
     rule "blood-program"
     entry "diamond.parser.main"
-    inputs ["package.blood", "package.lock", "src/core.blood", "src/parser.blood"]
-    tests ["src/core.blood", "src/parser.blood"]
+    inputs ["package.blood", "package.lock", test "src/core.blood", test "src/parser.blood"]
     outputs ["build/parser"]
     needs []
 }
 target compiler {
     rule "blood-program"
     entry "diamond.compiler.main"
-    inputs ["package.blood", "package.lock", "src/compiler.blood"]
-    tests ["src/compiler.blood"]
+    inputs ["package.blood", "package.lock", test "src/compiler.blood"]
     outputs ["build/compiler"]
     needs [parser]
 }

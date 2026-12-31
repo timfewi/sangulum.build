@@ -27,12 +27,12 @@ pub struct MergeReport {
     pub checks: Vec<Replay>,
 }
 
-/// The text of `BUILD.sangulum` before both edits, on each branch and after the merge.
+/// The manifest with its lists before both edits, on each branch and after the merge.
 pub struct Snapshots {
-    pub base: str,
-    pub left: str,
-    pub right: str,
-    pub merged: str,
+    pub base: sangulum_build.manifest.Files,
+    pub left: sangulum_build.manifest.Files,
+    pub right: sangulum_build.manifest.Files,
+    pub merged: sangulum_build.manifest.Files,
 }
 
 /// Checks a merge against its base and both branches. `first` is the promise of the left side and `second`
@@ -42,7 +42,7 @@ pub fn merge(files: Snapshots, first: sangulum_build.proof.Obligation, second: s
     let base = read_manifest(files.base)?
     let left = read_manifest(files.left)?
     let right = read_manifest(files.right)?
-    let cycle = sangulum_build.graph.find_cycle(sangulum_build.manifest.parse(std.bytes.of_str(files.merged))?)?
+    let cycle = sangulum_build.graph.find_cycle(sangulum_build.manifest.parse_files(files.merged)?)?
     if !cycle.is_empty() { return stop_merge(.Invalid, describe_cycle(base, cycle)) }
     check_merge(base, left, right, read_manifest(files.merged)?, first, second)
 }

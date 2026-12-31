@@ -4,8 +4,7 @@ namespace sangulum_build.undeclared
 priv const GO: str = r#"target tool {
     rule "go-program"
     entry "."
-    inputs ["go.mod", "main.go", "main_test.go"]
-    tests ["main_test.go"]
+    inputs ["go.mod", "main.go", test "main_test.go"]
     outputs ["build/tool"]
     needs []
 }
@@ -94,7 +93,7 @@ test "another project, module or package looks after its own sources" {
     let named: Vec<str> = ["a/BUILD.sangulum/x", "a/a.go", "b/go.mod/x", "b/b.go", "c/package.blood/x", "c/c.blood"]
     assert find_in(both, named)? == ["a/a.go", "b/b.go", "c/c.blood"]
     // A test may use another package or module as data.
-    let data = both.replace("\"src/app.blood\"]\n    tests", "\"src/app.blood\", \"sub/package.blood\", \"sub/go.mod\"]\n    tests")
+    let data = both.replace("\"src/app.blood\"]", "\"src/app.blood\", \"sub/package.blood\", \"sub/go.mod\"]")
     assert data != both
     assert find_in(data, ["sub/package.blood", "sub/go.mod", "sub/a.blood", "sub/a.go"])?.is_empty()
 }
@@ -103,8 +102,7 @@ test "another project, module or package looks after its own sources" {
 priv const WORKSPACE: str = r#"target app {
     rule "blood-program"
     entry "lib.main"
-    inputs ["workspace.blood", "lib/package.blood", "lib/src/lib.blood"]
-    tests ["lib/src/lib.blood"]
+    inputs ["workspace.blood", "lib/package.blood", test "lib/src/lib.blood"]
     outputs ["build/app"]
     needs []
 }
@@ -126,14 +124,14 @@ priv fn check_workspace(manifest: str, files: Vec<str>) -> Option<sangulum_build
 
 test "every package in a workspace belongs to the project" {
     assert check_workspace(WORKSPACE, [])?.is_none()
-    assert check_workspace(WORKSPACE, ["lib/src/new_tests.blood"])? == refused("`lib/src/new_tests.blood` (add to `inputs` and `tests` of `app`)")
+    assert check_workspace(WORKSPACE, ["lib/src/new_tests.blood"])? == refused("`lib/src/new_tests.blood` (add as `test` to `inputs` of `app`)")
     // A whole member can be forgotten as well, for example behind a pattern in `workspace.blood`.
     let hint = "(add to `inputs` of a `blood-program` target)"
     assert check_workspace(WORKSPACE, ["more/package.blood", "more/src/a.blood"])? == refused("`more/package.blood` $hint, `more/src/a.blood` $hint")
     assert check_workspace("${WORKSPACE}excluded [\"more\"]", ["more/package.blood", "more/src/a.blood"])?.is_none()
     assert check_workspace(WORKSPACE, [".cache/package.blood", ".cache/a.blood"])?.is_none()
     // Without the workspace the package looks after itself.
-    let data = sangulum_build.manifest.VALID.replace("\"src/app.blood\"]\n    tests", "\"src/app.blood\", \"lib/package.blood\"]\n    tests")
+    let data = sangulum_build.manifest.VALID.replace("\"src/app.blood\"]", "\"src/app.blood\", \"lib/package.blood\"]")
     assert find_in(data, ["lib/package.blood", "lib/new.blood"])?.is_empty()
 }
 
@@ -181,7 +179,7 @@ test "the message names every file up to a limit" {
         create("/work", GO, [])?
         check("/work", manifest)?
         create("/work", GO, ["b_test.go", "a.go"])?
-        assert (try check("/work", manifest)).err() == refused("`a.go` (add to `inputs` of `tool`), `b_test.go` (add to `inputs` and `tests` of `tool`)")
+        assert (try check("/work", manifest)).err() == refused("`a.go` (add to `inputs` of `tool`), `b_test.go` (add as `test` to `inputs` of `tool`)")
         let many: Vec<str> = []
         for i in 10..33 { many.push("m$i.go") }
         create("/many", GO, many)?
@@ -193,14 +191,13 @@ test "the message names every file up to a limit" {
     }
 }
 
-/// The manifest `source` with `path` in `inputs` of `target` and, if it is a test, in `tests`.
+/// The manifest `source` with `path` in `inputs` of `target`, as a test if its name says so.
 priv fn declare(source: str, target: str, path: str) -> str {
     let text = std.json.encode(path)
     let is_test = path.ends_with("_test.go") || path.ends_with("_tests.blood")
     let parts = source.split("target ").map { part =>
         if !part.starts_with("$target {") { return part.clone() }
-        let declared = part.replace("inputs [", "inputs [$text, ")
-        if is_test { declared.replace("tests [", "tests [$text, ") } else { declared }
+        part.replace("inputs [", "inputs [${if is_test { "test " } else { "" }}$text, ")
     }
     std.text.join(parts, "target ")
 }
@@ -209,7 +206,7 @@ priv fn declare(source: str, target: str, path: str) -> str {
 priv fn passes(source: str) -> bool needs { std.sys.Fs } {
     let result = try {
         let manifest = sangulum_build.manifest.parse(source)?
-        sangulum_build.manifest.check_inputs("/work", manifest)?
+        sangulum_build.manifest.check_inputs("/work", manifest, sangulum_build.manifest.alone(std.bytes.of_str(source)))?
         check("/work", manifest)?
     }
     result.is_ok()
@@ -223,7 +220,7 @@ test "hints distinguish native inputs from Go tests and accept the suggested dec
         ("start.sx", "add to `inputs` of `tool`"),
         ("include/helper.h", "add to `inputs` of a `go-program` target with `native [\"c\"]`"),
         ("objects/data.syso", "add to `inputs` of a `go-program` target with `native [\"c\"]`"),
-        ("new_test.go", "add to `inputs` and `tests` of `tool`"),
+        ("new_test.go", "add as `test` to `inputs` of `tool`"),
     ] {
         provide { std.sys.MemFs } {
             create("/work", source, [path.clone()])?
@@ -238,12 +235,12 @@ test "the hint names the targets that own a source in the same directory" {
     let manifest = sangulum_build.manifest.parse(source)?
     for (file, hint, targets) in [
         ("src/new.blood", "add to `inputs` of `app` or `lib`", "app lib"),
-        ("src/new_tests.blood", "add to `inputs` and `tests` of `app` or `lib`", "app lib"),
+        ("src/new_tests.blood", "add as `test` to `inputs` of `app` or `lib`", "app lib"),
         // Only sources count as neighbors, and only those of the same language.
         ("new.go", "add to `inputs` of `tool`", "tool"),
-        ("src/new_test.go", "add to `inputs` and `tests` of a `go-program` target", "tool"),
+        ("src/new_test.go", "add as `test` to `inputs` of a `go-program` target", "tool"),
         ("src/deep/new.blood", "add to `inputs` of a `blood-program` target", "app lib"),
-        ("src/deep/new_tests.blood", "add to `inputs` and `tests` of a `blood-program` target", "app lib"),
+        ("src/deep/new_tests.blood", "add as `test` to `inputs` of a `blood-program` target", "app lib"),
     ] {
         provide { std.sys.MemFs } {
             create("/work", source, [file.clone()])?
@@ -260,11 +257,11 @@ test "the manifest accepts what a hint suggests" {
     let directory = "no target accepts the name of its directory, so rename that or exclude it"
     for (path, hint) in [
         ("new.go", "add to `inputs` of `tool`"),
-        ("new_test.go", "add to `inputs` and `tests` of `tool`"),
+        ("new_test.go", "add as `test` to `inputs` of `tool`"),
         ("lib/é b.go", "add to `inputs` of a `go-program` target"),
         ("lib b/new.go", "add to `inputs` of a `go-program` target"),
-        ("lib/é b_test.go", "add to `inputs` and `tests` of a `go-program` target"),
-        ("build/new_test.go", "add to `inputs` and `tests` of a `go-program` target"),
+        ("lib/é b_test.go", "add as `test` to `inputs` of a `go-program` target"),
+        ("build/new_test.go", "add as `test` to `inputs` of a `go-program` target"),
         ("build/tool/new.go", output.clone()),
         ("build/tool/new_test.go", output.clone()),
         ("lib b/new_test.go", directory.clone()),
@@ -275,7 +272,7 @@ test "the manifest accepts what a hint suggests" {
             create("/work", GO, [path.clone()])?
             assert !passes(GO)
             assert suggest("/work", sangulum_build.manifest.parse(GO)?, path) == hint
-            assert passes(declare(GO, "tool", path)) == hint.starts_with("add to")
+            assert passes(declare(GO, "tool", path)) == hint.starts_with("add ")
             // Every one of them can be excluded.
             assert passes("${GO}excluded [${std.json.encode(path)}]")
         }
@@ -429,5 +426,63 @@ test "a name that is not UTF-8 is refused whatever it stands for and the manifes
         assert check_name("lib", b"\xff.go", false, "${GO}excluded [\"lib\"]")?.is_none()
         let valid = sangulum_build.manifest.VALID
         assert check_name("src", b"\xff.blood", false, valid)? == .Some("BUILD.sangulum: the name of `src/\u{fffd}.blood` $reason")
+    }
+}
+
+test "the hint prefers a target with a source beside the file to a list of another one" {
+    let near = "target app {\n    rule \"go-program\"\n    entry \"./app\"\n    inputs [\"go.mod\", \"app/main.go\", test \"app/main_test.go\"]\n    outputs [\"build/app\"]\n    needs []\n}\n"
+    let far = "target lib {\n    rule \"go-library\"\n    entry \"./lib\"\n    inputs [\"go.mod\", list \"lib.files\"]\n    outputs [\"build/lib.a\"]\n    needs []\n}\n"
+    provide { std.sys.MemFs } {
+        for dir in ["app", "lib", "more"] { std.sys.Fs.make_dir_all("/work/$dir")? }
+        for (path, text) in [("BUILD.sangulum", "$near$far"), ("lib.files", "source \"lib/lib.go\"\n")] { std.sys.write_text("/work/$path", text)? }
+        for path in ["go.mod", "app/main.go", "app/main_test.go", "lib/lib.go", "app/new.go"] { std.sys.write_text("/work/$path", "")? }
+        let manifest = sangulum_build.manifest.load("/work")?
+        assert (try check("/work", manifest)).err() == refused("`app/new.go` (add to `inputs` of `app`)")
+        std.sys.Fs.remove("/work/app/new.go")?
+        // Without a neighbor any list will do.
+        std.sys.write_text("/work/more/new.go", "")?
+        assert (try check("/work", manifest)).err() == refused("`more/new.go` (add `source \"more/new.go\"` to `lib.files`)")
+    }
+}
+
+/// `GO` with its sources in two lists.
+priv const LISTED: str = r#"target tool {
+    rule "go-program"
+    entry "."
+    inputs ["go.mod", list "tool.files", list "lib/lib.files"]
+    outputs ["build/tool"]
+    needs []
+}
+"#
+
+test "the hint names the nearest list and its form of the path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/lib/deep")?
+        for (path, text) in [("BUILD.sangulum", LISTED), ("tool.files", "source \"main.go\"\ntest \"main_test.go\"\n"), ("lib/lib.files", "source \"lib.go\"\n")] {
+            std.sys.write_text("/work/$path", text)?
+        }
+        for path in ["go.mod", "main.go", "main_test.go", "lib/lib.go"] { std.sys.write_text("/work/$path", "")? }
+        let manifest = sangulum_build.manifest.load("/work")?
+        check("/work", manifest)?
+        for (path, hint) in [
+            ("new.go", "add `source \"new.go\"` to `tool.files`"),
+            ("lib/new_test.go", "add `test \"new_test.go\"` to `lib/lib.files`"),
+            ("lib/deep/new.go", "add `source \"deep/new.go\"` to `lib/lib.files`"),
+        ] {
+            std.sys.write_text("/work/$path", "")?
+            assert (try check("/work", manifest)).err() == refused("`$path` ($hint)")
+            std.sys.Fs.remove("/work/$path")?
+        }
+        // A Blood target shares the nearest list and has no use for a Go test.
+        let shared = "target page {\n    rule \"blood-library\"\n    inputs [\"package.blood\", \"package.lock\", \"page.blood\", list \"lib/lib.files\"]\n    needs []\n}\n"
+        std.sys.write_text("/work/BUILD.sangulum", "$LISTED$shared")?
+        for path in ["package.blood", "package.lock", "page.blood"] { std.sys.write_text("/work/$path", "")? }
+        std.sys.write_text("/work/lib/new_test.go", "")?
+        let mixed = sangulum_build.manifest.load("/work")?
+        assert (try check("/work", mixed)).err() == refused("`lib/new_test.go` (add `test \"lib/new_test.go\"` to `tool.files`)")
+        std.sys.write_text("/work/BUILD.sangulum", LISTED)?
+        std.sys.Fs.remove("/work/page.blood")?
+        std.sys.write_text("/work/lib/lib.files", "source \"lib.go\"\ntest \"new_test.go\"\n")?
+        check("/work", sangulum_build.manifest.load("/work")?)?
     }
 }

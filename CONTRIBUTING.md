@@ -31,10 +31,11 @@ Keep each `*_tests.blood` file beside the module it exercises.
   shares no traversal with the planner.
 
 `src/cli/main.blood` is the program `sangulum` and `src/cli/lang.blood` is
-`sangulum-lang`. List each new file in [`BUILD.sangulum`](BUILD.sangulum). A test
-file belongs into `tests` too. Only tests that start the Engine belong to no target. Give
-their files the suffix `_engine_tests.blood` and list them in `excluded`. `just check`
-refuses a file that the manifest does not mention.
+`sangulum-lang`. Add each new file to the [file list](docs/cli.md#tests-and-file-lists) of its
+directory, such as `src/planning/planning.files`, with `source` or `test` before it.
+Only tests that start the Engine belong to no target. Give their files the suffix
+`_engine_tests.blood` and list them in `excluded` of [`BUILD.sangulum`](BUILD.sangulum). `just check`
+refuses a file that neither of them mentions. `just format` writes all of them in the standard layout.
 
 ## Local checks
 

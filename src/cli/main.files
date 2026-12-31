@@ -1,0 +1,3 @@
+source "main.blood"
+test "main_tests.blood"
+test "verify_tests.blood"

@@ -2,34 +2,43 @@
 /// one edge. The result differs from the source only by the new entry.
 namespace sangulum_build.changes
 
-/// The identifier of the exact bytes of a manifest.
-pub fn identity(source: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(source))) }
+/// The identifier of the exact bytes of a manifest and its lists. It is the hash of the lines that `b3sum` prints
+/// for these files, the manifest first and then the lists in bytewise order.
+pub fn identity(files: sangulum_build.manifest.Files) -> str {
+    let lines = "${hash(files.root.view_of())}  ${sangulum_build.manifest.FILE}\n"
+    for list in files.lists { lines.push("${hash(list.text.view_of())}  ${list.path}\n") }
+    hash(std.bytes.of_str(lines))
+}
+
+priv fn hash(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
 
 /// The targets of a manifest whose graph has no fault. Claims name exact files, so in contrast to a build
 /// no input may lie below another one: an edit of the lower one would miss the owner of the upper one.
-pub fn read_manifest(source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
-    let manifest = sangulum_build.manifest.parse(std.bytes.of_str(source))?
+pub fn read_manifest(files: sangulum_build.manifest.Files) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    let manifest = sangulum_build.manifest.parse_files(files)?
     check_exact(manifest)?
     sangulum_build.graph.resolve(manifest.clone())?
     manifest
 }
 
-/// Adds an edge to `source`. `base` must be the identity of `source`, which rules out an edit of a version
-/// that the agent never saw, and `edit` must be the granted one. An edge that is already there leaves every
-/// byte as it is.
-pub fn apply(source: str, base: str, edit: sangulum_build.proof.Edit, grant: sangulum_build.proof.Edit) -> str
+/// Adds an edge to the manifest in `files` and returns its new text. The lists stay as they are. `base` must be the
+/// identity of `files`, which rules out an edit of a version that the agent never saw, and `edit` must be the granted
+/// one. An edge that is already there leaves every byte as it is.
+pub fn apply(files: sangulum_build.manifest.Files, base: str, edit: sangulum_build.proof.Edit, grant: sangulum_build.proof.Edit) -> str
     fails { sangulum_build.Problem } {
-    if base != identity(source) {
+    if base != identity(files) {
         fail sangulum_build.problem("stale_base", "the manifest is not the version `$base`, read it again")
     }
     if edit != grant || edit.op != "add_dependency" {
         fail sangulum_build.problem("not_granted", "the grant does not allow `${edit.target}` to need `${edit.dependency}`")
     }
-    let before = sangulum_build.proof.reduce(read_manifest(source)?)
+    let before = sangulum_build.proof.reduce(read_manifest(files)?)
+    let source = std.text.from_utf8_lossy(files.root.view_of())
     let .Some(expected) = sangulum_build.proof.apply_edge(before, edit) else { fail unknown_target(edit.target) }
-    if expected == before { return source.clone() }
+    if expected == before { return source }
     let edited = insert_need(source, edit)?
-    let after = sangulum_build.proof.reduce(read_manifest(edited)?)
+    let changed = sangulum_build.manifest.Files { root: sangulum_build.manifest.alone(std.bytes.of_str(edited)).root, ..files.clone() }
+    let after = sangulum_build.proof.reduce(read_manifest(changed)?)
     if sorted_deps(after) != sorted_deps(expected) {
         fail sangulum_build.problem("invalid_manifest", "the edit changed more than the needs of `${edit.target}`")
     }
@@ -59,10 +68,13 @@ priv fn sorted_deps(graph: sangulum_build.proof.Graph) -> sangulum_build.proof.G
 }
 
 /// Refuses inputs of which one lies below the other. Several targets may own the same file. Sorted by its
-/// parts, an input comes right before everything below it. The manifest is a file too.
+/// parts, an input comes right before everything below it. The manifest and its lists are files too.
 priv fn check_exact(manifest: sangulum_build.manifest.Manifest) fails { sangulum_build.Problem } {
     let inputs: Vec<str> = [sangulum_build.manifest.FILE.clone()]
-    for target in manifest.targets { inputs.append_cloned(target.inputs) }
+    for target in manifest.targets {
+        inputs.append_cloned(target.inputs)
+        inputs.append_cloned(target.lists)
+    }
     inputs.sort_by_key { input => input.split("/") }
     for i in 1..inputs.len() {
         if inputs[i] != inputs[i - 1] && sangulum_build.manifest.overlaps(inputs[i - 1], inputs[i]) {

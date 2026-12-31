@@ -114,3 +114,22 @@ test "all declaration orders choose the smallest whole path, not the smallest en
     }
     assert count == 24
 }
+
+test "an edited list affects every target that names it" {
+    // The target `data` reads the list like any other file.
+    let root = r#"target app { rule "go-program" entry "." inputs ["go.mod", "main.go", test "main_test.go"] outputs ["build/app"] needs [lib] }
+target data { rule "go-test" inputs ["go.mod", "lib/lib.files", test "data_test.go"] outputs [] needs [] }
+target lib { rule "go-library" entry "./lib" inputs ["go.mod", list "lib/lib.files"] outputs ["build/lib.a"] needs [] }
+target other { rule "go-program" entry "." inputs ["go.mod", "main.go", test "main_test.go"] outputs ["build/other"] needs [] }
+"#
+    let files = sangulum_build.manifest.alone(std.bytes.of_str(root))
+    files.lists.push(sangulum_build.manifest.list_text("lib/lib.files", "source \"lib.go\"\n"))
+    let manifest = sangulum_build.manifest.parse_files(files)?
+    let changed: Vec<str> = ["lib/lib.files"]
+    let selection = sangulum_build.affected.select(sangulum_build.graph.resolve(manifest.clone())?, changed)
+    let expected = selection.affected.to_vec().map { at => manifest.targets[at].name.clone() }
+    assert expected == ["app", "data", "lib"]
+    let claim = check_impact(reduce(manifest), changed, ["data"])
+    assert claim.verdict == .Refuted && claim.path == ["lib"] && claim.affected == expected
+    assert check_impact(reduce(manifest), changed, expected).verdict == .Proved
+}

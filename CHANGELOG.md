@@ -5,6 +5,22 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.5] - 2026-12-31
+
+### Added
+
+- `list "src/queue.files"` in `inputs` stands for every file that a [file list](docs/cli.md#tests-and-file-lists)
+  names. A list lies beside its files, so an edit in one directory leaves the manifest and the other
+  lists alone. It works for every language, and all checks see the same targets as without it.
+- `plan --json` names in `manifests` every file that declares the targets.
+
+### Changed
+
+- **Breaking:** The field `tests` is gone. Write `test` before the file in `inputs`, so that
+  no path stands in two places.
+- **Breaking:** `id`, `graph` and `add_dependency` of `sangulum-lang` take the path of the manifest
+  instead of its text on stdin, because they also read its lists.
+
 ## [0.0.4] - 2026-12-31
 
 ### Added
