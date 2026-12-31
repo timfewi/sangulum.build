@@ -67,14 +67,16 @@ priv fn find_guard(dirs: Vec<str>) -> str needs { std.sys.Fs } fails { sangulum_
 /// tree, immutable tools and the `private` directories of the command. The
 /// restriction must be installed before a compiler can populate any cache.
 /// Landlock refuses to move files between directories without `refer`.
-priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, private: Vec<str>) {
+/// A test may ask the kernel about its processes. Its result is never reused, but that of a build must not depend on this.
+priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, private: Vec<str>, is_test: bool) {
     words.append_cloned(["setpriv", "--no-new-privs", "--landlock-access", "fs:read-file,read-dir,refer"])
     words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir:/nix/store"])
     words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir,refer:."])
     for dir in private { words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir,refer:$dir"]) }
+    if is_test { words.append_cloned(["--landlock-rule", "path-beneath:read-file,read-dir:/proc"]) }
     let files: Vec<str> = ["/dev/null", "/dev/urandom"]
     match rule {
-        // Blood inspects the mounts below its store before it opens it.
+        // Blood inspects the mounts below its store before it opens it. This is the file of its own process alone.
         .BloodProgram => files.push("/proc/self/mountinfo"),
         .CProgram | .CppProgram | .GoProgram | .RustProgram => {},
     }

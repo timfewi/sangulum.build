@@ -149,12 +149,17 @@ test "reads are restricted for C with pinned tools, even if the caches cannot be
     tools.toolset = sangulum_build.manifest.Toolset { rule: .BloodProgram }
     assert !is_restricted(tools)
     let words: Vec<str> = []
-    restrict_reads(mut words, .GoProgram, ["/state/cache"])
+    restrict_reads(mut words, .GoProgram, ["/state/cache"], false)
     assert words[0] == "setpriv" && words[words.len() - 1] == "--"
     assert words.contains("path-beneath:read-file,read-dir,refer:/state/cache")
-    assert words.contains("path-beneath:read-file,read-dir:/nix/store") && !words.contains("path-beneath:read-file:/proc/self/mountinfo")
-    restrict_reads(mut words, .BloodProgram, [])
-    assert words.contains("path-beneath:read-file:/proc/self/mountinfo")
+    assert words.contains("path-beneath:read-file,read-dir:/nix/store") && !words.any { word => word.contains("/proc") }
+    restrict_reads(mut words, .BloodProgram, [], false)
+    assert words.contains("path-beneath:read-file:/proc/self/mountinfo") && !words.contains("path-beneath:read-file,read-dir:/proc")
+    for rule in [sangulum_build.manifest.Rule.BloodProgram, sangulum_build.manifest.Rule.CProgram, sangulum_build.manifest.Rule.CppProgram, sangulum_build.manifest.Rule.GoProgram, sangulum_build.manifest.Rule.RustProgram] {
+        let tested: Vec<str> = []
+        restrict_reads(mut tested, rule, [], true)
+        assert tested.contains("path-beneath:read-file,read-dir:/proc")
+    }
 }
 
 test "native tools need explicit compiler and SQLite paths and are never trusted if they can change" {

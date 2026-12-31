@@ -304,7 +304,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
                 },
                 .Miss(why) => why.clone(),
             }
-            let .Some(child) = launch(mut run, toolset, words, action.inputs, false)? else {
+            let .Some(child) = launch(mut run, toolset, words, action.inputs, false, false)? else {
                 // A request with more slots may have a free one for this build, so do not keep its key while waiting.
                 std.sys.Fs.close_quiet(move lock)
                 if wait { std.sys.Clock.sleep(std.time.Duration { ns: JOB_POLL_NS }) }
@@ -315,7 +315,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
         }
         reason = "unsupported_inputs"
     }
-    let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else { return .Busy }
+    let .Some(child) = launch(mut run, toolset, words, action.inputs, action.kind == .Test, wait)? else { return .Busy }
     jobs.push_linear(Job { at, reason, child, key: .None, lock: .None })
     .Started
 }
