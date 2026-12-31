@@ -3,7 +3,10 @@ namespace sangulum_build
 priv const PROJECT: (str, str) = ("--project DIR", "Directory of the project instead of the current one")
 priv const JSON: (str, str) = ("--json", "Print one JSON object")
 priv const TARGET: (str, str) = ("TARGET", "Name of a target in BUILD.sangulum")
-priv const CHANGED: (str, str) = ("--changed PATH", "A file that changed, repeatable")
+priv const CHANGED: (str, str) = ("--changed PATH", "A file that changed, repeatable and also together with --since")
+priv const SINCE: (str, str) = ("--since COMMIT", "Every file that Git sees changed since this branch left COMMIT")
+
+priv const ALL_AFFECTED: str = "Without TARGET it takes every target that the changed files affect."
 
 /// What `sangulum` can do.
 priv fn program() -> sangulum_build.help.Program {
@@ -15,27 +18,27 @@ priv fn program() -> sangulum_build.help.Program {
         groups: [
             ("Understand a change", [
                 sangulum_build.help.Command {
-                    name: "affected", summary: "List the targets that changed files affect", usage: "--changed PATH... [OPTIONS]",
-                    options: [CHANGED, PROJECT, JSON], example: "sangulum affected --changed src/parser.blood",
+                    name: "affected", summary: "List the targets that changed files affect", usage: "(--changed PATH... | --since COMMIT) [OPTIONS]",
+                    options: [CHANGED, SINCE, PROJECT, JSON], example: "sangulum affected --changed src/parser.blood",
                 },
                 sangulum_build.help.Command {
-                    name: "explain", summary: "Show how changed files reach one target", usage: "TARGET --changed PATH... [OPTIONS]",
-                    options: [TARGET, CHANGED, PROJECT, JSON], example: "sangulum explain compiler --changed src/parser.blood",
+                    name: "explain", summary: "Show how changed files reach one target", usage: "TARGET (--changed PATH... | --since COMMIT) [OPTIONS]",
+                    options: [TARGET, CHANGED, SINCE, PROJECT, JSON], example: "sangulum explain compiler --changed src/parser.blood",
                 },
             ]),
             ("Build and test", [
                 sangulum_build.help.Command {
-                    name: "plan", summary: "Show the build and test actions of a target in order", usage: "TARGET [OPTIONS]",
-                    options: [TARGET, PROJECT, JSON], example: "sangulum plan compiler",
+                    name: "plan", summary: "Show the build and test actions of a target or a change", usage: "(TARGET | --changed PATH... | --since COMMIT) [OPTIONS]",
+                    options: [TARGET, CHANGED, SINCE, PROJECT, JSON], notes: ALL_AFFECTED, example: "sangulum plan compiler",
                 },
                 sangulum_build.help.Command {
-                    name: "verify", summary: "Run the plan: reuse equal builds, run every test", usage: "TARGET [OPTIONS]",
+                    name: "verify", summary: "Run the plan: reuse equal builds, run every test", usage: "(TARGET | --changed PATH... | --since COMMIT) [OPTIONS]",
                     options: [
-                        TARGET, ("--keep-outputs NAME", "Keep the built programs in outputs/NAME of the state directory"),
+                        TARGET, CHANGED, SINCE, ("--keep-outputs NAME", "Keep the built programs in outputs/NAME of the state directory"),
                         ("--stats", "Also report reused work and commands"), PROJECT, JSON,
                     ],
-                    notes: "Needs the Engine and the compiler of each language, which the installed package and\n`nix develop` provide. The state goes to SANGULUM_BUILD_HOME, else to\nsangulum-build in XDG_STATE_HOME, else in ~/.local/state.",
-                    example: "sangulum verify compiler --keep-outputs release",
+                    notes: "$ALL_AFFECTED\n\nNeeds the Engine and the compiler of each language, which the installed package and\n`nix develop` provide. The state goes to SANGULUM_BUILD_HOME, else to\nsangulum-build in XDG_STATE_HOME, else in ~/.local/state.",
+                    example: "sangulum verify --since origin/main",
                 },
             ]),
             ("Tools", [
@@ -85,7 +88,7 @@ priv fn tool_call(args: Vec<str>) -> Option<(str, Vec<str>)> {
     let rest = args.slice(at + 1, args.len())
     if tool == "engine" {
         let first = rest.clone().filter({ arg => arg != "--json" }).get_cloned(0) ?? return .None
-        if first is "--project" | "--changed" | "--stats" | "--keep-outputs" { return .None }
+        if first is "--project" | "--changed" | "--since" | "--stats" | "--keep-outputs" { return .None }
     } else if tool != "lang" {
         return .None
     }

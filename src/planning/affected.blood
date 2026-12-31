@@ -9,7 +9,9 @@ pub struct Selection {
     pub edited: std.BitSet,
     /// The edited targets and all that depend on one of them, directly or through others.
     pub affected: std.BitSet,
-    /// The changed paths that touch neither a declared input nor a list, in the order in which they were given.
+    /// The changed paths that no target uses because the manifest excludes them, in the order in which they were given.
+    pub excluded: Vec<str>,
+    /// The other changed paths that touch neither a declared input nor a manifest, in the same order.
     pub undeclared: Vec<str>,
 }
 
@@ -18,7 +20,7 @@ pub struct Selection {
 pub fn select(graph: sangulum_build.graph.Graph, paths: Vec<str>) -> Selection {
     let targets = graph.manifest.targets
     let edited = std.BitSet.new()
-    let undeclared: Vec<str> = []
+    let (excluded, undeclared): (Vec<str>, Vec<str>) = ([], [])
     for path in paths {
         let declared = false
         for at in 0..targets.len() {
@@ -27,7 +29,9 @@ pub fn select(graph: sangulum_build.graph.Graph, paths: Vec<str>) -> Selection {
                 declared = true
             }
         }
-        if !declared { undeclared.push(path.clone()) }
+        if declared { continue }
+        let is_excluded = graph.manifest.excluded.any { entry => path == entry || std.path.is_under_in(.Posix, path, entry) }
+        if is_excluded { excluded.push(path.clone()) } else { undeclared.push(path.clone()) }
     }
     let users = sangulum_build.graph.users(graph)
     let affected = edited.clone()
@@ -39,13 +43,15 @@ pub fn select(graph: sangulum_build.graph.Graph, paths: Vec<str>) -> Selection {
             queue.push(user)
         }
     }
-    Selection { edited, affected, undeclared }
+    Selection { edited, affected, excluded, undeclared }
 }
 
-/// Whether the changed `path` touches an input that `target` itself owns or a list that names some of them: it is
-/// the file, a directory above it or a path below it, because each of them can replace what the file holds.
+/// Whether the changed `path` touches an input that `target` itself owns, the manifest or a list that names some of them:
+/// it is the file, a directory above it or a path below it, because each of them can replace what the file holds. Nobody
+/// knows what the manifest or a list said before.
 pub fn touches(path: str, target: sangulum_build.manifest.Target) -> bool {
     target.inputs.any { input => sangulum_build.manifest.overlaps(path, input) }
+        || sangulum_build.manifest.overlaps(path, sangulum_build.manifest.FILE)
         || target.lists.any { list => sangulum_build.manifest.overlaps(path, list) }
 }
 

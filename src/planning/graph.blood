@@ -77,19 +77,20 @@ pub fn find_cycle(manifest: sangulum_build.manifest.Manifest) -> Vec<str> fails 
     name_cycle(manifest.targets, deps, sort_by_needs(deps))
 }
 
-/// The actions that build and test the target `name` and everything that it depends on. Each comes
-/// after its needs. Among those that could come next, the one with the smallest ID does.
-pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Problem } {
-    let Expansion { actions, .. } = prepare(graph, name, Layout {})?
+/// The actions that build and test the targets `names` and everything that they depend on, each only
+/// one time. Each comes after its needs. Among those that could come next, the one with the smallest ID does.
+pub fn expand(graph: Graph, names: Vec<str>) -> Vec<Action> fails { sangulum_build.Problem } {
+    let Expansion { actions, .. } = prepare(graph, names, Layout {})?
     actions
 }
 
 /// Reuse each validated ordering independently. Always select paths and
 /// derive commands from this request's manifest and current rules.
-pub fn prepare(graph: Graph, name: str, move layout: Layout) -> Expansion fails { sangulum_build.Problem } {
+pub fn prepare(graph: Graph, names: Vec<str>, move layout: Layout) -> Expansion fails { sangulum_build.Problem } {
     let targets = graph.manifest.targets
-    let root = find_target(graph, name)?
-    let closure = find_closure(graph, root)
+    let roots: Vec<u64> = []
+    for name in names { roots.push(find_target(graph, name)?) }
+    let closure = find_closure(graph, roots)
     let (inputs, sources_reused) = find_inputs(graph, closure, mut layout.sources)
     let steps = list_steps(targets, closure)
     let needs = find_needs(graph, steps)
@@ -223,10 +224,10 @@ priv fn check_collisions(targets: Vec<sangulum_build.manifest.Target>) fails { s
     }
 }
 
-/// The target `root` and all that it depends on, each after its dependencies.
-priv fn find_closure(graph: Graph, root: u64) -> Vec<u64> {
+/// The targets `roots` and all that they depend on, each after its dependencies.
+priv fn find_closure(graph: Graph, roots: Vec<u64>) -> Vec<u64> {
     let wanted = Vec.filled(graph.deps.len(), false)
-    wanted[root] = true
+    for root in roots { wanted[root] = true }
     let closure: Vec<u64> = []
     for i in 1..=graph.order.len() {
         let at = graph.order[graph.order.len() - i]

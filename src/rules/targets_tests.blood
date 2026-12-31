@@ -8,7 +8,7 @@ test "a shared library is checked once and private test inputs stay behind the g
         sangulum_build.manifest.check_inputs(project, manifest, files)?
         sangulum_build.undeclared.check(project, manifest)?
         let graph = sangulum_build.graph.resolve(move manifest)?
-        let actions = sangulum_build.graph.expand(graph, "suite")?
+        let actions = sangulum_build.graph.expand(graph, ["suite"])?
         assert actions.map { a => a.id.clone() } == [
             "calc:build", "calc-tests:test", "left:test", "right:test", "score:build", "left:build", "right:build", "suite:test",
         ]
@@ -48,7 +48,7 @@ test "the formatter keeps optional empty lists, absent fields and every comment"
     assert sangulum_build.language.format(sangulum_build.language.parse(LIBRARY)?) == LIBRARY
     let manifest = sangulum_build.manifest.parse(LIBRARY)?
     let graph = sangulum_build.graph.resolve(move manifest)?
-    let actions = sangulum_build.graph.expand(graph, "suite")?
+    let actions = sangulum_build.graph.expand(graph, ["suite"])?
     assert actions.len() == 2 && actions[1].needs == ["lib:build"]
     assert actions.all { action => action.outputs.is_empty() }
 }
@@ -56,7 +56,7 @@ test "the formatter keeps optional empty lists, absent fields and every comment"
 test "a Blood library can export an archive and attach its own tests" {
     let text = LIBRARY.replace("outputs []", "profile \"release\" outputs [\"build/lib.a\"]").replace("\"src/lib.blood\"", "test \"src/lib.blood\"")
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(text)?)?
-    let actions = sangulum_build.graph.expand(graph, "suite")?
+    let actions = sangulum_build.graph.expand(graph, ["suite"])?
     assert actions[0].command == ["blood", "--frozen", "build", "--release", "--emit", "staticlib", "-o", "build/lib.a"]
     assert actions[1].id == "lib:test" && actions[2].needs == ["lib:build", "lib:test"]
 }
@@ -69,7 +69,7 @@ target suite {
     rule "go-test" native ["c", "sqlite3"] inputs ["go.mod", test "lib_test.go"] outputs [] needs [native]
 }"#
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
-    let actions = sangulum_build.graph.expand(graph, "suite")?
+    let actions = sangulum_build.graph.expand(graph, ["suite"])?
     assert actions.len() == 2 && actions[0].command.contains("-buildmode=archive")
     assert actions[1].command.contains("-count=1") && actions[1].outputs.is_empty()
     for action in actions {
@@ -102,7 +102,7 @@ test "thousands of unsorted test inputs keep exact names and refuse a near match
     inputs.push("go.mod")
     let source = "target suite { rule \"go-test\" inputs [${std.text.join(marked, ", ")}, \"go.mod\"] needs [] }"
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
-    let actions = sangulum_build.graph.expand(graph, "suite")?
+    let actions = sangulum_build.graph.expand(graph, ["suite"])?
     inputs.sort()
     assert actions.len() == 1 && actions[0].inputs == inputs
     assert actions[0].command.filter { word => word == "./pkg" }.len() == 1

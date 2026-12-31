@@ -1,0 +1,67 @@
+namespace sangulum_build.git
+
+test "a commit stands for every file that differs from where the current one left it" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-git")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = temp.join("root")?
+        let project = "$root/project"
+        for path in ["outside", "project/.gitignore", "project/deleted", "project/edited", "project/later", "project/old name", "project/same", "project/staged"] {
+            sangulum_build.workspace.write(root, path, if path.ends_with("ignore") { "ignored" } else { "text of $path" })?
+        }
+        sangulum_build.workspace.commit(root)?
+        let first = sangulum_build.workspace.git(root, ["rev-parse", "HEAD"])?.trim().clone()
+        assert changed_files(project, "HEAD")?.is_empty()
+
+        // The other branch goes on by itself. Its edits are not those of this one.
+        let _ = sangulum_build.workspace.git(root, ["branch", "other"])?
+        sangulum_build.workspace.write(root, "project/committed ü", "text")?
+        sangulum_build.workspace.write(root, "outside", "edited")?
+        sangulum_build.workspace.commit(root)?
+        let _ = sangulum_build.workspace.git(root, ["checkout", "--quiet", "other"])?
+        sangulum_build.workspace.write(root, "project/later", "edited")?
+        sangulum_build.workspace.commit(root)?
+        let _ = sangulum_build.workspace.git(root, ["checkout", "--quiet", "-"])?
+
+        sangulum_build.workspace.write(root, "project/edited", "edited")?
+        sangulum_build.workspace.write(root, "project/staged", "edited")?
+        let _ = sangulum_build.workspace.git(root, ["add", "project/staged"])?
+        std.sys.Fs.remove("$project/deleted")?
+        let _ = sangulum_build.workspace.git(project, ["mv", "old name", "new\nname"])?
+        sangulum_build.workspace.write(root, "project/ignored", "text")?
+        sangulum_build.workspace.write(root, "project/-new", "text")?
+        for revision in ["other", first] {
+            let files = changed_files(project, revision)?
+            files.sort()
+            assert files == ["-new", "committed ü", "deleted", "edited", "new\nname", "old name", "staged"]
+        }
+        // The shell writes a byte that no text has.
+        sangulum_build.workspace.call("sh", ["-c", "mkdir \"$$1/docs\" && : > \"$$1/docs/$$(printf 'a\\377b')\"", "sh", project.clone()])?
+        assert changed_files(project, "HEAD")?.contains("docs/a\u{FFFD}b")
+        std.sys.Fs.remove_tree("$project/docs")?
+        // Everything after `:/` belongs to the message that Git looks for.
+        assert changed_files(project, ":/^Add files")?.contains("edited")
+        let now = changed_files(project, "HEAD")?
+        assert now.len() == 6 && !now.contains("committed ü")
+        for revision in ["missing", "HEAD:project/same", ":/^No such..message", "HEAD^{/absent..message}", "other..HEAD", "HEAD^{commit}...other", "^HEAD", "--help", "HEAD other"] {
+            let .Err(error) = try changed_files(project, revision) else { assert false; return }
+            assert error.code == "usage" && error.message.contains("option `--since` expects one commit such as `HEAD` or `origin/main` and no range, but Git finds none for `$revision`")
+        }
+        let .Err(error) = try changed_files(temp.path(), "HEAD") else { assert false; return }
+        assert error.code == "usage"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "Git that somebody stops gives no answer" {
+    assert (exit_code(.Code(0)) ?? 1) == 0 && (exit_code(.Code(128)) ?? 1) == 128
+    let .Err(error) = try exit_code(.Signal(9)) else { assert false; return }
+    assert error.code == "git_failed" && error.message == "Git was stopped by signal 9"
+}
+
+test "without Git there is no answer" {
+    provide { std.sys.Process.Test } {
+        let .Err(error) = try changed_files(".", "HEAD") else { assert false; return }
+        assert error.code == "tool_unavailable" && error.message == "`--since` needs `git` on PATH: Permission denied"
+    }
+}

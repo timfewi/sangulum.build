@@ -18,6 +18,8 @@ priv struct Request {
     project: str = ".",
     /// The values of `--changed` as they were given.
     changed: Vec<str> = [],
+    /// The commit whose differences count as changed too.
+    since: Option<str> = .None,
     keep_outputs: Option<str> = .None,
     operation: str = "",
     operands: Vec<str> = [],
@@ -141,11 +143,12 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
             reply(request, ["${info.path}: backend ${info.backend} is available"]) { w => w.field("engine", info) }
         },
         "plan" => {
-            let graph = read_graph(request)?
-            let actions = sangulum_build.graph.expand(graph, request.operands[0])?
-            let ids = actions.map { action => action.id.clone() }
-            reply(request, ids) { w =>
-                w.field("target", request.operands[0])
+            let (graph, goal) = read_goal(request)?
+            let actions = sangulum_build.graph.expand(graph, goal.names)?
+            let lines = goal.lines()
+            for action in actions { lines.push(action.id.clone()) }
+            reply(request, lines) { w =>
+                goal.write(mut w)
                 w.field("manifests", manifests(graph.manifest))
                 w.field("actions", actions)
             }
@@ -158,6 +161,7 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
             lines.append_move(undeclared_lines(selection))
             reply(request, lines) { w =>
                 w.field("targets", targets)
+                w.field("excluded", selection.excluded)
                 w.field("undeclared", selection.undeclared)
                 w.field_str("reason", if targets.is_empty() { "no_declared_input" } else { "input_changed" })
             }
@@ -175,6 +179,7 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
                 w.field("path", explanation.path)
                 w.field("reason", explanation.reason)
                 w.field("changed", explanation.changed)
+                w.field("excluded", selection.excluded)
                 w.field("undeclared", selection.undeclared)
             }
         },
@@ -189,10 +194,12 @@ priv fn verify(request: Request) -> Answer
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Problem, sangulum_build.engine.Interrupted } {
     let start = std.sys.Clock.now()
-    let graph = read_graph(request)?
-    let target = request.operands[0]
-    let report = sangulum_build.verify.target(request.project, graph, target, request.keep_outputs, start)?
-    let lines = report.describe()
+    let (graph, goal) = read_goal(request)?
+    let report = if goal.names.is_empty() { sangulum_build.verify.Report { steps: [], artifacts: [] } } else {
+        sangulum_build.verify.targets(request.project, graph, goal.names, request.keep_outputs, start)?
+    }
+    let lines = goal.lines()
+    lines.append_move(report.describe())
     if request.stats && !request.json {
         let stats = report.stats
         lines.push("planning: ${stats.state}, ${stats.changes.reused.len()} reused, ${stats.changes.invalidated.len()} invalidated, ${stats.changes.removed.len()} removed")
@@ -201,7 +208,7 @@ priv fn verify(request: Request) -> Answer
     let failures = report.failures()
     if failures.is_empty() {
         let output = reply(request, lines) { w =>
-            w.field("target", target)
+            goal.write(mut w)
             w.field("actions", report.steps)
             w.field("artifacts", report.artifacts)
             if request.stats { w.field("stats", report.stats) }
@@ -212,7 +219,7 @@ priv fn verify(request: Request) -> Answer
     let output = if request.json {
         response(request.operation, false) { w =>
             w.field("error", error)
-            w.field("target", target)
+            goal.write(mut w)
             w.field("actions", report.steps)
             if request.stats { w.field("stats", report.stats) }
         }
@@ -266,6 +273,13 @@ priv fn parse(args: Vec<str>, mut request: Request) -> Vec<Problem> {
             } else {
                 problems.push(problem("usage", "option `--changed` needs a path"))
             }
+        } else if arg == "--since" {
+            if next < args.len() && !args[next].starts_with("-") && !args[next].is_empty() {
+                request.since = .Some(args[next].clone())
+                next += 1
+            } else {
+                problems.push(problem("usage", "option `--since` needs a commit"))
+            }
         } else {
             problems.push(problem("usage", "unknown option `$arg`"))
         }
@@ -299,16 +313,17 @@ priv fn check_home() needs { std.sys.Env } fails { Problem } {
 /// Requires exactly one operand for each entry of `names` and no changed path.
 priv fn expect_operands(request: Request, names: [str]) fails { Problem } {
     check_operands(request, names)?
-    if !request.changed.is_empty() {
-        fail problem("usage", "`${request.operation}` does not accept `--changed`")
-    }
+    if !request.changed.is_empty() { fail problem("usage", "`${request.operation}` does not accept `--changed`") }
+    if request.since.is_some() { fail problem("usage", "`${request.operation}` does not accept `--since`") }
 }
 
-/// Requires exactly one operand for each entry of `names` and at least one changed path.
+priv fn Request.names_change(request: Request) -> bool { !request.changed.is_empty() || request.since.is_some() }
+
+/// Requires exactly one operand for each entry of `names` and something that says what changed.
 priv fn expect_edit(request: Request, names: [str]) fails { Problem } {
     check_operands(request, names)?
-    if request.changed.is_empty() {
-        fail problem("usage", "`${request.operation}` needs `--changed PATH`, see `sangulum ${request.operation} --help`")
+    if !request.names_change() {
+        fail problem("usage", "`${request.operation}` needs `--changed PATH` or `--since COMMIT`, see `sangulum ${request.operation} --help`")
     }
 }
 
@@ -322,10 +337,54 @@ priv fn check_operands(request: Request, names: [str]) fails { Problem } {
     }
 }
 
-/// Both plan and verify validate the current project before any reuse.
+/// What to plan or verify: the target that the caller names or all that a change affects.
+priv struct Goal {
+    names: Vec<str>,
+    /// What the change touches. `.None` for a target by its name.
+    selection: Option<sangulum_build.affected.Selection>,
+}
+
+priv fn Goal.write(goal: Goal, mut w: std.json.Writer) {
+    let .Some(selection) = goal.selection else {
+        w.field("target", goal.names[0])
+        return
+    }
+    w.field("targets", goal.names)
+    w.field("excluded", selection.excluded)
+    w.field("undeclared", selection.undeclared)
+}
+
+/// What text output says about a change in front of the result.
+priv fn Goal.lines(goal: Goal) -> Vec<str> {
+    let .Some(selection) = goal.selection else { return [] }
+    let lines = undeclared_lines(selection)
+    if goal.names.is_empty() { lines.push("the changed files affect no target") }
+    lines
+}
+
+/// Both plan and verify validate the current project before any reuse, so a source that no target declares stops them.
+/// Any other changed file without a target affects nothing. The answer names it, because somebody can have forgotten it.
+priv fn read_goal(request: Request) -> (sangulum_build.graph.Graph, Goal)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !request.names_change() {
+        if request.operands.is_empty() {
+            fail problem("usage", "`${request.operation}` needs TARGET, `--changed PATH` or `--since COMMIT`, see `sangulum ${request.operation} --help`")
+        }
+        check_operands(request, ["TARGET"])?
+        return (read_graph(request)?, Goal { names: [request.operands[0].clone()], selection: .None })
+    }
+    if !request.operands.is_empty() {
+        fail problem("usage", "`${request.operation}` finds the targets of a change by itself, leave out ${sangulum_build.language.quote(request.operands[0])}")
+    }
+    let paths = changed_paths(request)?
+    let graph = read_graph(request)?
+    let selection = sangulum_build.affected.select(graph, paths)
+    let names = selection.affected.to_vec().map { at => graph.manifest.targets[at].name.clone() }
+    (graph, Goal { names, selection: .Some(selection) })
+}
+
 priv fn read_graph(request: Request) -> sangulum_build.graph.Graph
     needs { std.sys.Fs } fails { Problem } {
-    expect_operands(request, ["TARGET"])?
     let files = sangulum_build.manifest.read(std.path.join(request.project, sangulum_build.manifest.FILE))?
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse_files(files)?)?
     sangulum_build.manifest.check_inputs(request.project, graph.manifest, files)?
@@ -333,10 +392,17 @@ priv fn read_graph(request: Request) -> sangulum_build.graph.Graph
     graph
 }
 
+/// The changed paths that the caller names and those from Git, in the form of declared inputs.
+priv fn changed_paths(request: Request) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let paths = request.changed.clone()
+    if request.since is .Some(revision) { paths.append_move(sangulum_build.git.changed_files(request.project, revision)?) }
+    sangulum_build.affected.normalize(request.project, paths)?
+}
+
 /// The graph of the project, the changed paths in the form of declared inputs and what they select.
 priv fn read_edit(request: Request) -> (sangulum_build.graph.Graph, Vec<str>, sangulum_build.affected.Selection)
-    needs { std.sys.Fs } fails { Problem } {
-    let paths = sangulum_build.affected.normalize(request.project, request.changed)?
+    needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let paths = changed_paths(request)?
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
     let selection = sangulum_build.affected.select(graph, paths)
     (graph, paths, selection)
@@ -355,7 +421,9 @@ priv fn manifests(m: sangulum_build.manifest.Manifest) -> Vec<str> {
 
 /// How text output names the paths about which the manifest says nothing.
 priv fn undeclared_lines(selection: sangulum_build.affected.Selection) -> Vec<str> {
-    selection.undeclared.map { path => "undeclared: $path" }
+    let lines = selection.excluded.map { path => "excluded: $path" }
+    lines.append_move(selection.undeclared.map { path => "undeclared: $path" })
+    lines
 }
 
 /// Builds one JSON response. `fields` writes what follows `ok`.

@@ -1,4 +1,4 @@
-/// Builds and tests a target and its dependencies. A verified artifact may
+/// Builds and tests targets and their dependencies. A verified artifact may
 /// satisfy a build. Every test runs in a fresh workspace.
 namespace sangulum_build.verify
 
@@ -67,10 +67,10 @@ priv struct Evidence {
 
 /// The CLI supplies the start of validation so planning time covers
 /// manifest reading, graph checks, state lookup and expansion.
-pub fn target(project: str, graph: sangulum_build.graph.Graph, name: str, keep_outputs: Option<str>, start: u64) -> Report
+pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, keep_outputs: Option<str>, start: u64) -> Report
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    let (actions, history) = sangulum_build.workspace.prepare_plan(project, graph, name, start)?
+    let (actions, history) = sangulum_build.workspace.prepare_plan(project, graph, names, start)?
     run(project, graph.manifest.targets, actions, keep_outputs, true, history)?
 }
 

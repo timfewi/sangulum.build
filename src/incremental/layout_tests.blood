@@ -2,17 +2,17 @@ namespace sangulum_build.graph
 
 test "reuse is identical to clean expansion and invalid positions cannot change a plan" {
     let graph = graph_of([("a", []), ("b", ["a"]), ("c", ["a"]), ("d", ["b", "c"])])?
-    let cold = prepare(graph, "d", Layout {})?
+    let cold = prepare(graph, ["d"], Layout {})?
     assert !cold.sources_reused && !cold.order_reused
-    let warm = prepare(graph, "d", cold.layout.clone())?
+    let warm = prepare(graph, ["d"], cold.layout.clone())?
     assert warm.sources_reused && warm.order_reused && warm.actions == cold.actions
     let invalid = cold.layout.clone()
     invalid.sources[0] = invalid.sources[1]
     invalid.steps[0] = 1000000
-    let repaired = prepare(graph, "d", invalid)?
+    let repaired = prepare(graph, ["d"], invalid)?
     assert !repaired.sources_reused && !repaired.order_reused && repaired.actions == cold.actions
     let other = graph_of([("a", []), ("b", ["a"]), ("c", ["b"]), ("d", ["c"])])?
-    assert prepare(other, "d", warm.layout.clone())?.actions == expand(other, "d")?
+    assert prepare(other, ["d"], warm.layout.clone())?.actions == expand(other, ["d"])?
 }
 
 test "a saved source ordering proves both ownership and sorted uniqueness" {

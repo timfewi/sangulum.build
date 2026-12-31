@@ -5,7 +5,7 @@ priv fn verify(project: Project, name: str, parallel: bool = true) -> Report
     needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
     provide { std.sys.Env.Overlay(environment(project)?) } {
         let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-        run(project.dir, graph.manifest.targets, sangulum_build.graph.expand(graph, name)?, .None, parallel)?
+        run(project.dir, graph.manifest.targets, sangulum_build.graph.expand(graph, [name.clone()])?, .None, parallel)?
     }
 }
 
@@ -97,7 +97,7 @@ test "every action runs once and appears in plan order" {
             "compiler:test executed tests_always_run 0", "core:build executed unverified_recipe 0", "core:test executed tests_always_run 0",
             "parser:build executed unverified_recipe 0", "parser:test executed tests_always_run 0", "compiler:build executed unverified_recipe 0",
         ]
-        let plan = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?, "compiler")?
+        let plan = sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?, ["compiler"])?
         assert report.steps.map { step => step.action.clone() } == plan
         check_calls(project.log, [
             "--frozen test --json src/compiler.blood", "--frozen build diamond.core.main --dev -o build/core",
@@ -230,7 +230,7 @@ test "warm verification skips a real build but executes its tests and repairs da
             .set("REAL_ENGINE", std.sys.Env.var("SANGULUM_ENGINE") ?? "")?.set("SANGULUM_ENGINE", engine)?
         provide { std.sys.Env.Overlay(env) } {
             let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-            let actions = sangulum_build.graph.expand(graph, "core")?
+            let actions = sangulum_build.graph.expand(graph, ["core"])?
             let cold = run(project.dir, graph.manifest.targets, actions)?
             assert cold.failures().is_empty()
             check_calls("$engine.calls", "build\ntest\n".lines())?
@@ -289,7 +289,7 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
             .set("TEST_BLOOD", "${project.path}/blood")?
         provide { std.sys.Env.Overlay(env) } {
             let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-            let actions = sangulum_build.graph.expand(graph, "compiler")?
+            let actions = sangulum_build.graph.expand(graph, ["compiler"])?
             let cold = run(project.dir, graph.manifest.targets, actions)?
             assert cold.steps.all { step => step.decision == .Executed }
             std.sys.write_text(project.log, "")?
@@ -354,7 +354,7 @@ test "kept compiler objects change neither a program nor what its tests prove, e
         let cache = "${project.home}/blood-cache"
         provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
             let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project.dir)?)?
-            let actions = sangulum_build.graph.expand(graph, "parser")?
+            let actions = sangulum_build.graph.expand(graph, ["parser"])?
             assert run(project.dir, graph.manifest.targets, actions)?.failures().is_empty()
             assert std.sys.Fs.lstat(cache)?.mode & 0o077 == 0
             edit_parser(project)?

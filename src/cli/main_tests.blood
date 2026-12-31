@@ -167,7 +167,7 @@ test "a relative state directory is a usage error" {
 }
 
 test "missing and extra operands are usage errors" {
-    assert_usage(invoke(["--json", "plan"])?, "plan", "`plan` needs TARGET, see `sangulum plan --help`")
+    assert_usage(invoke(["--json", "plan"])?, "plan", "`plan` needs TARGET, `--changed PATH` or `--since COMMIT`, see `sangulum plan --help`")
     assert_usage(invoke(["--json", "plan", "app", "lib"])?, "plan", "unexpected operand `lib`")
     assert_usage(invoke(["--json", "engine", "--project", "/work", "app"])?, "engine", "unexpected operand `app`")
 }
@@ -430,7 +430,7 @@ priv fn changes(call: Vec<str>, paths: Vec<str>) -> Vec<str> {
 /// The complete JSON response to a successful `affected`.
 priv fn affected_json(targets: Vec<str>, undeclared: Vec<str>, reason: str) -> str {
     let head = "{\"schema_version\":1,\"operation\":\"affected\",\"ok\":true"
-    let fields = "\"targets\":${std.json.encode(targets)},\"undeclared\":${std.json.encode(undeclared)}"
+    let fields = "\"targets\":${std.json.encode(targets)},\"excluded\":[],\"undeclared\":${std.json.encode(undeclared)}"
     "$head,$fields,\"reason\":\"$reason\"}\n"
 }
 
@@ -438,7 +438,7 @@ priv fn affected_json(targets: Vec<str>, undeclared: Vec<str>, reason: str) -> s
 priv fn explain_json(target: str, path: Vec<str>, reason: str, changed: Vec<str>, undeclared: Vec<str>) -> str {
     let head = "{\"schema_version\":1,\"operation\":\"explain\",\"ok\":true"
     let answer = "\"target\":\"$target\",\"affected\":${!path.is_empty()},\"path\":${std.json.encode(path)},\"reason\":\"$reason\""
-    "$head,$answer,\"changed\":${std.json.encode(changed)},\"undeclared\":${std.json.encode(undeclared)}}\n"
+    "$head,$answer,\"changed\":${std.json.encode(changed)},\"excluded\":[],\"undeclared\":${std.json.encode(undeclared)}}\n"
 }
 
 test "affected prints the closure of every diamond edit" {
@@ -468,12 +468,27 @@ test "affected reports the paths that no target declares" {
         let (json, text) = invoke_fixture("diamond", changes(["affected"], ["README.md"]))?
         assert json == Outcome { status: 0, stdout: affected_json([], ["README.md"], "no_declared_input"), stderr: "" }
         assert text == Outcome { status: 0, stdout: "undeclared: README.md\n", stderr: "" }
-        let others: Vec<str> = ["BUILD.sangulum", "build/core", "workspace.blood"]
+        let others: Vec<str> = ["build/core", "workspace.blood"]
         let (unknown, _) = invoke_fixture("diamond", changes(["affected"], others))?
         assert unknown.stdout == affected_json([], others, "no_declared_input")
         let (mixed, lines) = invoke_fixture("diamond", changes(["affected"], ["src/parser.blood", "notes.md", "README.md"]))?
         assert mixed.stdout == affected_json(["compiler", "parser"], ["README.md", "notes.md"], "input_changed")
         assert lines.stdout == "compiler\nparser\nundeclared: README.md\nundeclared: notes.md\n"
+    }
+}
+
+test "a plan for a change has every affected target and each action one time" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Process.Test } {
+        let (json, text) = invoke_fixture("diamond", changes(["plan"], ["src/parser.blood", "src/formatter.blood", "README.md"]))?
+        let actions = std.text.join([COMPILER_TEST, CORE_BUILD, CORE_TEST, FORMATTER_BUILD, FORMATTER_TEST, PARSER_BUILD, PARSER_TEST, COMPILER_BUILD], ",")
+        let head = "{\"schema_version\":1,\"operation\":\"plan\",\"ok\":true"
+        let about = "\"targets\":[\"compiler\",\"formatter\",\"parser\"],\"excluded\":[],\"undeclared\":[\"README.md\"],\"manifests\":[\"BUILD.sangulum\"]"
+        assert json == Outcome { status: 0, stdout: "$head,$about,\"actions\":[$actions]}\n", stderr: "" }
+        let ids = "compiler:test\ncore:build\ncore:test\nformatter:build\nformatter:test\nparser:build\nparser:test\ncompiler:build\n"
+        assert text == Outcome { status: 0, stdout: "undeclared: README.md\n$ids", stderr: "" }
+        let (nothing, line) = invoke_fixture("diamond", changes(["plan"], ["README.md"]))?
+        assert nothing.stdout == "$head,\"targets\":[],\"excluded\":[],\"undeclared\":[\"README.md\"],\"manifests\":[\"BUILD.sangulum\"],\"actions\":[]}\n"
+        assert line == Outcome { status: 0, stdout: "undeclared: README.md\nthe changed files affect no target\n", stderr: "" }
     }
 }
 
@@ -644,17 +659,22 @@ test "only verify accepts one safe name for kept outputs" {
 
 test "changed paths belong to the operations about edits" {
     let calls: Vec<(Vec<str>, str)> = [
-        (["affected"], "`affected` needs `--changed PATH`, see `sangulum affected --help`"),
+        (["affected"], "`affected` needs `--changed PATH` or `--since COMMIT`, see `sangulum affected --help`"),
+        (["affected", "--since"], "option `--since` needs a commit"),
+        (["affected", "--since", "-a"], "option `--since` needs a commit"),
+        (["affected", "--since", "a", "--since", "b"], "repeated option `--since`"),
         (["affected", "--changed"], "option `--changed` needs a path"),
         (["affected", "--changed", "--changed", "a"], "option `--changed` needs a path"),
         (["affected", "--changed", "-a"], "option `--changed` needs a path"),
         (["affected", "app", "--changed", "a"], "unexpected operand `app`"),
-        (["explain", "app"], "`explain` needs `--changed PATH`, see `sangulum explain --help`"),
+        (["explain", "app"], "`explain` needs `--changed PATH` or `--since COMMIT`, see `sangulum explain --help`"),
         (["explain", "app", "--changed"], "option `--changed` needs a path"),
         (["explain", "--changed", "a"], "`explain` needs TARGET, see `sangulum explain --help`"),
         (["explain", "app", "lib", "--changed", "a"], "unexpected operand `lib`"),
-        (["plan", "app", "--changed", "a"], "`plan` does not accept `--changed`"),
+        (["plan", "app", "--changed", "a"], "`plan` finds the targets of a change by itself, leave out `app`"),
+        (["verify", "app", "--since", "HEAD"], "`verify` finds the targets of a change by itself, leave out `app`"),
         (["engine", "--changed", "a"], "`engine` does not accept `--changed`"),
+        (["engine", "--since", "HEAD"], "`engine` does not accept `--since`"),
         (["other", "--changed", "a"], "unknown command `other`, see `sangulum --help`"),
     ]
     for (call, message) in calls {
@@ -1038,7 +1058,7 @@ test "text that is not UTF-8 is refused for help and for the tools as well" {
 }
 
 test "engine without a command stays a question of Build" {
-    let calls: Vec<Vec<str>> = [["engine"], ["engine", "--json"], ["--json", "engine"], ["engine", "--project", "/work"], ["engine", "--changed", "a"], ["plan", "lang"], []]
+    let calls: Vec<Vec<str>> = [["engine"], ["engine", "--json"], ["--json", "engine"], ["engine", "--project", "/work"], ["engine", "--changed", "a"], ["engine", "--since", "HEAD"], ["plan", "lang"], []]
     for args in calls { assert tool_call(args).is_none() }
 }
 

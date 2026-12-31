@@ -112,7 +112,7 @@ test "a plan is the same with and without lists" {
         .replace("list \"src/shared.files\"", "\"src/shared/text.blood\", test \"src/shared/text_tests.blood\"")
     assert !inline.contains("list")
     for name in ["app", "lib"] {
-        assert sangulum_build.graph.expand(sangulum_build.graph.resolve(listed.clone())?, name)? == sangulum_build.graph.expand(sangulum_build.graph.resolve(parse(inline)?)?, name)?
+        assert sangulum_build.graph.expand(sangulum_build.graph.resolve(listed.clone())?, [name.clone()])? == sangulum_build.graph.expand(sangulum_build.graph.resolve(parse(inline)?)?, [name.clone()])?
     }
 }
 

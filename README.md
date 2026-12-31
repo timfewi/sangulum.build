@@ -18,7 +18,8 @@ targets a file change affects, explains why, and plans or runs their builds and 
 - **Know what changed.** `affected` lists the targets an edit can change and
   `explain` shows the dependency path that leads there.
 - **No forgotten sources.** For each language with a target, `plan` and `verify` refuse
-  sources that are neither declared nor excluded, and suggest where they belong.
+  sources that are neither declared nor excluded, and suggest where they belong. They look where the
+  [rules](docs/manifest.md#excluded-files) of a language expect its sources.
 - **Deterministic answers.** The same manifest gives the same plan, byte for byte,
   in every directory and in any declaration order.
 - **Made for machines.** `--json` prints one JSON object for an agent to read.
@@ -26,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.0.20 is still in development and has not reached alpha.**
+> **0.0.21 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -91,8 +92,19 @@ An agent can ask for the same kind of answer as JSON.
 
 ```console
 $ sangulum affected --changed src/parser.blood --project fixtures/diamond --json
-{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"undeclared":[],"reason":"input_changed"}
+{"schema_version":1,"operation":"affected","ok":true,"targets":["compiler","parser"],"excluded":[],"undeclared":[],"reason":"input_changed"}
 ```
+
+In your own project, one command builds and tests all that your branch affects.
+
+```sh
+sangulum verify --since origin/main
+```
+
+Git names the changed files, also those that you have not committed. The answer lists the ones that no target uses:
+those that the manifest excludes and those that it does not know. If one of them is a
+[forgotten source](docs/manifest.md#excluded-files), the request stops. The
+[command line](docs/cli.md#targets-of-a-change) describes the details and all errors.
 
 ### Try an incremental build
 

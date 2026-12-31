@@ -20,9 +20,9 @@ test "verify checks the call, the manifest, the inputs, the sources, the target 
         let manifest = std.sys.Fs.read("${project.dir}/BUILD.sangulum")?
         std.sys.Fs.write("${project.dir}/BUILD.sangulum", std.bytes.of_str("{"))?
         std.sys.Fs.remove("${project.dir}/src/formatter.blood")?
-        assert request(project, ["verify"])?.stderr == "error: usage: `verify` needs TARGET, see `sangulum verify --help`\n"
+        assert request(project, ["verify"])?.stderr == "error: usage: `verify` needs TARGET, `--changed PATH` or `--since COMMIT`, see `sangulum verify --help`\n"
         assert request(project, ["verify", "absent", "other"])?.stderr == "error: usage: unexpected operand `other`\n"
-        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: `verify` does not accept `--changed`\n"
+        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: `verify` finds the targets of a change by itself, leave out `absent`\n"
         let invalid = request(project, ["verify", "absent"])?
         assert invalid.stderr.starts_with("error: invalid_manifest: ") && !invalid.stderr.contains("formatter")
         std.sys.Fs.write("${project.dir}/BUILD.sangulum", manifest)?
@@ -35,6 +35,16 @@ test "verify checks the call, the manifest, the inputs, the sources, the target 
             let undeclared = request(project, ["verify", target.clone()])?
             assert undeclared.status == 1 && undeclared.stdout == ""
             assert undeclared.stderr.starts_with("error: undeclared_source: ") && undeclared.stderr.contains(": `src/new_tests.blood` (add as `test` to `inputs` of ")
+            assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
+        }
+        // A change stops for it as well, whether or not it affects a target.
+        for args in [["verify", "--changed", "src/new_tests.blood"].to_vec(), ["verify", "--changed", "src/new_tests.blood", "--changed", "src/core.blood"].to_vec()] {
+            let undeclared = request(project, args)?
+            assert undeclared.status == 1 && undeclared.stdout == "" && undeclared.stderr.starts_with("error: undeclared_source: ")
+            let with_json = args.clone()
+            with_json.push("--json")
+            let json = request(project, with_json)?
+            assert json.status == 1 && std.json.Value.parse(json.stdout)?.get("error")?.get("code")?.as_str() == .Some("undeclared_source")
             assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
         }
         std.sys.Fs.remove("${project.dir}/src/new_tests.blood")?
