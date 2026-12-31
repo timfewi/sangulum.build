@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.18] - 2026-12-31
+
 ### Added
 
 - Java has the same rules as the other languages: `java-program`, `java-library` and `java-test`
