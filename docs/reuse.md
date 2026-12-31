@@ -82,17 +82,18 @@ no effect on the staged files.
 
 The Engine's shared recipe builds a committed package at its default entry
 point. Build selects explicit entry points and includes working-tree edits,
-so it checks its own local records. For Blood 0.0.26 the supported
-single-package recipe covers [Diamond](../fixtures/diamond/package.blood)
-and Sangulum itself. It requires the bundled standard library, an empty
-lock, a fixed `src/` root and no dependencies or native link inputs. An
-explicit default entry, standard host capabilities and an empty FFI symbol
-list are supported. Data in sibling directories, including nested test
-fixtures, contributes to the fingerprint, and so do sources and module files of
-other languages that a dependency brings along. Workspaces, unrecognized package
-fields, native declarations and unsupported directives trigger fresh builds.
-Blood, Clang, env, the shell and all tool paths must come from the immutable
-Nix store on Linux.
+so it checks its own local records. A Blood target is eligible if Blood, Clang,
+`env`, the shell and all other tools lie in the immutable Nix store and one of
+these holds:
+
+- It has `native ["c"]`. Then it can only read what the key covers, as described below, so the package may have
+  C sources, compiler flags and any other field. If `package.blood` names an absolute path, the target is always
+  built again.
+- It is a single package for Blood 0.0.26 with an empty lock and `src: "src"`, such as
+  [Diamond](../fixtures/diamond/package.blood). Its file has no other fields than `name`, `version`, `toolchain`,
+  `src`, `entry`, `caps`, `test_caps` and an `ffi` with `symbols` alone. Files in sibling directories, including
+  nested test fixtures, count for the key, and so do sources and module files of other languages that a dependency
+  brings along. Workspaces, dependencies, other fields and unknown attributes trigger fresh builds.
 
 A Blood build that has to run again does not start from nothing. The compiler
 keeps the objects of single modules in the private `blood-cache/` directory,
@@ -172,7 +173,9 @@ refuses the restriction makes the command fail, and without `setpriv` it does no
 The restriction judges where a file really lies and only covers its content. A compiler still notices
 whether a file of the host exists, and can read it if it is a link into the Nix store. If a source names an
 absolute path or a macro in `#include`, or anything but a plain relative path in `__has_include` or
-`__has_embed`, or if it uses `#embed`, its commands always run again and use no shared cache. Build searches the
+`__has_embed`, or if it uses `#embed`, its commands always run again and use no shared cache. The same holds for C
+and Rust code that asks for the processor of the host with `-march=native`, `-mcpu=native`, `-mtune=native` or
+`target-cpu=native`. Build searches the
 text for the usual spellings and does not run the preprocessor, so this helps but is no guarantee. Declare
 such files and include them by a relative path to get reuse back. Use trusted projects only. Other effects
 such as writes and network access are not restricted.

@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- Blood programs with `native ["c"]` are [reused](docs/reuse.md#build-reuse), so a package can have C sources, flags
+  and any other field. Without C, packages with FFI symbols, a `version` or other capabilities are reused as well.
+- Code for the processor of the host, such as with `-march=native`, is always built again.
+
 ## [0.0.18] - 2026-12-31
 
 ### Added
@@ -155,36 +161,3 @@ User-visible changes appear here, newest first. For older entries, see
   layout and order. It also names test files that no target runs any more.
 - `sangulum-lang owners FILE PATH` names the targets that declare a file, its role and every
   place in the manifest. Both [print JSON](docs/language/WORKFLOW.md#compare-two-manifests) with `--json`.
-
-## [0.0.3] - 2026-12-31
-
-### Added
-
-- `verify` runs up to two independent actions concurrently within the shared
-  command limit. Reports and action diagnostics follow the deterministic plan.
-- Repeated `sangulum verify sangulum-lang` requests reuse both eligible binaries.
-  `just build` still starts two independent generations with empty caches.
-- Blood and Go support [libraries and standalone test targets](docs/manifest.md#libraries-and-standalone-tests).
-  A shared library gets one build action. A test target needs no executable.
-- `verify` keeps versioned [planning snapshots](docs/reuse.md#incremental-planning).
-  Use `--stats` to inspect invalidation, command counts and build hits.
-- The optional field [`native`](docs/manifest.md#native-code) lists what a target uses from C.
-  `native ["c"]` works for Blood and Go alike. It reports undeclared C sources and headers
-  and keeps commands from reading other files of the host. `plan --json` repeats the list.
-
-### Changed
-
-- **Breaking:** The rule `cgo-program` is gone. Use `go-program` with
-  `native ["c", "sqlite3"]`, or `native ["c"]` without SQLite.
-- **Breaking:** The variables for C belong to no language any more. `SANGULUM_CGO_CC` is
-  now `SANGULUM_CC`, `SANGULUM_CGO_SQLITE_INCLUDE` and `SANGULUM_CGO_SQLITE_LIB` are
-  `SANGULUM_SQLITE3_INCLUDE` and `SANGULUM_SQLITE3_LIB`. `SANGULUM_C_V1_PATH` replaces
-  `SANGULUM_CGO_V1_PATH` and is added to the search path of the language.
-
-### Fixed
-
-- Go assembly in a package without CGo is assembled again after a change to a header of
-  another directory. Before, a target that uses C kept the old object.
-- `verify --stats` keeps its counters when an action and the cleanup of its workspace both fail.
-- Blood sources with an attribute or a native declaration behind a string or character on
-  the same line are no longer taken for closed, so `verify` builds them again.

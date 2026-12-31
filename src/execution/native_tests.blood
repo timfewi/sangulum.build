@@ -93,8 +93,16 @@ test "a build script with an absolute path can ask for files of the host" {
     for path in ["build.rs", "vendor/x/build.rs", "src/main.rs"] { files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(asking[0]))) }
     // C can include a file with any name.
     files.insert("platform.rs", std.bytes.Bytes.from_vec(std.bytes.of_str("#if __has_include(\"/opt/feature.h\")\n#endif\n")))
+    // The flags in a package file count, and code for the processor of the host does in every language.
+    for (path, text) in [
+        ("package.blood", "include_dirs: [\"/usr/include\"]"), ("a/package.blood", "c_flags: [\"-I/opt/x\"]"), ("b/package.blood", "ld_flags: [\"-L/usr/lib\"]"),
+        ("c/package.blood", "c_flags: [\"-march=native\"]"), ("main.go", "// #cgo CFLAGS: -mtune=native"), (".cargo/config.toml", "rustflags = [\"-Ctarget-cpu=native\"]"),
+    ] { files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text))) }
+    for (path, text) in [("d/package.blood", "c_sources: [\"native/a.c\"] c_flags: [\"-Iinclude\", \"-DX=1\"] // see a/b"), ("paths.blood", "\"/usr\"")] {
+        files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
+    }
     let found = find_asking(files)
-    assert found.len() == 3 && !found.contains("src/main.rs")
+    assert found.len() == 9 && !found.contains("src/main.rs") && !found.contains("d/package.blood") && !found.contains("paths.blood")
 }
 
 test "native tool identities and actual linker flags invalidate both caches" {
