@@ -5,6 +5,11 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- `verify` and `--since` for a project without a Git commit fail with the new code
+  [`missing_commit`](docs/cli.md#error-codes) and say what to do. Before, the code was `engine_unavailable` or `usage`.
+
 ## [0.0.21] - 2026-12-31
 
 ### Added

@@ -424,7 +424,8 @@ Git must be on `PATH`, and the project must lie in a checkout. Build does not ch
 
 | Error code                                        | Cause                                                                                                                |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `usage`                                           | There is neither `--changed` nor `--since`, or one without a value. A path is empty, is the project directory itself or is outside of it. Git does not know the commit, or the project lies in no repository. |
+| `usage`                                           | There is neither `--changed` nor `--since`, or one without a value. A path is empty, is the project directory itself or is outside of it. Git does not know the commit. |
+| `missing_commit`                                  | Git opens no repository for the project, or `HEAD` names no commit there, as on a new branch.                       |
 | `tool_unavailable`                                | There is no Git for `--since`.                                                                                       |
 | `git_failed`                                      | Git cannot compare the commits, for example because a shallow clone does not have the one that both share or the repository is bare, or it prints more than 256 MiB of paths. |
 | `invalid_manifest`                                | The [manifest](manifest.md#errors) is unreadable or malformed.                                                                  |
@@ -635,6 +636,7 @@ If stdout cannot take the object, for example on a full disk, the status is 1 fo
 | `tests_unproved` | The test command ended well, but its report does not prove that every test ran afresh. The message names what is missing, for example any test in a file with the word [`test`](manifest.md#tests-and-file-lists). |
 | `output_failed` | Free the place or take another name for [`--keep-outputs`](#keeping-executables). |
 | `cleanup_failed` | The workspace of a run could not be removed. The message names it. If it says that a later request removes it, there is nothing to do. Otherwise look at the directory yourself. |
+| `missing_commit` | `verify` starts each command from a copy of the commit that `HEAD` names, and `--since` needs it too. The message names the commands of Git that create one. Let Git ignore files that do not belong into it first. If there is a repository that Git does not open, its message on stderr says why. |
 | `engine_unavailable`, `engine_invalid_response`, `engine_unsupported` | Install the [Engine](#engine) that belongs to this version. |
 | `tool_unavailable` | Install [`sangulum-lang`](#lang) beside `sangulum`, or Git for [`--since`](#changes-since-a-commit). |
 | `git_failed` | Read the message of Git on stderr. In a shallow clone, fetch more commits. If Git names too many files, let it ignore new files that do not belong to the project, or verify all targets by name. |

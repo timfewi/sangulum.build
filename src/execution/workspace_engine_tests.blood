@@ -82,6 +82,27 @@ test "a project may be the root of its repository or a directory in it" {
     }
 }
 
+test "a project without a commit is refused and leaves nothing behind" {
+    provide { Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        write(project, "input", "content")?
+        for reason in ["Git opens no repository for the project", "the current branch of the project has no commit"] {
+            let answer = try { perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? } catch {
+                sangulum_build.Problem { code, message } => "$code: $message",
+                _ => ?
+            }
+            assert answer.starts_with("missing_commit: $reason, but each command starts from a copy of its last commit: run `git ")
+            assert list_runs(home)?.is_empty()
+            let _ = git(project, ["init", "--quiet"])?
+        }
+        commit(project)?
+        assert perform(project, home, ["cat", "input"], ["input"], [])?.stdout.to_str()? == "content"
+    }
+}
+
 test "the project may be given as a link" {
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
