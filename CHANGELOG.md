@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.22] - 2026-12-31
+
 ### Changed
 
 - `verify` and `--since` for a project without a Git commit fail with the new code
