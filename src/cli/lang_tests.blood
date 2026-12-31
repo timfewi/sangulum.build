@@ -10,10 +10,19 @@ priv struct Outcome {
 }
 
 /// Runs an operation with `input` on stdin.
+priv fn to_bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+test "an argument that is not UTF-8 names no other file" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert execute([to_bytes("id"), std.bytes.Bytes.from_vec([97, 255])]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: usage: argument 2 is not valid UTF-8: `a\u{fffd}`\n"
+    }
+}
+
 priv fn invoke(args: Vec<str>, input: str) -> Outcome needs { std.sys.Fs } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.feed_text(input)
-        let status = execute(args)
+        let status = execute(args.map { arg => to_bytes(arg) })
         Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
     }
 }
@@ -134,7 +143,7 @@ test "two manifests are compared and the owners of a file are found" {
         assert output(["owners", MANIFEST, "src/parser.blood", "--json"], "", 0)?.starts_with("{\"schema_version\":1,\"operation\":\"owners\",\"path\":\"src/parser.blood\",\"owners\":[{\"target\":\"parser\",\"role\":\"test\",\"places\":[{\"file\":\"$MANIFEST\",\"field\":\"inputs\",\"line\":")
         assert output(["owners", MANIFEST, "absent"], "", 1)? == "no target declares `absent`\n"
         assert_refused(["owners", MANIFEST, "../x"], "", "invalid_input: path `../x` contains `..` and could leave the project")?
-        assert_refused(["diff", MANIFEST], "", "usage: operation `diff` needs NEW")?
+        assert_refused(["diff", MANIFEST], "", "usage: `diff` needs NEW, see `sangulum-lang diff --help`")?
         assert_refused(["diff", "--json", MANIFEST, MANIFEST], "", "usage: unexpected operand `$MANIFEST`")?
         std.sys.write_text(edited, "")?
         assert_refused(["diff", MANIFEST, edited], "", "invalid_manifest: new manifest: BUILD.sangulum:1:1: expected at least one target")?
@@ -144,18 +153,41 @@ test "two manifests are compared and the owners of a file are found" {
 test "wrong input is refused without a result" {
     provide { std.sys.SystemFs } {
         assert_refused(["fmt"], "target parser {", "invalid_manifest: BUILD.sangulum:1:16: target `parser`: expected a field or `}`, found the end of the file")?
-        assert_refused([], "", "usage: missing operation")?
-        assert_refused(["lower"], "", "usage: unknown operation `lower`")?
+        assert_refused([""], "", "usage: unknown command ``, see `sangulum-lang --help`")?
+        assert_refused(["help", "lower"], "", "usage: unknown command `lower`, see `sangulum-lang --help`")?
+        assert_refused(["lower"], "", "usage: unknown command `lower`, see `sangulum-lang --help`")?
+        assert_refused(["plan"], "", "usage: unknown command `plan`, did you mean `sangulum plan`?")?
+        assert_refused(["engine"], "", "usage: unknown command `engine`, did you mean `sangulum engine`?")?
+        assert_refused(["fork", "--help"], "", "usage: unknown command `fork`, did you mean `sangulum engine fork`?")?
         assert_refused(["fmt", "x"], "", "usage: unexpected operand `x`")?
-        assert_refused(["impact"], "", "usage: operation `impact` needs FILE")?
+        assert_refused(["impact"], "", "usage: `impact` needs FILE, see `sangulum-lang impact --help`")?
         assert_refused(["impact", "/absent"], "", "invalid_manifest: manifest `/absent`: BUILD.sangulum: cannot read the file: No such file or directory")?
-        assert_refused(["a\u{1b}[2J"], "", r"usage: unknown operation `a\u001b[2J`")?
+        assert_refused(["a\u{1b}[2J"], "", r"usage: unknown command `a\u001b[2J`, see `sangulum-lang --help`")?
+    }
+}
+
+test "help names every command and an example that starts with it" {
+    provide { std.sys.SystemFs } {
+        let help = output([], "", 0)?
+        assert output(["--help"], "", 0)? == help && output(["help"], "", 0)? == help
+        assert help.starts_with("Sangulum Build language ${sangulum_build.help.VERSION}\n") && help.contains("\nEdit a manifest\n")
+        for (_, group) in program().groups {
+            for command in group {
+                let name = command.name
+                assert command.example.starts_with("sangulum-lang $name")
+                let page = output([name.clone(), "--help"], "", 0)?
+                assert page.contains("Usage\n  sangulum-lang $name") && output(["help", name.clone()], "", 0)? == page
+                // The parser knows the command, so it does not call it unknown.
+                assert !invoke([name.clone(), "a", "b", "c", "d", "e", "f", "g"], "")?.stderr.contains("unknown command")
+            }
+        }
+        assert output(["--version"], "", 0)? == "sangulum-lang ${sangulum_build.help.VERSION}\n"
     }
 }
 
 test "a result that cannot be written is a fault" {
     provide { std.sys.SystemFs } {
-        provide { std.sys.Stdio.Full } { assert execute(["demo"]) == 2 }
+        provide { std.sys.Env.Test, std.sys.Stdio.Full } { assert execute([to_bytes("demo")]) == 2 }
     }
 }
 

@@ -1,0 +1,98 @@
+namespace sangulum_build
+
+priv const PROJECT: (str, str) = ("--project DIR", "Directory of the project instead of the current one")
+priv const JSON: (str, str) = ("--json", "Print one JSON object")
+priv const TARGET: (str, str) = ("TARGET", "Name of a target in BUILD.sangulum")
+priv const CHANGED: (str, str) = ("--changed PATH", "A file that changed, repeatable")
+
+/// What `sangulum` can do.
+priv fn program() -> sangulum_build.help.Program {
+    sangulum_build.help.Program {
+        name: "sangulum",
+        title: "Sangulum Build ${sangulum_build.help.VERSION}",
+        purpose: "Build and test exactly what a change affects.",
+        usage: "COMMAND [OPERAND...] [OPTIONS]",
+        groups: [
+            ("Understand a change", [
+                sangulum_build.help.Command {
+                    name: "affected", summary: "List the targets that changed files affect", usage: "--changed PATH... [OPTIONS]",
+                    options: [CHANGED, PROJECT, JSON], example: "sangulum affected --changed src/parser.blood",
+                },
+                sangulum_build.help.Command {
+                    name: "explain", summary: "Show how changed files reach one target", usage: "TARGET --changed PATH... [OPTIONS]",
+                    options: [TARGET, CHANGED, PROJECT, JSON], example: "sangulum explain compiler --changed src/parser.blood",
+                },
+            ]),
+            ("Build and test", [
+                sangulum_build.help.Command {
+                    name: "plan", summary: "Show the build and test actions of a target in order", usage: "TARGET [OPTIONS]",
+                    options: [TARGET, PROJECT, JSON], example: "sangulum plan compiler",
+                },
+                sangulum_build.help.Command {
+                    name: "verify", summary: "Run the plan: reuse equal builds, run every test", usage: "TARGET [OPTIONS]",
+                    options: [
+                        TARGET, ("--keep-outputs NAME", "Keep the built programs below SANGULUM_BUILD_HOME/outputs/NAME"),
+                        ("--stats", "Also report reused work and commands"), PROJECT, JSON,
+                    ],
+                    notes: "Needs the Engine and the toolchain of each language, which `nix develop` provides.",
+                    example: "sangulum verify compiler --keep-outputs release",
+                },
+            ]),
+            ("Tools", [
+                sangulum_build.help.Command {
+                    name: "engine", summary: "Check the Engine or run one of its commands", usage: "[COMMAND [ARG...]]",
+                    options: [("COMMAND [ARG...]", "Passed on to sangulum-engine as it is"), JSON],
+                    notes: "Without a command it reports which Engine is used and whether it works. That is\nSANGULUM_ENGINE unless empty, else `sangulum-engine` beside this program, else the\nfirst one in an absolute directory of PATH.\n`sangulum engine --help` lists the commands of the Engine.",
+                    example: "sangulum engine list --json",
+                },
+                sangulum_build.help.Command {
+                    name: "lang", summary: "Format, compare and edit manifests", usage: "COMMAND [ARG...]",
+                    options: [("COMMAND [ARG...]", "Passed on to sangulum-lang as it is")],
+                    notes: "Uses `sangulum-lang` beside this program. `sangulum lang --help` lists its commands.",
+                    example: "sangulum lang fmt < BUILD.sangulum",
+                },
+            ]),
+        ],
+        options: [
+            PROJECT, ("--json", "Print one JSON object, also for errors"), ("-h, --help", "Show this help, or that of a command"),
+            ("-V, --version", "Show the version"),
+        ],
+        notes: "`sangulum COMMAND --help` explains one command. Exit status: 0 for success, 1 for a\nfailure, 2 for wrong usage and 128 plus the signal after an interruption.",
+    }
+}
+
+/// The answer to a call for the version or for help. `.None` if `args` ask for neither. The tools explain themselves.
+priv fn answer_help(args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Stdio } fails { Problem } {
+    if args.len() == 1 && args[0] is "-V" | "--version" { return .Some("sangulum ${sangulum_build.help.VERSION}") }
+    let is_styled = sangulum_build.help.is_styled()
+    let text = match sangulum_build.help.topic(args) {
+        .Nothing => return .None,
+        .AllCommands => sangulum_build.help.overview(program(), is_styled),
+        .One(name) => {
+            if name is "engine" | "lang" && tool_call(args).is_some() { return .None }
+            let command = program().find(name) ?? fail problem("usage", sangulum_build.help.unknown_command("sangulum", name))
+            sangulum_build.help.explain(program(), command, is_styled)
+        },
+    }
+    .Some(text.trim_end())
+}
+
+/// A call that belongs to another program: `engine` or `lang` and its arguments. `engine` alone stays here, also with
+/// options of this program.
+priv fn tool_call(args: Vec<str>) -> Option<(str, Vec<str>)> {
+    let at: u64 = if !args.is_empty() && args[0] == "--json" { 1 } else { 0 }
+    let tool = args.get_cloned(at) ?? return .None
+    let rest = args.slice(at + 1, args.len())
+    if tool == "engine" {
+        let first = rest.clone().filter({ arg => arg != "--json" }).get_cloned(0) ?? return .None
+        if first is "--project" | "--changed" | "--stats" | "--keep-outputs" { return .None }
+    } else if tool != "lang" {
+        return .None
+    }
+    if at == 0 { return .Some((tool, rest)) }
+    // The Engine only takes it before `--`, `sangulum-lang` only as the last word.
+    let words: Vec<str> = if tool == "engine" { ["--json"] } else { [] }
+    words.append_move(rest)
+    if tool == "lang" { words.push("--json") }
+    .Some((tool, words))
+}

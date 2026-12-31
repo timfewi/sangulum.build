@@ -3,54 +3,123 @@
 Run the examples from the repository root after [building the CLI](../README.md#getting-started).
 
 ```text
-sangulum [--json] [--project DIR] OPERATION [OPERAND...]
+Sangulum Build 0.0.11
+Build and test exactly what a change affects.
+
+Usage
+  sangulum COMMAND [OPERAND...] [OPTIONS]
+
+Understand a change
+  affected   List the targets that changed files affect
+  explain    Show how changed files reach one target
+
+Build and test
+  plan       Show the build and test actions of a target in order
+  verify     Run the plan: reuse equal builds, run every test
+
+Tools
+  engine     Check the Engine or run one of its commands
+  lang       Format, compare and edit manifests
+
+Options
+  --project DIR   Directory of the project instead of the current one
+  --json          Print one JSON object, also for errors
+  -h, --help      Show this help, or that of a command
+  -V, --version   Show the version
+
+`sangulum COMMAND --help` explains one command. Exit status: 0 for success, 1 for a
+failure, 2 for wrong usage and 128 plus the signal after an interruption.
 ```
 
 | Command                                         | Result                                                             |
 | ----------------------------------------------- | ------------------------------------------------------------------ |
-| [`plan TARGET`](#plan)                          | Ordered build and test actions                                     |
 | [`affected --changed PATH ...`](#affected)      | Targets affected by the given paths                                |
 | [`explain TARGET --changed PATH ...`](#explain) | How those paths relate to a target                                 |
-| [`engine`](#engine)                             | Availability of the Engine backend                                 |
+| [`plan TARGET`](#plan)                          | Ordered build and test actions                                     |
 | [`verify TARGET`](#verify)                      | Results of running the plan and hashes of successful build outputs |
+| [`engine`](#engine)                             | Availability of the Engine, or the answer to one of its commands   |
+| [`lang COMMAND`](#lang)                         | A manifest that is formatted, compared, edited or checked          |
 
-Options can come before or after the operation. `--project` defaults to the current
-directory. Repeat `--changed` for each path. Arguments must be valid UTF-8.
-If set, `SANGULUM_BUILD_HOME` must be an absolute path.
+`sangulum COMMAND --help` and `sangulum help COMMAND` explain one command with its options and an
+example. For `engine` and `lang`, only the second form does. The first one starts the other program, which
+shows an overview of its own commands and also decides about `--help` behind them.
 
-Use `--json` to print one JSON object on stdout. Diagnostics go to stderr.
-Exit status is 0 for success, 2 for usage errors and 1 for other failures.
-An interrupted run returns 128 plus the signal number.
+`-h` and `--help` only ask for help as the first or second word, where `--json` does not count. Further
+back they can be the value of an option. Write `./-h` for a file of that name. On a terminal the help
+has bold headings and colored names, unless `NO_COLOR` is set to anything but an empty text or `TERM` is
+`dumb` or missing.
+
+Arguments must be valid UTF-8, also those for [`engine COMMAND`](#engine) and [`lang COMMAND`](#lang).
+These two belong to other programs with options, output and exit statuses of their own. For
+all other calls the following holds.
+
+- Options can come before or after the command. `--project` defaults to the current
+  directory. Repeat `--changed` for each path.
+- If set, `SANGULUM_BUILD_HOME` must be an absolute path.
+- `--json` prints one JSON object on stdout, whose field `operation` names the command.
+  Diagnostics go to stderr. A request for help always prints text, and `--version` does not
+  accept `--json`.
+- Exit status is 0 for success, 2 for usage errors and 1 for other failures.
+  An interrupted run returns 128 plus the signal number.
 
 ## Engine
 
-`engine` asks the Engine for its capabilities and reports whether its default
-backend is available. `SANGULUM_ENGINE` must be the absolute path of the Engine
-executable. The operation creates no files and needs no state directory.
+[Sangulum Engine](https://github.com/timfewi/sangulum.engine) runs the commands of a plan in
+workspaces of their own. It is a program with the name `sangulum-engine`. Build takes the first of these:
+
+1. the program at the absolute path in `SANGULUM_ENGINE`,
+2. `sangulum-engine` in the directory of the running `sangulum`, with links followed,
+3. the first `sangulum-engine` in an absolute directory of `PATH`.
+
+In the last two places a regular file counts if anybody may execute it and its path is valid UTF-8. Build
+does not look further if the program that it found cannot start, for example because this user may not
+execute it. That is an error, just as if `SANGULUM_ENGINE` names such a program. An empty `SANGULUM_ENGINE`
+counts as not set.
+
+`engine` alone asks this program for its capabilities and reports whether its default
+backend is available. It creates no files and needs no state directory.
 
 ```console
-$ export SANGULUM_ENGINE=/opt/sangulum-engine/bin/sangulum
 $ sangulum engine
-/opt/sangulum-engine/bin/sangulum: backend directory is available
+/opt/sangulum/bin/sangulum-engine: backend directory is available
 $ sangulum engine --json
-{"schema_version":1,"operation":"engine","ok":true,"engine":{"path":"/opt/sangulum-engine/bin/sangulum","backend":"directory","available":true}}
+{"schema_version":1,"operation":"engine","ok":true,"engine":{"path":"/opt/sangulum/bin/sangulum-engine","backend":"directory","available":true}}
 ```
 
-Both executables are named `sangulum`. Run the Build CLI from `build/` or
-the development shell. Point `SANGULUM_ENGINE` at the Engine installation.
-Build starts the Engine directly, without a shell, and reads its JSON v1
+`engine COMMAND` starts a command of the Engine. `sangulum-engine` replaces the running process and gets all
+arguments behind `engine`. Its environment, streams, JSON and exit status pass through unchanged. A
+`--json` before `engine` becomes its first argument. Set `SANGULUM_HOME` for it as its
+[reference](https://github.com/timfewi/sangulum.engine/blob/main/docs/cli-v1.md) says.
+`sangulum engine --help` lists its commands, while `sangulum help engine` explains this command of Build.
+
+```sh
+sangulum engine list --json
+```
+
+For `engine` alone and for `verify`, Build starts the Engine without a shell and reads its JSON v1
 response strictly. The Engine's diagnostics go to stderr.
 
 | Error code                | Cause                                                                                                                                                     |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `usage`                   | `SANGULUM_ENGINE` is not an absolute path.                                                                                                                |
-| `engine_unavailable`      | `SANGULUM_ENGINE` is unset or empty, the Engine cannot start or does not answer within 10 seconds, or it reports an error or an unavailable backend.      |
+| `usage`                   | `SANGULUM_ENGINE` is not an absolute path or not valid UTF-8.                                                                                             |
+| `engine_unavailable`      | There is no Engine in any of these places, it cannot start or does not answer within 10 seconds, or it reports an error or an unavailable backend.        |
 | `engine_invalid_response` | The answer is not exactly one JSON object, is longer than 1 MiB, names another operation, has a missing or mistyped field or contradicts the exit status. |
 | `engine_unsupported`      | The answer has another schema version than 1.                                                                                                             |
 
-Additional fields are ignored. The adapter was checked against Engine revision
-`5b3a1c8dd42a226b630e325b92e9c785b19dc81c` and its `docs/cli-v1.md`. The flake pins
-the same revision.
+Additional fields are ignored. The flake pins the revision of the Engine that this version was
+checked with.
+
+## Lang
+
+`lang COMMAND` starts `sangulum-lang` from the directory of the running `sangulum` in the same way. That program
+formats, compares and edits manifests and checks what an edit may affect. See the
+[language guide](language/README.md) and `sangulum lang --help`. A `--json` before `lang` becomes the last
+argument, where the program expects it. If it is missing or cannot start, the error code is
+`tool_unavailable` and the exit status 2, because 1 stands for a refuted claim.
+
+```sh
+sangulum lang fmt < BUILD.sangulum
+```
 
 ## Manifest
 
@@ -125,7 +194,7 @@ source "testdata/answers.json"
   every `*_test.go` file of a package and needs `test` there.
 - The word `list` works only in the manifest, so a list never includes another one. It can declare such a
   file with `source` as plain data. There are no patterns. A list without an entry is an error.
-- Line breaks have no meaning, as in the manifest. `sangulum-lang fmt` puts each entry on a line of its own.
+- Line breaks have no meaning, as in the manifest. `sangulum lang fmt` puts each entry on a line of its own.
 - Several targets can name the same list. All targets together can have 250,000 inputs, whose
   paths have at most 64 MiB. One target gets every file once: a file or list that it names twice
   is an error, whose message has both places.
@@ -147,7 +216,7 @@ source "testdata/answers.json"
 - White space has no meaning. There are no variables, conditions, patterns or commands.
 - An entry of a file list ends without a comma. Comments work as in the manifest.
 
-`sangulum-lang fmt` reads a manifest or a file list on stdin and prints it in the standard layout. It
+`sangulum lang fmt` reads a manifest or a file list on stdin and prints it in the standard layout. It
 keeps every comment and the order of targets and entries, see the
 [language guide](language/README.md).
 
@@ -884,13 +953,12 @@ with at least one commit. Each command runs in a fresh Engine workspace containi
 its declared inputs, including local edits captured at the start of the run.
 
 The Engine uses Git and `tar` to prepare a workspace. Both must be on the
-`PATH` of the process that starts Sangulum Build. Always set `SANGULUM_ENGINE`
-and `SANGULUM_BUILD_HOME`. Only the languages in the selected plan need their
+`PATH` of the process that starts Sangulum Build. Always set `SANGULUM_BUILD_HOME`. Only the languages in the selected plan need their
 own tool settings. A Go-only request works without Blood and Clang.
 
 | Variable                      | Value                                                                                                    |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `SANGULUM_ENGINE`             | Absolute path to the Sangulum Engine executable                                                          |
+| `SANGULUM_ENGINE`             | Optional absolute path of the [Engine](#engine), which is otherwise beside `sangulum` or on `PATH`       |
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |

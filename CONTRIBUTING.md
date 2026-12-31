@@ -31,8 +31,12 @@ Keep each `*_tests.blood` file beside the module it exercises.
   shares no traversal with the planner.
 
 `src/cli/main.blood` is the program `sangulum` and `src/cli/lang.blood` is
-`sangulum-lang`. Add each new file to the [file list](docs/cli.md#tests-and-file-lists) of its
-directory, such as `src/planning/planning.files`, with `source` or `test` before it.
+`sangulum-lang`, which `sangulum lang` starts. The help of each comes from a table of its commands,
+in `src/cli/commands.blood` and `src/cli/lang.blood`. `just check` refuses a
+[CLI reference](docs/cli.md) that shows another overview than `sangulum --help`.
+
+Add each new file to the [file list](docs/cli.md#tests-and-file-lists) of its directory, such as
+`src/planning/planning.files`, with `source` or `test` before it.
 Only tests that start the Engine belong to no target. Give their files the suffix
 `_engine_tests.blood` and list them in `excluded` of [`BUILD.sangulum`](BUILD.sangulum). `just check`
 refuses a file that neither of them mentions. `just format` writes all of them in the standard layout.
@@ -48,7 +52,7 @@ just check
 ```
 
 The development shell also has the [Sangulum Engine](https://github.com/timfewi/sangulum.engine)
-at the revision in `flake.lock` and sets `SANGULUM_ENGINE`. Nix builds it once.
+at the revision in `flake.lock`, so `sangulum engine` works. Nix builds it once.
 In a shell of your own, set the variables of the [verification setup](docs/cli.md#verify).
 The Engine needs Git and `tar` on your `PATH`. The workspace tests also use
 GNU `find` and `cmp` (from diffutils).

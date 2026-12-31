@@ -187,12 +187,12 @@ test "an Engine that cannot start is unavailable and no shell runs it" {
         defer std.r#test.TempDir.close_quiet(move temp)
         let script = "echo started > \"${temp.join("started")?}\"\n"
         let missing = temp.join("missing; echo x")?
-        assert failure(missing) == "engine_unavailable: cannot run `$missing`: No such file or directory"
-        assert failure(temp.path()) == "engine_unavailable: cannot run `${temp.path()}`: Permission denied"
+        assert failure(missing) == "engine_unavailable: cannot start `$missing`: No such file or directory, install the Engine again or correct SANGULUM_ENGINE"
+        assert failure(temp.path()) == "engine_unavailable: cannot start `${temp.path()}`: Permission denied, install the Engine again or correct SANGULUM_ENGINE"
         let plain = install(temp, "plain", "#!/bin/sh\n$script", 0o644)?
-        assert failure(plain) == "engine_unavailable: cannot run `$plain`: Permission denied"
+        assert failure(plain) == "engine_unavailable: cannot start `$plain`: Permission denied, install the Engine again or correct SANGULUM_ENGINE"
         let text = install(temp, "text", script)?
-        assert failure(text) == "engine_unavailable: cannot run `$text`: not an executable program"
+        assert failure(text) == "engine_unavailable: cannot start `$text`: not an executable program, install the Engine again or correct SANGULUM_ENGINE"
         assert !std.sys.Fs.exists(temp.join("started")?)?
         let control = install(temp, "control", "#!/bin/sh\n$script")?
         assert failure(control).starts_with("engine_invalid_response: ")
@@ -244,13 +244,9 @@ test "a response over the capture limit is invalid and stops the Engine" {
     }
 }
 
-test "the Engine path must be set and absolute" {
-    provide { std.sys.Env.Test } {
-        let unset = problem_of_path()
-        assert unset == "engine_unavailable: SANGULUM_ENGINE is not set, expected the absolute path of the Engine executable"
-        std.sys.Env.Test.set("SANGULUM_ENGINE", "")
-        assert problem_of_path() == unset
-        for path in ["sangulum", "./sangulum", "bin/sangulum"] {
+test "SANGULUM_ENGINE names the Engine by its absolute path" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for path in ["sangulum-engine", "./sangulum-engine", "bin/sangulum-engine"] {
             std.sys.Env.Test.set("SANGULUM_ENGINE", path)
             assert problem_of_path() == "usage: SANGULUM_ENGINE must be an absolute path, got `$path`"
         }
@@ -261,7 +257,35 @@ test "the Engine path must be set and absolute" {
     }
 }
 
-priv fn problem_of_path() -> str needs { std.sys.Env } {
+/// This program is the test runner, so nothing of the project stands beside it.
+test "without a name the Engine is the first program on PATH that can run" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.with_prefix("sangulum-build")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let names: Vec<str> = ["none", "text", "folder/sangulum-engine", "first", "second"]
+        let dirs = names.map { name => std.path.join(temp.path(), name) }
+        for dir in dirs { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("${dirs[1]}/sangulum-engine", "")?
+        for name in ["first", "second"] { let _ = install(temp, "$name/sangulum-engine", "#!/bin/sh\n")? }
+        provide { std.sys.Env.Test } {
+            let missing = "engine_unavailable: cannot find `sangulum-engine`: install it beside `sangulum` or on PATH, or set SANGULUM_ENGINE to its absolute path"
+            for path in ["", "first", "${dirs[0]}:${dirs[1]}:${temp.path()}/folder"] {
+                std.sys.Env.Test.set("PATH", path)
+                assert problem_of_path() == missing
+            }
+            std.sys.Env.Test.set("SANGULUM_ENGINE", "")
+            std.sys.Env.Test.set("PATH", "${std.text.join(dirs, ":")}:${temp.path()}/folder")
+            assert executable()? == "${dirs[3]}/sangulum-engine"
+            let entries = std.bytes.of_str("${dirs[0]}/")
+            entries.push(255)
+            entries.append_move(std.bytes.of_str(":${dirs[4]}"))
+            std.sys.Env.Test.set_bytes("PATH", entries)?
+            assert executable()? == "${dirs[4]}/sangulum-engine"
+        }
+    }
+}
+
+priv fn problem_of_path() -> str needs { std.sys.Env, std.sys.Fs } {
     try { "accepted ${executable()?}" } catch { error => "${error.code}: ${error.message}" }
 }
 

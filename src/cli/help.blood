@@ -1,0 +1,132 @@
+/// The help of the programs: all commands in groups and a page for each of them.
+namespace sangulum_build.help
+
+/// The version of both programs. README.md and CHANGELOG.md name the same one.
+pub const VERSION: str = "0.0.11"
+
+pub struct Command {
+    pub name: str,
+    /// What the command does, without a full stop.
+    pub summary: str,
+    /// The operands and options behind the name.
+    pub usage: str = "",
+    /// Pairs of an option or operand and what it means.
+    pub options: Vec<(str, str)> = [],
+    pub notes: str = "",
+    /// A complete command line.
+    pub example: str = "",
+}
+
+pub struct Program {
+    pub name: str,
+    pub title: str,
+    pub purpose: str,
+    pub usage: str,
+    pub groups: Vec<(str, Vec<Command>)>,
+    /// The options of the program itself.
+    pub options: Vec<(str, str)>,
+    pub notes: str,
+}
+
+pub fn Program.find(program: Program, name: str) -> Option<Command> {
+    for (_, group) in program.groups {
+        for command in group { if command.name == name { return .Some(command.clone()) } }
+    }
+    .None
+}
+
+/// Refuses arguments that are not UTF-8. JSON cannot repeat them, and their readable form names
+/// another directory or target.
+pub fn check_encoding(args: Vec<std.bytes.Bytes>) fails { sangulum_build.Problem } {
+    for i in 0..args.len() {
+        std.bytes.validate_utf8(args[i]) catch {
+            std.Malformed { .. } => fail sangulum_build.problem("usage", "argument ${i + 1} is not valid UTF-8: `${std.text.from_utf8_lossy(args[i])}`"),
+        }
+    }
+}
+
+/// What a command line asks to explain.
+@derive(Eq)
+pub enum Topic {
+    Nothing
+    AllCommands
+    /// A command by its name, which can be wrong.
+    One(str)
+}
+
+/// `help COMMAND`, `--help COMMAND` and `COMMAND --help` ask about one command. Further back `-h` could be the value
+/// of an option. `--json` changes no help. With `json_ends` it is only an option as the last word.
+pub fn topic(args: Vec<str>, json_ends: bool = false) -> Topic {
+    if args.is_empty() { return .AllCommands }
+    let last = args.len() - 1
+    let words: Vec<str> = []
+    for i in 0..args.len() { if args[i] != "--json" || json_ends && i != last { words.push(args[i].clone()) } }
+    let first = words.get_cloned(0) ?? return .Nothing
+    let second = words.get_cloned(1) ?? ""
+    if first is "help" | "-h" | "--help" {
+        return if words.len() == 1 || second is "help" | "-h" | "--help" { .AllCommands } else { .One(second) }
+    }
+    if second is "-h" | "--help" { .One(first) } else { .Nothing }
+}
+
+/// What to say about `name`, which is no command of `program`. Each program knows the commands of the others, because
+/// somebody could type them here.
+pub fn unknown_command(program: str, name: str) -> str {
+    let places: Vec<str> = []
+    if name is "affected" | "engine" | "explain" | "lang" | "plan" | "verify" { places.push("sangulum") }
+    if name is "add_dependency" | "add_input" | "certificate" | "demo" | "diff" | "fmt" | "graph" | "id" | "impact" | "merge" | "owners" {
+        places.push("sangulum lang")
+    }
+    if name is "capabilities" | "checkpoint" | "diff" | "drop" | "exec" | "export" | "fork" | "gc" | "inspect" | "limits" | "list" | "prepare" | "replay" {
+        places.push("sangulum engine")
+    }
+    if places.is_empty() { return "unknown command `$name`, see `$program --help`" }
+    let calls = places.map { place => "`$place $name`" }
+    "unknown command `$name`, did you mean ${std.text.join(calls, " or ")}?"
+}
+
+/// Bold headings for people. A pipe, a dumb terminal and `NO_COLOR` with any value get plain text.
+pub fn is_styled() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.is_tty(1) && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && (std.sys.Env.var("TERM") ?? "dumb") != "dumb"
+}
+
+/// All commands of `program` on one screen.
+pub fn overview(program: Program, styled: bool) -> str {
+    let text = heading(program.title, styled)
+    text.push("${program.purpose}\n\n${heading("Usage", styled)}  ${program.name} ${program.usage}\n")
+    let width: u64 = 0
+    for (_, group) in program.groups {
+        for command in group { if command.name.len() > width { width = command.name.len() } }
+    }
+    for (title, group) in program.groups {
+        let rows = group.map { command => ("${command.name}${" ".repeat(width - command.name.len())}", command.summary.clone()) }
+        text.push("\n${heading(title, styled)}${columns(rows, styled)}")
+    }
+    text.push("\n${heading("Options", styled)}${columns(program.options, styled)}\n${program.notes}\n")
+    text
+}
+
+/// The page of one command.
+pub fn explain(program: Program, command: Command, styled: bool) -> str {
+    let name = "${program.name} ${command.name}"
+    let usage = if command.usage.is_empty() { "" } else { " ${command.usage}" }
+    let text = "${heading(name, styled)}${command.summary}.\n\n${heading("Usage", styled)}  $name$usage\n"
+    if !command.options.is_empty() { text.push("\n${heading("Options", styled)}${columns(command.options, styled)}") }
+    if !command.notes.is_empty() { text.push("\n${command.notes}\n") }
+    if !command.example.is_empty() { text.push("\n${heading("Example", styled)}  ${command.example}\n") }
+    text
+}
+
+priv fn heading(text: str, styled: bool) -> str { if styled { "\u{1b}[1m$text\u{1b}[0m\n" } else { "$text\n" } }
+
+/// Two columns, of which the second starts at the same place in every row.
+priv fn columns(rows: Vec<(str, str)>, styled: bool) -> str {
+    let width: u64 = 0
+    for (left, _) in rows { if left.len() > width { width = left.len() } }
+    let text = ""
+    for (left, right) in rows {
+        let gap = " ".repeat(width - left.len() + 3)
+        text.push(if styled { "  \u{1b}[36m$left\u{1b}[0m$gap$right\n" } else { "  $left$gap$right\n" })
+    }
+    text
+}

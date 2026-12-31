@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
     sangulum-engine = {
-      url = "github:timfewi/sangulum.engine/5b3a1c8dd42a226b630e325b92e9c785b19dc81c";
+      url = "github:timfewi/sangulum.engine/925059c16faef0782cb0c0107838225ea0ca7adb";
       flake = false;
     };
   };
@@ -19,32 +19,30 @@
       forAllSystems =
         f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system} releases.${system});
 
-      # The published binaries for each system. The Engine pins a Blood release of its own.
+      # The published binaries for each system. Build and the Engine use the same Blood release.
       releases = {
         x86_64-linux = {
           arch = "x86_64";
           blood = "sha256-SNhVlUCDERKuNdVpnbmQ7sUXZWbu6OOsKVBf005iweY=";
-          engineBlood = "sha256-DF6Qh37aKhdFANvgLzezWwxedxp+YJGbPrQstRf9foQ=";
           biomeArch = "x64";
           biome = "sha256-0o8cRnZVseHdCpDjRZ1vlUxQqen0Y4OAQv2C3bLe5AA=";
         };
         aarch64-linux = {
           arch = "arm64";
           blood = "sha256-Xft1E8lRuAaqMsr2wr/t79B+UJVxY0Yk9fJwYq0hmHA=";
-          engineBlood = "sha256-aKDdCfQ4buijnEEghX4BX8lK+hgwypg0G7eg+ylLIkk=";
           biomeArch = "arm64";
           biome = "sha256-L6joUECIdM3AEwL0nVlRJzvgdlIeTV4IcqyNRVv5xwM=";
         };
       };
 
       mkBlood =
-        pkgs: release: version: hash:
-        pkgs.stdenvNoCC.mkDerivation {
+        pkgs: release:
+        pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
           pname = "blood";
-          inherit version;
+          version = "0.0.26";
           src = pkgs.fetchurl {
-            url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-${release.arch}.tar.gz";
-            inherit hash;
+            url = "https://github.com/anomalyco/blood/releases/download/v${finalAttrs.version}/blood-${finalAttrs.version}-linux-${release.arch}.tar.gz";
+            hash = release.blood;
           };
           sourceRoot = ".";
           nativeBuildInputs = [ pkgs.autoPatchelfHook ];
@@ -59,7 +57,7 @@
           postFixup = ''
             autoPatchelf "$out/libexec/blood/blood"
           '';
-        };
+        });
 
       mkBiome =
         pkgs: release:
@@ -79,7 +77,7 @@
       mkEngine =
         pkgs: release:
         let
-          blood = mkBlood pkgs release "0.0.25" release.engineBlood;
+          blood = mkBlood pkgs release;
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "sangulum-engine";
@@ -96,15 +94,15 @@
           };
           buildPhase = ''
             runHook preBuild
-            HOME=$TMPDIR blood --frozen build -o sangulum
+            HOME=$TMPDIR blood --frozen build -o sangulum-engine
             runHook postBuild
           '';
           installPhase = ''
             runHook preInstall
-            install -Dm755 sangulum "$out/bin/sangulum"
+            install -Dm755 sangulum-engine "$out/bin/sangulum-engine"
             runHook postInstall
           '';
-          meta.mainProgram = "sangulum";
+          meta.mainProgram = "sangulum-engine";
         };
 
       # Blood takes the newest versioned linker that it finds, also one of the host in /usr/bin. Clang from
@@ -119,7 +117,8 @@
       mkShell =
         pkgs: release: proof:
         let
-          blood = mkBlood pkgs release "0.0.26" release.blood;
+          blood = mkBlood pkgs release;
+          engine = mkEngine pkgs release;
           linker = mkLinker pkgs;
           # Go's linker probes CC by its first word alone. Present the same
           # compiler to feature probes, C compilation and the final link.
@@ -133,6 +132,7 @@
         pkgs.mkShell {
           packages = [
             blood
+            engine
             linker
             pkgs.clang
             pkgs.bashInteractive
@@ -152,8 +152,8 @@
           BLOOD_CC = "${pkgs.clang}/bin/clang";
           BLOOD_STD_STORE = "${blood}/libexec/blood/std-store";
           BLOOD_TOOLCHAIN_AUTO = "0";
-          # The Engine has the same executable name. Only Build belongs on PATH.
-          SANGULUM_ENGINE = pkgs.lib.getExe (mkEngine pkgs release);
+          # Not only on PATH, so that an Engine beside a program that is under test cannot replace it.
+          SANGULUM_ENGINE = pkgs.lib.getExe engine;
           shellHook = ''
             export PATH="$PWD/build:$PATH"
           '';
