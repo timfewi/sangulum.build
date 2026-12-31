@@ -9,7 +9,7 @@ this directory.
 | Directory | Contents |
 | --- | --- |
 | `incremental/` | The last successful [computation](#incremental-planning) of each project and target |
-| `index/`, `objects/` | The records and bytes of [finished builds](#build-reuse) |
+| `index/`, `objects/` | The records and bytes of [finished builds](#build-reuse) and [compiled tests](#compiled-tests) |
 | `blood-cache/`, `ccache/`, `cgo-cache/`, `go-cache/` | Caches that the [compilers](#build-reuse) manage themselves |
 | `java-cache/` | The [compiled program of the Java rules](#compiled-java-rules) |
 | `rust-cache/` | [Compiled crates](#compiled-rust-crates) |
@@ -159,7 +159,7 @@ covers every staged path and byte, all these tools and the exact command. An edi
 [directory for tests](manifest.md#java-programs) leaves the archive as it is. Java has no cache for single classes,
 so an edit compiles all sources of the target again.
 
-A target in C or C++ is eligible if the shell, `env`, `ar`, the compilers and SQLite lie in the
+A target in C or C++ is eligible if the shell, `env`, `ar`, `tar`, the compilers and SQLite lie in the
 immutable Nix store. Its key covers every staged path and byte, all these tools and the exact command. An
 edit of a test leaves the program as it is.
 
@@ -198,9 +198,24 @@ again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
 be evicted between requests. Keep the entire state directory private.
 
+### Compiled tests
+
+Every test runs on each request, but this alone needs no compiler. Blood, Go and the
+[compiled crates](#compiled-rust-crates) of Rust have caches for it. In C, C++ and Java each test is a program of its own,
+so Build keeps these programs in `objects/` after all tests of a target have passed. The next request starts them from
+there if the target is eligible and nothing in the key of the test has changed: the staged files with the tests, the outputs
+it needs, the tools, the command, the platform and the environment. Otherwise the tests are compiled again, also if the
+stored programs are gone or damaged. The report does not change, and warnings of the compiler only appear when it runs.
+Build needs GNU `tar` to keep the programs. With another `tar`, each request compiles the tests again, while builds are still
+reused.
+
+A test may read `/proc` while it runs. Its compiler may not, as in a build, so the programs cannot depend on it. If the
+path of the state directory has a line break, this restriction is missing for the compilers of tests in these languages, and
+Build keeps no programs.
+
 ### Compiled Java rules
 
-A small Java program of Sangulum Build calls the compiler, writes the archives and starts the tests. Java would compile it
+A small Java program of Sangulum Build calls the compiler and writes the archives. Java would compile it
 again for each command, which takes longer than a small target. Build therefore keeps its classes in `java-cache/`,
 with an entry for each combination of this program, the tools, the environment and the platform. Build compares an entry
 with its hash before each use and replaces a damaged one. Nothing is kept if any tool could change or if the path of the

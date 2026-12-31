@@ -9,14 +9,12 @@ priv const C_PROGRAM: str = "sangulum-c"
 /// Compiles every source on its own, up to `SANGULUM_JOBS` at a time, and prints what the compilers say in the order
 /// of the sources. The arguments are a mode, the output, flags, `--`, sources, `--` and tests. For each test that
 /// ran it writes one line to the standard output. What the test itself prints goes to the standard error.
-pub const C_SCRIPT: str = r#"set -euf
-IFS='
-'
-mode=$1 output=$2 flags= objects= running= started=0 shown=0 failed=0
+pub const C_SCRIPT: str = "$PROGRAMS_SCRIPT$C_MAIN"
+
+priv const C_MAIN: str = r#"mode=$1 output=$2 flags= objects= running= started=0 shown=0
 shift 2
 while [ "$1" != -- ]; do flags=$flags$IFS$1; shift; done
 shift
-work=$(mktemp -d)
 case $0 in cpp-*) linker=$CXX ;; *) linker=$CC ;; esac
 
 start() {
@@ -37,11 +35,26 @@ finish() {
 compile() {
     object=$work/$((started + 1)).o
     case $1 in
-        *.c) start "$CC" -std=c17 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
-        *) start "$CXX" -std=c++20 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
+        *.c) start $guard "$CC" -std=c17 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
+        *) start $guard "$CXX" -std=c++20 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
     esac
 }
-link() { start "$linker" -o "$@" $objects ${LDFLAGS-} -lm; }
+link() { start $guard "$linker" -o "$@" $objects ${LDFLAGS-} -lm; }
+run_tests() {
+    at=0
+    for test; do
+        at=$((at + 1)) code=0
+        "$programs/$at" < /dev/null >&2 || code=$?
+        report "$code" "$test"
+    done
+    exit "$failed"
+}
+
+if [ "$mode" = test ] && open_programs; then
+    while [ "$1" != -- ]; do shift; done
+    shift
+    run_tests "$@"
+fi
 
 while [ "$1" != -- ]; do compile "$1"; objects=$objects$IFS$object; shift; done
 shift
@@ -52,22 +65,16 @@ case $mode in
     archive) mkdir -p "$(dirname "$output")"; ar rcsD "$output" $objects ;;
     program) mkdir -p "$(dirname "$output")"; link "$output"; finish ;;
     test)
-        at=$sources
-        for test; do at=$((at + 1)); link "$work/$at" "$work/$at.o"; done
+        at=0
+        for test; do at=$((at + 1)); link "$programs/$at" "$work/$((sources + at)).o"; done
         finish
-        at=$sources
-        for test; do
-            at=$((at + 1)) code=0
-            "$work/$at" < /dev/null >&2 || code=$?
-            printf 'sangulum-test %s %s\n' "$code" "$test"
-            [ "$code" -eq 0 ] || failed=1
-        done
-        exit "$failed" ;;
+        keep_programs
+        run_tests "$@" ;;
 esac
 "#
 
 /// What the script starts apart from the compilers.
-pub const C_TOOLS: [str; 6] = ["ar", "cat", "dirname", "mkdir", "mktemp", "sh"]
+pub const C_TOOLS: [str; 9] = ["ar", "cat", "dirname", "mkdir", "mktemp", "mv", "rm", "sh", "tar"]
 
 /// Whether `rule` compiles the file `path` on its own. C++ targets can have C sources as well.
 priv fn is_unit(rule: sangulum_build.manifest.Rule, path: str) -> bool {

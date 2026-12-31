@@ -141,3 +141,28 @@ test "both languages find their own sources and tests" {
         assert (is_own && is_test_name(rule, path)) == is_test
     }
 }
+
+/// The exit status and output of `text` behind the functions that keep programs in `dir`.
+priv fn run_functions(dir: str, text: str) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let command = std.sys.command("sh")
+    for word in ["-c", "TMPDIR='$dir' SANGULUM_GUARD=env\n$PROGRAMS_SCRIPT\n$text"] { std.sys.arg(mut command, word) }
+    let output = std.sys.run_bytes(command, 4096)?
+    (output.status, std.text.from_utf8(output.stdout)?)
+}
+
+test "a test runs even if its programs cannot be kept, and never from some that cannot be unpacked" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-programs")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let kept = temp.join(KEPT_PROGRAMS)?
+        let keep = "open_programs || echo new; echo program > \"$$programs/1\"; keep_programs 2>&1; echo run"
+        for broken in ["tar() { echo part > \"$$work/programs.tar\"; return 1; }", "mv() { return 1; }"] {
+            assert run_functions(temp.path(), "$broken\n$keep")? == (.Code(0), "new\nwarning: cannot keep the compiled programs of the tests\nrun\n")
+            assert !std.sys.Fs.exists(kept)?
+        }
+        assert run_functions(temp.path(), keep)? == (.Code(0), "new\nrun\n") && std.sys.Fs.exists(kept)?
+        let open = "open_programs || echo new; cat \"$$programs/1\""
+        assert run_functions(temp.path(), "tar() { return 1; }\n$open")? == (.Code(1), "")
+        assert run_functions(temp.path(), open)? == (.Code(0), "program\n") && !std.sys.Fs.exists(kept)?
+    }
+}

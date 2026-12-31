@@ -109,3 +109,15 @@ test "the Java rules refuse what the tools would misunderstand and say what to d
     let .Err(error) = try sangulum_build.manifest.parse("target lib {\n    rule \"java-library\"\n    inputs [test \"LibTest.java\", \"tests/Support.java\"]\n    needs []\n}\n") else { assert false; return }
     assert error.message.contains("list a `.java` file for the library that is not for tests")
 }
+
+test "a kept test in Java without a class is an error" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-programs")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let run = "SANGULUM_HELPERS= SANGULUM_JOBS=1\njava() { :; }\nset -- test '' '' -- A.java -- -- -- -- -- -- a.java b.java\n$JAVA_MAIN"
+        for (names, expected) in [("A\\nB\\n", (std.sys.Exit.Code(0), "sangulum-test 0 a.java\nsangulum-test 0 b.java\n")), ("A\\n", (std.sys.Exit.Code(1), "sangulum-test 0 a.java\n"))] {
+            let _ = run_functions(temp.path(), "open_programs || printf '$names' > \"$$programs/names\"; keep_programs")?
+            assert run_functions(temp.path(), run)? == expected
+        }
+    }
+}

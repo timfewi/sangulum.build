@@ -144,6 +144,7 @@
             pkgs.clang
             pkgs.bash
             pkgs.coreutils
+            pkgs.gnutar
             pkgs.util-linux
           ];
           SANGULUM_CC = "${pkgs.clang}/bin/clang";

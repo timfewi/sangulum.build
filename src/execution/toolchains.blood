@@ -273,7 +273,16 @@ priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root
         if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
-    if is_restricted(tools) { restrict_reads(mut words, tools.toolset.rule, private, is_test) }
+    if is_restricted(tools) {
+        // Compiled tests are reused, so they must not depend on more than a build. The script starts the compilers with this
+        // and splits it at the ends of lines. Without it nothing is kept.
+        if is_test && sangulum_build.rules.keeps_programs(tools.toolset.rule) && !private.any({ dir => dir.contains("\n") }) {
+            let guard: Vec<str> = []
+            restrict_reads(mut guard, tools.toolset.rule, private, false)
+            words.push("SANGULUM_GUARD=${std.text.join(guard, "\n")}")
+        }
+        restrict_reads(mut words, tools.toolset.rule, private, is_test)
+    }
     words
 }
 

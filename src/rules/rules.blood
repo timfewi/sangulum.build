@@ -162,6 +162,38 @@ pub fn script_tools(rule: sangulum_build.manifest.Rule) -> Vec<str> {
     }
 }
 
+/// Whether the script for `rule` leaves the compiled programs of its tests to the next request. The other tools have caches
+/// of their own for this.
+pub fn keeps_programs(rule: sangulum_build.manifest.Rule) -> bool { rule is .CProgram | .CppProgram | .JavaProgram }
+
+/// The file in the temporary directory of a command that holds those programs.
+pub const KEPT_PROGRAMS: str = "programs.tar"
+
+/// Shell functions for these scripts. `$guard` starts a program that reads no more than in a build, because a test may
+/// read more. Without a guard nobody takes the programs, so there is no archive either. An archive that cannot be unpacked
+/// ends the command, because a condition around the call would hide the error.
+priv const PROGRAMS_SCRIPT: str = r#"set -euf
+IFS='
+'
+work=$(mktemp -d) guard=${SANGULUM_GUARD-} kept=$TMPDIR/programs.tar programs= failed=0
+unset SANGULUM_GUARD
+open_programs() {
+    programs=$work/programs
+    mkdir "$programs" || exit 1
+    [ -f "$kept" ] || return 1
+    tar -xf "$kept" -C "$programs" && rm "$kept" || { echo 'error: cannot unpack the compiled programs of the tests' >&2; exit 1; }
+}
+keep_programs() {
+    [ -n "$guard" ] || return 0
+    tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cf "$work/programs.tar" -C "$programs" . \
+        && mv "$work/programs.tar" "$kept" || echo 'warning: cannot keep the compiled programs of the tests' >&2
+}
+report() {
+    printf 'sangulum-test %s %s\n' "$1" "$2"
+    [ "$1" -eq 0 ] || failed=1
+}
+"#
+
 /// Whether `command` starts with the program that every plan for `rule` names.
 pub fn is_command(rule: sangulum_build.manifest.Rule, command: Vec<str>) -> bool {
     let program = match rule {

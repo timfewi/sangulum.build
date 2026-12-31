@@ -1,0 +1,73 @@
+namespace sangulum_build.verify
+
+/// Whether the directory `name` of the state has something in it since it was removed.
+priv fn is_filled(home: str, name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists("$home/$name")? && !std.sys.Fs.list("$home/$name")?.is_empty()
+}
+
+/// Verifies an example several times. Something new in the directory `cache` of the state shows that a compiler ran. The
+/// test `source` fails with `wrong` instead of `right`.
+priv fn check_programs(example: str, cache: str, source: str, right: str, wrong: str)
+    needs { sangulum_build.workspace.Machine, std.test.Asserts }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.sys.IoError, std.sys.Nonzero, std.Malformed, NotFound } {
+    let temp = std.test.TempDir.with_prefix("sangulum-programs")?
+    defer std.test.TempDir.close_quiet(move temp)
+    let project = temp.join("project")?
+    let home = temp.join("state")?
+    copy_example(example, project)?
+    sangulum_build.workspace.commit(project)?
+    provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+        assert verify_target(project, "hello")?.failures().is_empty() && is_filled(home, cache)?
+        std.sys.Fs.remove_tree("$home/$cache")?
+        let step = step_of(verify_target(project, "hello")?, "hello:test")?
+        assert step.decision == .Executed && step.reason == "tests_always_run" && !is_filled(home, cache)?
+        assert step.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+        // Other sources are other programs, and the first ones stay.
+        replace_text(project, source, right, wrong)?
+        assert verify_target(project, "hello")?.failures() == ["hello:test"] && is_filled(home, cache)?
+        replace_text(project, source, wrong, right)?
+        std.sys.Fs.remove_tree("$home/$cache")?
+        assert verify_target(project, "hello")?.failures().is_empty() && !is_filled(home, cache)?
+        // The second time, the compiler or the rule finds something in its cache.
+        for _ in 0..2 {
+            for entry in std.sys.Fs.list("$home/objects")? { std.sys.write_text("$home/objects/${entry.name}", "damaged")? }
+            assert verify_target(project, "hello")?.failures().is_empty() && is_filled(home, cache)?
+        }
+        std.sys.Fs.remove_tree("$home/$cache")?
+        assert verify_target(project, "hello")?.failures().is_empty() && !is_filled(home, cache)?
+    }
+}
+
+@timeout(ms: 80000)
+test "unchanged tests in C run again without a compiler" {
+    provide { sangulum_build.workspace.Machine } { check_programs("hello-c", "ccache", "src/greeting_test.c", "== 9", "== 8")? }
+}
+
+@timeout(ms: 80000)
+test "unchanged tests in C++ run again without a compiler" {
+    provide { sangulum_build.workspace.Machine } { check_programs("hello-cpp", "ccache", "src/greeting_test.cpp", "== \"Hello", "== \"Bye")? }
+}
+
+@timeout(ms: 80000)
+test "unchanged tests in Java run again without a compiler" {
+    provide { sangulum_build.workspace.Machine } { check_programs("hello-java", "java-cache", "test/app/GreetingTest.java", "\"Hello", "\"Bye")? }
+}
+
+@timeout(ms: 80000)
+test "a test in C can ask for its process, but its compiler cannot" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-programs")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        copy_example("hello-c", project)?
+        let asking = "#include <stdio.h>\n#include <stdlib.h>\nint main(void) { return fopen(\"/proc/self/status\", \"r\") && !getenv(\"SANGULUM_GUARD\") ? 0 : 1; }\n"
+        sangulum_build.workspace.write(project, "src/greeting_test.c", asking)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(temp.join("state")?)?) } {
+            for _ in 0..2 { assert verify_target(project, "hello")?.failures().is_empty() }
+            sangulum_build.workspace.write(project, "src/greeting_test.c", "__asm__(\".incbin \\\"/proc/version\\\"\");\n$asking")?
+            assert verify_target(project, "hello")?.failures() == ["hello:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("/proc/version")
+        }
+    }
+}

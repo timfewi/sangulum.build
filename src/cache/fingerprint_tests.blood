@@ -74,7 +74,7 @@ test "fingerprints do not cover a workspace, so it is always built" {
     assert fingerprint_of(item).is_none()
 }
 
-test "fingerprints require complete captured inputs and never apply to tests" {
+test "fingerprints require complete captured inputs and do not cover tests in Blood" {
     let item = example()
     item.action.inputs.push("missing")
     assert fingerprint_of(item).is_none()
