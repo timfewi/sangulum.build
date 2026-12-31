@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.11] - 2026-12-31
+
 ### Added
 
 - `sangulum engine COMMAND` runs a command of the Engine and `sangulum lang COMMAND` one of `sangulum-lang`, so

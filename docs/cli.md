@@ -3,7 +3,7 @@
 Run the examples from the repository root after [building the CLI](../README.md#getting-started).
 
 ```text
-Sangulum Build 0.0.10
+Sangulum Build 0.0.11
 Build and test exactly what a change affects.
 
 Usage
