@@ -150,6 +150,49 @@ test "Java says what is wrong with a source, an entry, a test or an archive" {
 }
 
 @timeout(ms: 80000)
+test "Java keeps the compiled program of its rule and replaces a damaged one" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let cache = "$home/java-cache"
+        copy_example("hello-java", project)?
+        // A test sees neither the place of the archive nor its key.
+        replace_text(project, "test/app/GreetingTest.java", "public static void main(String[] words) {", "public static void main(String[] words) {\n        for (var name : System.getenv().keySet()) if (name.startsWith(\"SANGULUM_HELPERS\")) throw new AssertionError(name);")?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "hello", .Some("first"))?.failures().is_empty()
+            let names = std.sys.Fs.list(cache)?.map { entry => entry.name.clone() }
+            names.sort()
+            assert names.len() == 2 && names[0].ends_with(".jar") && names[1] == "${names[0]}.sum"
+            let kept = names.map { name => std.sys.Fs.read("$cache/$name") ?? [] }
+            for broken in names {
+                std.sys.write_text("$cache/$broken", "damaged")?
+                assert verify_target(project, "hello")?.failures().is_empty()
+                assert names.map { name => std.sys.Fs.read("$cache/$name") ?? [] } == kept
+                assert std.sys.Fs.list(cache)?.len() == 2
+            }
+            // The next command starts from the archive, so it writes neither file again.
+            let before = sangulum_build.workspace.describe(cache)?
+            assert verify_target(project, "hello")?.failures().is_empty()
+            assert sangulum_build.workspace.describe(cache)? == before
+            // A program from the archive writes the same bytes as one that Java has just compiled.
+            std.sys.Fs.remove_tree("$home/index")?
+            assert verify_target(project, "hello", .Some("second"))?.steps[0].decision == .Executed
+            assert std.sys.Fs.read("$home/outputs/first/build/hello.jar")? == std.sys.Fs.read("$home/outputs/second/build/hello.jar")?
+            // Nothing stays behind if the archive cannot take its place.
+            std.sys.Fs.remove("$cache/${names[0]}")?
+            std.sys.Fs.create_dir_mode("$cache/${names[0]}", 0o700)?
+            assert verify_target(project, "hello")?.failures().is_empty()
+            assert std.sys.Fs.list(cache)?.len() == 2
+            std.sys.Fs.remove("$cache/${names[0]}")?
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    }
+}
+
+@timeout(ms: 80000)
 test "Java starts no class of its own instead of the one from a source" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-java")?

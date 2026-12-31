@@ -13,7 +13,7 @@ REFERENCE = [ROOT / "docs" / name for name in ("cli.md", "manifest.md", "reuse.m
 # These need the Engine. The tests of `verify` cover them.
 UNTESTED = {"engine", "verify"}
 # Build sets these for the commands that it runs, so nobody else has to know them.
-INTERNAL = {"SANGULUM_CRATES", "SANGULUM_CRATES_KEY", "SANGULUM_JOBS", "SANGULUM_OUTPUT_DIR"}
+INTERNAL = {"SANGULUM_CRATES", "SANGULUM_CRATES_KEY", "SANGULUM_HELPERS", "SANGULUM_HELPERS_KEY", "SANGULUM_JOBS", "SANGULUM_OUTPUT_DIR"}
 # Other programs read these too. Build takes some of them from tables, so the pattern below may not find them.
 SHARED = {"BLOOD_CC", "HOME", "NO_COLOR", "PATH", "TERM", "XDG_STATE_HOME"}
 
