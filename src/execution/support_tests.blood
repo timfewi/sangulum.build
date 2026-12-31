@@ -33,9 +33,9 @@ fn commit(dir: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoErr
     let _ = git(dir, ["-c", "maintenance.auto=false", "commit", "--quiet", "--message", "Add files"])?
 }
 
-/// The environment of a request whose state directory is `home`.
-fn with_home(home: str) -> std.sys.EnvPatch fails { std.Malformed } {
-    std.sys.EnvPatch.new().set("SANGULUM_BUILD_HOME", home)?
+/// The environment of a request whose state directory is `home`. Four CPUs stand for two commands with two threads.
+fn with_home(home: str, cpus: str = "4") -> std.sys.EnvPatch fails { std.Malformed } {
+    std.sys.EnvPatch.new().set("SANGULUM_BUILD_HOME", home)?.set(CPUS, cpus)?
 }
 
 /// The names in the directory for runs, which is empty if nothing runs.

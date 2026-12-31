@@ -1,0 +1,54 @@
+/// Decides how many commands run at the same time and how many threads each of them gets. The answer depends on
+/// the machine, so it must never change what a command produces and does not belong to any fingerprint.
+namespace sangulum_build.workspace
+
+/// The share of the machine that all requests with one state directory use together.
+@derive(Copy, Eq, Show)
+priv struct Budget {
+    commands: u64,
+    /// The threads of one command.
+    workers: u64,
+}
+
+priv const CPUS: str = "SANGULUM_BUILD_CPUS"
+
+/// More of either would mostly add memory.
+priv const MAX_SHARE: u64 = 8
+
+/// The CPUs that the caller allows, or else all that the kernel gives to this process.
+priv fn read_budget() -> Budget needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let value = std.sys.Env.var_strict(CPUS) catch {
+        std.Malformed { .. } => fail usage("$CPUS is not valid UTF-8"),
+    }
+    let .Some(text) = value else { return share(allowed_cpus(std.sys.Fs.read_text("/proc/self/status") ?? "") ?? 4) }
+    let cpus = std.num.parse_u64(text) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0,
+    }
+    if cpus == 0 || cpus > 1024 { fail usage("$CPUS must be a whole number from 1 to 1024, got `$text`") }
+    share(cpus)
+}
+
+/// A compiler is busy on all of its threads only for a part of its time, so all commands together have more threads
+/// than there are CPUs. Otherwise a single command on a large machine would leave most of it idle.
+priv fn share(cpus: u64) -> Budget {
+    let half = std.num.min(cpus / 2, MAX_SHARE)
+    Budget { commands: std.num.max(half, 1), workers: std.num.max(half, 2) }
+}
+
+/// The number of CPUs in the list that the kernel shows in `status`, such as `0-3,8`.
+priv fn allowed_cpus(status: str) -> Option<u64> {
+    for line in status.lines() {
+        let name = "Cpus_allowed_list:"
+        if !line.starts_with(name) { continue }
+        let count: u64 = 0
+        for range in line[name.len()..].trim().split(",") {
+            let ends = range.split("-")
+            let first = (try std.num.parse_u64(ends[0])).ok()?
+            let last = (try std.num.parse_u64(ends[ends.len() - 1])).ok()?
+            if ends.len() > 2 || last < first { return .None }
+            count += last - first + 1
+        }
+        return .Some(count)
+    }
+    .None
+}

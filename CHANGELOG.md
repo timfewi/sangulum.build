@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- Commands use the whole machine. Two of them with two threads each ran at a time, now it is one for every
+  two CPUs, up to 8, each with as many threads, but at least 2. `SANGULUM_BUILD_CPUS`
+  [replaces the number of CPUs](docs/cli.md#concurrent-requests).
+
 ## [0.0.7] - 2026-12-31
 
 ### Changed

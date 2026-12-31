@@ -15,9 +15,9 @@ priv fn begin(project: str, inputs: Vec<str>, outputs: Vec<str>) -> Run
 }
 
 /// One request with one action, from `open` to `close`.
-priv fn perform(project: str, home: str, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
+priv fn perform(project: str, home: str, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>, cpus: str = "4") -> Outcome
     needs { Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted, std.Malformed } {
-    provide { std.sys.Env.Overlay(with_home(home)?) } {
+    provide { std.sys.Env.Overlay(with_home(home, cpus)?) } {
         let run = begin(project, inputs, outputs)?
         defer run.close()?
         run.execute(.BloodProgram, command, inputs, outputs)?

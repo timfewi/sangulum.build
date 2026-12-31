@@ -1324,9 +1324,11 @@ test "a command has exactly the environment of the recipe" {
                     .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
                     .BloodCache => assert if is_pinned { value == "$home/blood-cache" } else { value.starts_with("$home/runs/") },
+                    .Workers => assert value == "2",
                     .Fixed(fixed) => assert value == fixed,
                 }
             }
+            assert perform(project, home, ["env"], ["input"], [], "16")?.stdout.to_str()?.contains("\nBLOOD_JOBS=8\n")
             assert perform(project, home, ["sh", "-c", "ls -A $$HOME; ls -A $$TMPDIR"], ["input"], [])?.stdout.to_str()? == "home\n"
         }
         assert !std.sys.Fs.exists(temp.join("hostile")?)?

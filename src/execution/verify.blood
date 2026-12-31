@@ -108,7 +108,7 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
     report
 }
 
-/// Poll the two command slots from one owner of the captured files and
+/// Poll the commands from one owner of the captured files and
 /// signal watcher. Every exit stops all outstanding Engine process groups
 /// before Run.close can touch their workspaces.
 priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_build.graph.Action>,
@@ -118,7 +118,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
     let queue = ready_queue(actions, run.analyze(actions, mut history)?)
     let jobs = Vec.new_linear<sangulum_build.workspace.Job>()
     defer jobs.drain_with() { move job => job.stop() }
-    let limit: u64 = if parallel { 2 } else { 1 }
+    let limit: u64 = if parallel { run.commands() } else { 1 }
     let completed: Map<str, Artifact> = Map.new()
     let steps: Vec<Option<Step>> = Vec.filled(actions.len(), .None)
     let diagnostics: Vec<Vec<str>> = Vec.filled(actions.len(), [])

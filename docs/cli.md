@@ -840,8 +840,9 @@ own tool settings. A Go-only request works without Blood and Clang.
 | `SANGULUM_SQLITE3_INCLUDE`    | For `sqlite3`, absolute directory containing `sqlite3.h`                                                 |
 | `SANGULUM_SQLITE3_LIB`        | For `sqlite3`, absolute directory containing `libsqlite3.so`                                             |
 | `SANGULUM_BUILD_HOME`         | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
+| `SANGULUM_BUILD_CPUS`         | Number of CPUs to plan for, from 1 to 1024. Without it, those the process may use, or 4 if unknown       |
 
-The [development shell](../flake.nix) sets all of them except `SANGULUM_BUILD_HOME`.
+The [development shell](../flake.nix) sets all of them except the last two.
 In a shell of your own, note that Blood takes the newest versioned linker it finds, such as
 `ld.lld-18` in `/usr/bin`. Clang from Nix cannot use that one, so put the matching
 `ld.lld-23` on `SANGULUM_BLOOD_V1_PATH`.
@@ -1083,17 +1084,27 @@ output, verify the same inputs again with a fresh name.
 ### Concurrent requests
 
 Use the same private `SANGULUM_BUILD_HOME` on a local filesystem for all
-requests that should share work. Live requests share two slots for build
-and test commands. A child process may briefly outlive a killed request.
-Within one request, independent actions can use both slots. When a slot
-becomes free the scheduler can start another ready action. Every action
-waits for all its prerequisites to succeed. A failed action skips only
-its dependents. Commands can finish in any order. The report and action
-diagnostics follow plan order and artifacts remain sorted by path.
+requests that should share work. Live requests also share the slots for build
+and test commands. There is one slot for every two CPUs, from 1 to 8, and each
+command can use as many threads, but at least 2. Together they can have more
+threads than there are CPUs, because a compiler is busy on all of them only for
+a part of its time.
 
-Waiting for an eligible build leaves the command slots available to other
-ready actions. Each request
-runs its own tests, even when all builds are shared.
+Set `SANGULUM_BUILD_CPUS` to leave room for other programs, to save memory or if
+a container limits the CPU time by a quota, which Build does not see. Eight
+Blood compilers can need 3 GiB and more. Requests with different settings can
+work side by side: one with fewer slots waits for the first of them only. The
+setting changes neither a plan nor a fingerprint nor the bytes of an artifact.
+
+Independent actions of one request can use all slots. When a slot becomes free
+the scheduler can start another ready action. Every action waits for all its
+prerequisites to succeed. A failed action skips only its dependents. Commands
+can finish in any order. The report and action diagnostics follow plan order and
+artifacts remain sorted by path. A child process may briefly outlive a killed
+request.
+
+Waiting for an eligible build leaves the command slots available to other ready
+actions. Each request runs its own tests, even when all builds are shared.
 
 On a miss, one request reserves the build and checks the index again.
 If another request supplied a matching result in the meantime, the waiting
@@ -1102,7 +1113,7 @@ request verifies the bytes and reports `joined`. An immediate hit is
 the producer stopped, storage failed, the object was evicted or a different
 edit replaced the latest record for the same build ID.
 
-The private `jobs/` directory holds two command locks and up to 256 build
+The private `jobs/` directory holds up to 8 command locks and 256 build
 locks. A fingerprint prefix selects the lock. Unrelated builds can briefly
 queue behind each other, but sharing requires a full fingerprint match.
 The operating system releases locks on process exit. Leave the directories

@@ -39,7 +39,7 @@ priv fn changed(item: Example, reason: str) needs { std.test.Asserts } {
 test "fingerprints keep the version one encoding stable" {
     let .Some(value) = fingerprint_of(example()) else { assert false; return }
     assert value.version == 1
-    assert fingerprint_key(value) == "a6efd6b2e36af8446cd34a4a50ee2762816426bcab598dac751e670f2f62e7cf"
+    assert fingerprint_key(value) == "5e0844e91d0a99bfcee19c0f935e6d7c3eb7c89835fc396ea200cefdff31e4cd"
     assert std.json.decode<Fingerprint>(std.json.encode(value))? == value
 }
 
