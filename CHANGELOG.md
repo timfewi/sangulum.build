@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.12] - 2026-12-31
+
 ### Added
 
 - `nix profile install github:timfewi/sangulum.build` [installs](docs/cli.md#installation) all programs with the
