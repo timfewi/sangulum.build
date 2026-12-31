@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.19] - 2026-12-31
+
 ### Changed
 
 - Blood programs with `native ["c"]` are [reused](docs/reuse.md#build-reuse), so a package can have C sources, flags
