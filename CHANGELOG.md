@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.14] - 2026-12-31
+
 ### Added
 
 - Rust has the same rules as the other languages: `rust-program`, `rust-library` and `rust-test`

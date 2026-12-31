@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.0.13
+Sangulum Build 0.0.14
 Build and test exactly what a change affects.
 
 Usage
