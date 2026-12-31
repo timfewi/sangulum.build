@@ -170,3 +170,92 @@ test "native tools need explicit compiler and SQLite paths and are never trusted
         assert error.message == "every entry of SANGULUM_C_V1_PATH must be an absolute path, got `relative`"
     }
 }
+
+test "a C or C++ program depends on its script, its archiver and every compiler that it can start" {
+    for rule in [sangulum_build.manifest.Rule.CProgram, sangulum_build.manifest.Rule.CppProgram] {
+        let is_cpp = rule == .CppProgram
+        let tools = Tools {
+            toolset: native_tools(rule, true), path: "/tools", compiler: "/tools/clang", env: "/tools/env", cached_compiler: "/tools/sangulum-cc",
+            cxx: if is_cpp { "/tools/clang++" } else { "" }, cached_cxx: if is_cpp { "/tools/sangulum-cxx" } else { "" },
+            sqlite_include: "/sqlite/include", sqlite_lib: "/sqlite/lib",
+        }
+        let names = variables(tools).map { pair => pair.0.clone() }
+        assert names.contains("CXX") == is_cpp && names.contains("SANGULUM_CXX") == is_cpp
+        for name in ["CC", "SANGULUM_CC", "CCACHE_DIR", "SANGULUM_JOBS", "CPPFLAGS", "LDFLAGS"] { assert names.contains(name) }
+        assert !names.contains("CGO_ENABLED") && !names.contains("GOFLAGS")
+        let item = native_example()
+        item.settings.toolset = tools.toolset
+        item.settings.tools = ["env", "sh", "ar", sangulum_build.rules.C_SCRIPT, "native-v1", "clang", "sangulum-cc", "clang++", "sangulum-cxx", "setpriv"]
+        item.settings.environment = declared_environment(tools)
+        assert fingerprint_of(item).is_none()
+        item.action.command = ["sangulum-c", "c-program", "program", "build/app", "-O1", "-I.", "--", "main.c", "--"]
+        let .Some(before) = fingerprint_of(item) else { assert false; return }
+        for i in 0..item.settings.tools.len() {
+            let changed = item.clone()
+            changed.settings.tools[i] = "replacement"
+            let .Some(after) = fingerprint_of(changed) else { assert false; return }
+            assert difference(after, before) == .Some("tools")
+        }
+        let direct = Tools { cached_cxx: "", ..tools.clone() }
+        assert declared_environment(direct) != declared_environment(tools) || !is_cpp
+    }
+}
+
+/// Files that nobody can change, as in a store that Nix manages.
+layer ReadOnlyStore: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let found = std.sys.Fs.stat(path)?
+        if path.starts_with("/nix/store/") { std.sys.Stat { mode: found.mode & 0o170000 | 0o555, ..found } } else { found }
+    }
+    ..
+}
+
+test "C is only reused if no program of its script can change" {
+    provide { std.sys.MemFs } {
+        let dir = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-tools"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all("/usr/bin")?
+        std.sys.write_text("/usr/bin/tool", "tool")?
+        for name in ["env", "clang", "clang++"] { std.sys.write_text("$dir/$name", name)? }
+        for name in sangulum_build.rules.C_TOOLS { std.sys.write_text("$dir/$name", name)? }
+        let tools = Tools { toolset: native_tools(.CppProgram), path: dir.clone(), compiler: "$dir/clang", cxx: "$dir/clang++", env: "$dir/env" }
+        assert pins(tools).is_none()
+        provide { ReadOnlyStore } {
+            let .Some(found) = pins(tools) else { assert false; return }
+            for name in sangulum_build.rules.C_TOOLS { assert found.contains("$dir/$name") }
+            assert found.contains("$dir/clang++") && found.contains(sangulum_build.rules.C_SCRIPT)
+            for name in sangulum_build.rules.C_TOOLS {
+                std.sys.Fs.remove("$dir/$name")?
+                assert pins(tools).is_none()
+                std.sys.Fs.symlink("/usr/bin/tool", "$dir/$name")?
+                assert pins(tools).is_none()
+                std.sys.Fs.remove("$dir/$name")?
+                std.sys.write_text("$dir/$name", name)?
+                assert pins(tools).is_some()
+            }
+        }
+    }
+}
+
+test "C that asks for files of the host is built every time" {
+    for line in ["#ifdef __has_include", "#if defined(__has_include) && __has_include(<optional>)", "#if __has_include_next( \"lib/value.h\" )",
+        "#if __has_embed(\"data.bin\")", "# define __has_include(x) 0",
+        "#ifndef __has_include", "#if defined __has_include", "#undef __has_include", "/* a */ #include \"value.h\" /* b */",
+        "#if __has_include(<a.h>) || __has_include(\"b.h\")", "#include \"../value.h\"", "#include_next <stdio.h>"] {
+        assert !asks_for_host_files("int x;\n$line\nint y;\n")
+    }
+    for line in ["#if __has_include(\"/tmp/optional.h\")", "#if __has_include (</usr/include/x.h>)", "#if __has_include(\"../outside.h\")",
+        "#if __has_include(NAME)", "#define HAS(x) __has_include(x)", "# define ASK __has_include", "#if __has_embed(\"/etc/hostname\")",
+        "#include \"/etc/value.h\"", "# include_next </etc/value.h>", "#embed \"/etc/hostname\"", "#include VALUE_H", "#/**/include VALUE_H", "// include \"/etc/hosts\"",
+        "#if __has_include /**/ (\"/tmp/optional.h\")", "#if __has_embed(\"data.bin\" limit(1))", "#if __has_include(/**/\"value.h\")",
+        "#define can_define __has_include(\"/tmp/optional.h\")", "#define undefined __has_include\n#if undefined(\"/tmp/optional.h\")",
+        "char *a = \"dir/*\";\n# /* b */ include \"/etc/value.h\"", "char *a = \"dir/*\";\n# /* b */ include VALUE_H", "#include /* a */ \"/etc/value.h\"",
+        "#if __has_include(\"\\\n/tmp/optional.h\")", "#include \"\\\n/tmp/optional.h\"", "#embed \"embedded.bin\" limit(N)", "# embed <data.bin>"] {
+        assert asks_for_host_files("int x;\n$line\nint y;\n")
+    }
+    let files: Map<str, std.bytes.Bytes> = Map.new()
+    files.insert("a.c", std.bytes.Bytes.from_vec(std.bytes.of_str("#include \"/etc/value.h\"\n")))
+    files.insert("b.c", std.bytes.Bytes.from_vec(std.bytes.of_str("int x;\n")))
+    let found = find_asking(files)
+    assert found.contains("a.c") && !found.contains("b.c")
+}

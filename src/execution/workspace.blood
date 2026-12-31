@@ -36,6 +36,8 @@ pub linear struct Run {
     priv base: sangulum_build.engine.Tree,
     /// Source libraries check a source closure without producing a file.
     priv checks: Set<str>,
+    /// Inputs that make the result depend on the host if a C compiler reads them.
+    priv asking: Set<str>,
     priv forks: u64,
     priv budget: Budget,
 }
@@ -105,6 +107,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     for toolset in selected.items_view() { tools.insert(toolset, Tools { workers: budget.workers, ..find_tools(toolset)? }) }
     let files = capture(source, actions)?
     let hashes = file_digests(files)
+    let asking = if selected.items_view().any({ toolset => toolset.native.c }) { find_asking(files) } else { Set.new() }
     let runs = create_root(root)?
     let client = sangulum_build.engine.connect()?
     try { recover(client, runs)? } catch {
@@ -122,7 +125,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, toolsets, tools, store, files, hashes, base, checks, input_keys: Map.new(), forks: 0, budget }
+    Run { client, claim, toolsets, tools, store, files, hashes, base, checks, asking, input_keys: Map.new(), forks: 0, budget }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -135,6 +138,11 @@ priv fn check_active(run: Run) needs { std.sys.Fs, std.sys.Signals }
 /// The tools for the commands of `target`.
 pub fn Run.toolset(run: Run, target: str) -> sangulum_build.manifest.Toolset fails { sangulum_build.Problem } {
     run.toolsets.get(target) catch { NotFound => fail invalid("unknown target `$target` in the plan") }
+}
+
+/// Whether a command with these `inputs` can ask for files of the host. Its result is never reused.
+priv fn asks_host(run: Run, toolset: sangulum_build.manifest.Toolset, inputs: Vec<str>) -> bool {
+    toolset.native.c && !run.asking.is_empty() && inputs.any { path => run.asking.contains(path) }
 }
 
 /// How many commands this request may run at the same time, unless other requests need the machine as well.
@@ -163,7 +171,10 @@ priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: 
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
     run.claim.prove()?
     let .Some(tools) = run.tools.get_view(toolset) else { fail invalid("no tools for the requested target") }
-    let words = close_environment(tools, branch, run.store.home, inputs, run.hashes)?
+    let used = tools.to_owned()
+    // The caches of the compilers know as little about such files as this one.
+    if asks_host(run, toolset, inputs) { used = Tools { identity: .None, ..used } }
+    let words = close_environment(used, branch, run.store.home, inputs, run.hashes)?
     words.append_cloned(command)
     run.claim.prove()?
     stage(branch.workspace, run.files, inputs) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)), _ => ? }

@@ -7,18 +7,20 @@ pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manif
     let name = target.rule
     if name.value is "blood-program" | "blood-library" | "blood-test" { return .BloodProgram }
     if name.value is "go-program" | "go-library" | "go-test" { return .GoProgram }
+    if name.value is "c-program" | "c-library" | "c-test" { return .CProgram }
+    if name.value is "cpp-program" | "cpp-library" | "cpp-test" { return .CppProgram }
     let label = sangulum_build.language.quote(name.value)
     if name.value is "cgo-program" | "cgo-library" | "cgo-test" {
         let successor = name.value.replace("cgo-", "go-")
         fail sangulum_build.manifest.fault(target, "rule", name.start, "unknown rule $label, use `$successor` with `native [\"c\"]`, or `native [\"c\", \"sqlite3\"]` to link SQLite")
     }
-    let reason = "unknown rule $label, use `blood` or `go` with `-program`, `-library` or `-test`"
+    let reason = "unknown rule $label, use `blood`, `c`, `cpp` or `go` with `-program`, `-library` or `-test`"
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
 /// The name of `rule` in a manifest.
 pub fn name(rule: sangulum_build.manifest.Rule, role: sangulum_build.language.Role = .Program) -> str {
-    let language = match rule { .BloodProgram => "blood", .GoProgram => "go" }
+    let language = match rule { .BloodProgram => "blood", .CProgram => "c", .CppProgram => "cpp", .GoProgram => "go" }
     let kind = match role { .Program => "program", .Library => "library", .Test => "test" }
     "$language-$kind"
 }
@@ -27,7 +29,7 @@ pub fn name(rule: sangulum_build.manifest.Rule, role: sangulum_build.language.Ro
 pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration) -> sangulum_build.manifest.Profile
     fails { sangulum_build.language.Fault } {
     let .Some(text) = declared.profile else { return .Dev }
-    if rule != .BloodProgram || declared.outputs.items.is_empty() || sangulum_build.language.role(declared.rule.value) == .Test {
+    if rule == .GoProgram || declared.outputs.items.is_empty() || sangulum_build.language.role(declared.rule.value) == .Test {
         fail sangulum_build.manifest.fault(declared, "profile", text.start, "the rule `${declared.rule.value}` has no profiles, remove the field")
     }
     if text.value == "dev" { return .Dev }
@@ -36,21 +38,30 @@ pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.lang
     fail sangulum_build.manifest.fault(declared, "profile", text.start, reason)
 }
 
+/// Whether targets of `rule` are written in C or C++, so that they always use the C toolchain.
+pub fn is_c(rule: sangulum_build.manifest.Rule) -> bool { rule == .CProgram || rule == .CppProgram }
+
+/// Whether a library of `rule` can do without an output. Its sources are then only checked.
+pub fn checks_library(rule: sangulum_build.manifest.Rule) -> bool { rule != .GoProgram }
+
 /// What a target takes from C. `names` are the entries that it declares, without duplicates.
 pub fn native(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, names: Vec<str>) -> sangulum_build.manifest.Native
     fails { sangulum_build.language.Fault } {
-    let found = sangulum_build.manifest.Native { c: names.contains("c"), sqlite3: names.contains("sqlite3") }
+    let found = sangulum_build.manifest.Native { c: is_c(rule) || names.contains("c"), sqlite3: names.contains("sqlite3") }
     for item in declared.native.items {
         let label = sangulum_build.language.quote(item.value)
         if !(item.value is "c" | "sqlite3") {
             fail sangulum_build.manifest.fault(declared, "native", item.start, "unknown entry $label, expected `c` or `sqlite3`")
         }
-        if item.value == "c" { continue }
+        if item.value == "c" {
+            if is_c(rule) { fail sangulum_build.manifest.fault(declared, "native", item.start, "the rule `${declared.rule.value}` always uses C, remove $label") }
+            continue
+        }
         if !found.c { fail sangulum_build.manifest.fault(declared, "native", item.start, "$label is a C library, list `c` as well") }
         match rule {
             .BloodProgram => fail sangulum_build.manifest.fault(declared, "native", item.start,
                 "the rule `${declared.rule.value}` cannot link $label, because Blood leaves the library's directory out of the program"),
-            .GoProgram => {},
+            .CProgram | .CppProgram | .GoProgram => {},
         }
     }
     found
@@ -59,13 +70,14 @@ pub fn native(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langu
 /// Checks what only `rule` knows about `target`, which is `declared` as a well-formed value.
 pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
-    let no_entry = target.role == .Test || target.role == .Library && rule == .BloodProgram
+    let no_entry = target.role == .Test || target.role == .Library && checks_library(rule)
     if no_entry && declared.entry is .Some(entry) {
         let reason = "the rule `${declared.rule.value}` has no entry point, remove `entry`"
         fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
     }
     match rule {
         .BloodProgram => check_blood_program(declared, target)?,
+        .CProgram | .CppProgram => check_c_program(declared, target)?,
         .GoProgram => check_go_program(declared, target)?,
     }
     let count = target.outputs.len()
@@ -74,7 +86,7 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
         let reason = "test targets produce no artifacts, remove `outputs` or use `outputs []`"
         fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
     }
-    if target.role == .Library && rule == .BloodProgram {
+    if target.role == .Library && checks_library(rule) {
         if count <= 1 { return }
         let reason = "use no output to check the library or one output for a static archive, found $count"
         fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
@@ -85,10 +97,18 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
     }
 }
 
-/// The literal arguments of an action, starting with the program.
-pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+/// Why `target` cannot use the library `need`, if both are written in languages that one compiler links.
+pub fn need_fault(target: sangulum_build.manifest.Target, need: sangulum_build.manifest.Target) -> Option<str> {
+    if target.rule != .CProgram || need.rule != .CppProgram || need.role != .Library { return .None }
+    .Some("the C target `${target.name}` cannot link the C++ library `${need.name}`, use the rule `${name(.CppProgram, target.role)}`")
+}
+
+/// The literal arguments of an action, starting with the program. `libraries` are the targets in C or C++ whose
+/// sources belong to `target` as well. Other compilers find the sources of a library themselves.
+pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, libraries: Vec<sangulum_build.manifest.Target> = []) -> Vec<str> {
     match target.rule {
         .BloodProgram => blood_command(target, kind),
+        .CProgram | .CppProgram => c_command(target, kind, libraries),
         .GoProgram => go_command(target, kind),
     }
 }
@@ -97,6 +117,7 @@ pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.grap
 pub fn is_source(tools: sangulum_build.manifest.Toolset, path: str) -> bool {
     match tools.rule {
         .BloodProgram => path.ends_with(".blood") || tools.native.c && is_c_source(path),
+        .CProgram | .CppProgram => c_source(tools.rule, path),
         .GoProgram => go_source(path, tools.native.c),
     }
 }
@@ -115,6 +136,7 @@ pub fn is_c_source(path: str) -> bool {
 pub fn reader(tools: sangulum_build.manifest.Toolset, name: str) -> Option<str> {
     match tools.rule {
         .BloodProgram => if name.ends_with(".blood") || name is "package.lock" | "blood-lint.json" { return .Some("Blood") },
+        .CProgram | .CppProgram => {},
         .GoProgram => if name.ends_with(".go") || name is "go.mod" | "go.sum" | "go.work" | "go.work.sum" { return .Some("Go") },
     }
     if !tools.native.c { return .None }
@@ -143,6 +165,7 @@ priv fn is_number(text: str) -> bool {
 pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     match rule {
         .BloodProgram => path.ends_with("_tests.blood"),
+        .CProgram | .CppProgram => is_c_test_name(path),
         .GoProgram => path.ends_with("_test.go"),
     }
 }
@@ -151,6 +174,7 @@ pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
 pub fn accepts_test(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     match rule {
         .BloodProgram => true,
+        .CProgram | .CppProgram => is_unit(rule, path),
         .GoProgram => go_entry(go_package(path)),
     }
 }
@@ -160,16 +184,17 @@ pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     let name = std.path.file_name(path) ?? ""
     if name.starts_with(".") { return false }
     match rule {
-        .BloodProgram => true,
+        .BloodProgram | .CProgram | .CppProgram => true,
         .GoProgram => !name.starts_with("_") && !(name is "testdata" | "vendor"),
     }
 }
 
-/// The file that makes the directory around it a package or module of its own.
-pub fn root_file(rule: sangulum_build.manifest.Rule) -> str {
+/// The file that makes the directory around it a package or module of its own. C knows no such file.
+pub fn root_file(rule: sangulum_build.manifest.Rule) -> Option<str> {
     match rule {
-        .BloodProgram => "package.blood",
-        .GoProgram => "go.mod",
+        .BloodProgram => .Some("package.blood"),
+        .CProgram | .CppProgram => .None,
+        .GoProgram => .Some("go.mod"),
     }
 }
 
@@ -180,9 +205,10 @@ priv fn listed(paths: Vec<str>, path: str) -> bool {
 }
 
 /// The files staged for an action are exactly those used to compute its fingerprint.
-pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>) -> Vec<str> {
+pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>, libraries: Vec<sangulum_build.manifest.Target> = []) -> Vec<str> {
     match target.rule {
         .BloodProgram => files,
+        .CProgram | .CppProgram => c_inputs(target, kind, move files, libraries),
         .GoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && listed(target.tests, file) },
     }
 }

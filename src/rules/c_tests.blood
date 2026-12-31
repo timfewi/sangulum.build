@@ -1,0 +1,143 @@
+namespace sangulum_build.rules
+
+priv const C: str = r#"target app {
+    rule "c-program"
+    entry "app/main.c"
+    inputs ["app/main.c", "app/util.c", "app/util.h", test "app/util_test.c"]
+    outputs ["build/app"]
+    needs [score]
+}
+target score {
+    rule "c-library"
+    inputs ["score/include/score.h", "score/score.c", test "score/score_test.c"]
+    needs [base]
+}
+target base {
+    rule "c-library"
+    inputs ["base/base.c", "include/base.h"]
+    outputs ["build/base.a"]
+    needs [gate]
+}
+target gate {
+    rule "c-test"
+    inputs [test "gate/gate_test.c", "gate/helper.c"]
+    needs []
+}
+"#
+
+/// The command of the action `id` in the plan for `app`, without the name of the script in front.
+priv fn words_of(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+        if action.id == id && is_c_command(action.command) { return action.command.slice(1, action.command.len()) }
+    }
+    []
+}
+
+priv fn inputs_of(source: str, id: str) -> Vec<str> fails { sangulum_build.Problem } {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+        if action.id == id { return action.inputs.clone() }
+    }
+    []
+}
+
+test "a C program compiles its sources and those of its libraries, and a test replaces the entry" {
+    let build = words_of(C, "app:build")?
+    assert build.slice(0, 7) == ["c-program", "program", "build/app", "-O1", "-I.", "-Iinclude", "-Iscore/include"]
+    assert build.slice(7, build.len()) == ["--", "app/main.c", "app/util.c", "base/base.c", "score/score.c", "--"]
+    let run = words_of(C, "app:test")?
+    assert run.slice(0, 7) == ["c-program", "test", "", "-O1", "-I.", "-Iinclude", "-Iscore/include"]
+    assert run.slice(7, run.len()) == ["--", "app/util.c", "base/base.c", "score/score.c", "--", "app/util_test.c"]
+    assert c_tests(run) == ["app/util_test.c"] && c_tests(build).is_empty()
+    assert c_words(["sangulum-c", "c-test", "test"]) == ["sh", "-c", C_SCRIPT, "c-test", "test"]
+    assert words_of(C, "score:build")? == ["c-library", "check", "", "-O1", "-I.", "-Iinclude", "-Iscore/include", "--", "score/score.c", "--"]
+    assert words_of(C, "score:test")? == ["c-library", "test", "", "-O1", "-I.", "-Iinclude", "-Iscore/include", "--", "base/base.c", "score/score.c", "--", "score/score_test.c"]
+    assert words_of(C, "base:build")? == ["c-library", "archive", "build/base.a", "-O1", "-I.", "-Iinclude", "--", "base/base.c", "--"]
+    assert words_of(C, "gate:test")? == ["c-test", "test", "", "-O1", "-I.", "--", "gate/helper.c", "--", "gate/gate_test.c"]
+}
+
+test "a C command reads no test that it does not run" {
+    let own = ["app/main.c", "app/util.c", "app/util.h", "base/base.c", "include/base.h", "score/include/score.h", "score/score.c"].to_vec()
+    assert inputs_of(C, "app:build")? == own
+    own.push("app/util_test.c")
+    own.sort()
+    assert inputs_of(C, "app:test")? == own
+    // A program in `needs` is a gate, and so are its files.
+    let gated = C.replace("needs [score]", "needs [other, score]")
+    gated.push("target other {\n    rule \"c-program\"\n    entry \"other/main.c\"\n    inputs [\"other/main.c\", test \"other/main_test.c\"]\n    outputs [\"build/other\"]\n    needs []\n}\n")
+    assert inputs_of(gated, "app:test")? == own && !words_of(gated, "app:build")?.contains("other/main.c")
+    // Nor does a directory `include` count that only holds such tests.
+    let nested = C.replace("test \"score/score_test.c\"", "test \"score/tests/include/score_test.c\"")
+    assert nested != C && words_of(nested, "app:build")? == words_of(C, "app:build")? && words_of(nested, "score:build")? == words_of(C, "score:build")?
+    assert words_of(nested, "score:test")?.contains("-Iscore/tests/include")
+    // Another target can use the same file as an ordinary source.
+    let shared = C.replace("\"app/util.c\"", "\"app/util.c\", \"score/score_test.c\"")
+    assert inputs_of(shared, "app:build")?.contains("score/score_test.c") && words_of(shared, "app:build")?.contains("score/score_test.c")
+}
+
+test "a library can list the entry and a test of the program, and every include directory counts" {
+    let source = C.replace("\"score/score.c\"", "\"score/score.c\", \"app/main.c\", \"app/util_test.c\"").replace("include/base.h", "base/include/more/include/base.h")
+    let run = words_of(source, "app:test")?
+    assert run.slice(4, run.len()) == ["-I.", "-Ibase/include", "-Ibase/include/more/include", "-Iscore/include", "--", "app/util.c", "base/base.c", "score/score.c", "--", "app/util_test.c"]
+    let build = words_of(source, "app:build")?
+    assert build.slice(8, build.len()) == ["--", "app/main.c", "app/util.c", "base/base.c", "score/score.c", "--"]
+    assert !inputs_of(source, "app:build")?.contains("app/util_test.c") && inputs_of(source, "app:test")?.contains("app/util_test.c")
+}
+
+test "C++ targets mix both languages, and a release turns on the optimizer for programs only" {
+    let source = C.replace("rule \"c-program\"", "rule \"cpp-program\" profile \"release\"").replace("app/main.c", "app/main.cpp").replace("app/util.c\"", "app/util.cc\"")
+    assert words_of(source, "app:build")? == ["cpp-program", "program", "build/app", "-O2", "-DNDEBUG", "-I.", "-Iinclude", "-Iscore/include", "--", "app/main.cpp", "app/util.cc", "base/base.c", "score/score.c", "--"]
+    assert words_of(source, "app:test")?.slice(0, 5) == ["cpp-program", "test", "", "-O1", "-I."]
+}
+
+test "C targets always use the C toolchain and can link SQLite" {
+    let manifest = sangulum_build.manifest.parse(C.replace("entry", "native [\"sqlite3\"] entry"))?
+    assert manifest.targets[0].native.names() == ["c", "sqlite3"] && manifest.targets[1].native.names() == ["c"]
+}
+
+test "C manifest errors locate the bad value and tell the author how to fix it" {
+    for (from, to, fault) in [
+        ("entry \"app/main.c\"", "entry \"main\"", "BUILD.sangulum:3:11: target `app`, field `entry`: expected the source with `main` from `inputs`, a `.c` file without `test`, found `main`"),
+        ("\"app/util.c\"", "\"@app/util.c\"", "field `inputs`: rename `@app/util.c`, a C compiler reads its options from a file after `@`"),
+        ("outputs [\"build/app\"]", "outputs [\"@app\"]", "field `outputs`: rename `@app`, a C compiler reads its options from a file after `@`"),
+        ("outputs [\"build/base.a\"]", "outputs [\"@base.a\"]", "field `outputs`: rename `@base.a`, a C compiler reads its options from a file after `@`"),
+        ("entry \"app/main.c\"", "entry \"app/util_test.c\"", "field `entry`: expected the source with `main`"),
+        ("entry \"app/main.c\"", "entry \"score/score.c\"", "field `entry`: expected the source with `main`"),
+        ("entry \"app/main.c\"", "", "missing field `entry`"),
+        ("app/util.c\"", "app/util.cpp\"", "`app/util.cpp` is a C++ source, use the rule `cpp-program`"),
+        ("test \"score/score_test.c\"", "\"score/score.cc\"", "`score/score.cc` is a C++ source, use the rule `cpp-library`"),
+        ("\"app/util.h\"", "test \"app/util.h\"", "`app/util.h` is marked as `test` but is not a `.c` file"),
+        ("test \"app/util_test.c\"", "\"app/util_test.c\"", "write `test` before each file whose tests the target runs"),
+        ("\"base/base.c\", ", "", "list a `.c` file for the library"),
+        ("outputs [\"build/app\"]", "outputs [\"build/app\", \"build/more\"]", "the rule `c-program` has exactly one output, found 2"),
+        ("outputs [\"build/base.a\"]", "outputs [\"a\", \"b\"]", "use no output to check the library or one output for a static archive, found 2"),
+        ("entry", "native [\"c\"] entry", "the rule `c-program` always uses C, remove `c`"),
+        ("rule \"c-library\"\n    inputs [\"base", "rule \"c-library\"\n    entry \"base/base.c\"\n    inputs [\"base", "the rule `c-library` has no entry point"),
+        ("rule \"c-test\"", "rule \"c-test\" profile \"dev\"", "the rule `c-test` has no profiles"),
+        ("rule \"c-test\"", "rule \"c++-test\"", "unknown rule `c++-test`, use `blood`, `c`, `cpp` or `go` with"),
+    ] {
+        let source = C.replace(from, to)
+        assert source != C
+        let .Err(error) = try sangulum_build.manifest.parse(source) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.contains(fault)
+    }
+}
+
+test "a C target cannot link C++ code but can wait for it" {
+    let source = C.replace("rule \"c-library\"\n    inputs [\"score", "rule \"cpp-library\"\n    inputs [\"score")
+    let .Err(error) = try sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?) else { assert false; return }
+    assert error.code == "invalid_manifest"
+    assert error.message == "BUILD.sangulum: the C target `app` cannot link the C++ library `score`, use the rule `cpp-program`"
+    let gated = C.replace("rule \"c-test\"", "rule \"cpp-test\"")
+    assert words_of(gated, "gate:test")?[0] == "cpp-test" && !words_of(gated, "app:build")?.contains("gate/helper.c")
+}
+
+test "both languages find their own sources and tests" {
+    for (rule, path, is_own, is_test) in [
+        (sangulum_build.manifest.Rule.CProgram, "a/x.c", true, false), (.CProgram, "a/x.h", true, false), (.CProgram, "a/x.cpp", false, false),
+        (.CProgram, "a/x_test.c", true, true), (.CppProgram, "a/x.c", true, false), (.CppProgram, "a/x.hpp", true, false),
+        (.CppProgram, "a/x_tests.cc", true, true), (.CppProgram, "a_test.d/x.cc", true, false), (.CppProgram, "a/x.go", false, false),
+    ] {
+        assert is_source(sangulum_build.manifest.Toolset { rule }, path) == is_own
+        assert (is_own && is_test_name(rule, path)) == is_test
+    }
+}

@@ -238,10 +238,12 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
     }
 }
 
-/// Go with C has no closed set of names. Its reads are restricted instead.
+/// C has no closed set of names, whether Go uses it or a target is written in it. Its reads are restricted instead.
+/// What such code still learns about the host is up to `asks_host`.
 priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     match toolset.rule {
         .BloodProgram => closed_blood_inputs(action, files),
+        .CProgram | .CppProgram => true,
         .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }
 }
@@ -282,7 +284,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
     let wait = jobs.is_empty_linear()
     let reason = if action.kind == .Test { "tests_always_run" } else if action.outputs.is_empty() { "source_check" } else { "unverified_recipe" }
     if fingerprint(run, action, completed) is .Some(value) {
-        if closed_inputs(toolset, action, run.files) {
+        if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) {
             if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {
                 check_active(run)?
                 keep_build(outputs, action, bytes.view_of())?

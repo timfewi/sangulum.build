@@ -1,0 +1,32 @@
+namespace sangulum_build.verify
+
+priv fn c_step(stdout: str, exit_code: i64 = 0) -> Step fails { sangulum_build.Problem } {
+    let action = sangulum_build.graph.Action {
+        id: "app:test", target: "app", kind: .Test, needs: [], inputs: [], outputs: [],
+        command: ["sangulum-c", "c-test", "test", "", "-O1", "-I.", "--", "a.c", "--", "a_test.c", "with space_test.c"],
+    }
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(stdout))
+    let lines: Vec<str> = []
+    judge(.CProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout: bytes, stderr: std.bytes.Bytes.new(), outputs: [] }, mut lines)?
+}
+
+test "every C test needs one result in the order of the plan" {
+    let passed = "sangulum-test 0 a_test.c\nsangulum-test 0 with space_test.c\n"
+    let step = c_step(passed)?
+    assert step.decision == .Executed && step.tests == .Some(.Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 }))
+    for text in [
+        "", "sangulum-test 0 a_test.c\n", "${passed}sangulum-test 0 b_test.c\n", "sangulum-test 0 with space_test.c\nsangulum-test 0 a_test.c\n",
+        passed.replace(" 0 a", " x a"), passed.replace(" 0 a", " 256 a"), passed.replace(" 0 a", " a"), passed.replace("sangulum-test 0 a", "ok 0 a"),
+        passed.replace(" 0 a", " 1 a"),
+    ] {
+        let .Err(error) = try c_step(text) else { assert false; return }
+        assert error.code == "tests_unproved"
+    }
+}
+
+test "a failed C test counts, and a compiler error leaves no counters" {
+    let failed = c_step("sangulum-test 134 a_test.c\nsangulum-test 0 with space_test.c\n", 1)?
+    assert failed.decision == .Failed && failed.tests == .Some(.Some(Counters { executed: 2, passed: 1, failed: 1, cached: 0 }))
+    let broken = c_step("", 1)?
+    assert broken.decision == .Failed && broken.tests == .Some(.None)
+}

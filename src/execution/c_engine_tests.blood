@@ -1,0 +1,185 @@
+namespace sangulum_build.verify
+
+/// Copies the example `name` with all files that its manifest declares into `project`.
+priv fn copy_example(name: str, project: str) needs { std.sys.Fs } fails { std.sys.IoError, sangulum_build.Problem } {
+    let source = "examples/$name"
+    for target in sangulum_build.manifest.load(source)?.targets {
+        for path in target.inputs { sangulum_build.workspace.write(project, path, std.sys.Fs.read("$source/$path")?)? }
+    }
+    sangulum_build.workspace.write(project, "BUILD.sangulum", std.sys.Fs.read("$source/BUILD.sangulum")?)?
+}
+
+priv fn replace_text(project: str, path: str, from: str, to: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$project/$path")?
+    assert text.contains(from)
+    sangulum_build.workspace.write(project, path, text.replace(from, to))?
+}
+
+priv fn step_of(report: Report, id: str) -> Step fails { NotFound } {
+    for step in report.steps { if step.action.id == id { return step.clone() } }
+    fail NotFound {}
+}
+
+/// What the program `hello` of the request that kept its outputs as `name` prints.
+priv fn output_of(home: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Process.run(std.sys.command("$home/outputs/$name/build/hello"))?.stdout
+}
+
+@timeout(ms: 80000)
+test "C reuses a verified program and builds it again after an edit of a header, a library or the profile" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-c")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        copy_example("hello-c", project)?
+        sangulum_build.workspace.commit(project)?
+        let passed = Option.Some(Option.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+        let settings = sangulum_build.workspace.with_home(home)?.set("SANGULUM_CXX", "")?.set("SANGULUM_BLOOD_V1_PATH", "")?.set("SANGULUM_GO_V1_PATH", "")?
+            .set("CC", "/missing")?.set("CPPFLAGS", "-DBROKEN")?.set("LDFLAGS", "-lmissing")?.set("CPATH", "/missing")?
+        provide { std.sys.Env.Overlay(settings) } {
+            let first = verify_target(project, "hello", .Some("first"))?
+            assert first.failures().is_empty() && first.steps.len() == 3 && first.artifacts.len() == 1
+            assert output_of(home, "first")? == "Hello, Sangulum!\n"
+            let warm = verify_target(project, "hello")?
+            assert warm.artifacts == first.artifacts && step_of(warm, "hello:build")?.decision == .Reused
+            assert step_of(warm, "hello:test")?.decision == .Executed && step_of(warm, "hello:test")?.tests == passed
+
+            // A test is no input of the program.
+            replace_text(project, "src/greeting_test.c", "== 9", "== 8")?
+            let failed = verify_target(project, "hello")?
+            assert failed.failures() == ["hello:test"] && step_of(failed, "hello:build")?.decision == .Reused
+            assert step_of(failed, "hello:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 0, failed: 1, cached: 0 }))
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            assert shown.contains("greeting_test.c:8") && shown.contains("src/greeting_test.c ended with status 134")
+            replace_text(project, "src/greeting_test.c", "== 8", "== 9")?
+
+            replace_text(project, "include/greeting.h", "#include <stddef.h>", "#include <stddef.h>\n#define MARK \"?\"")?
+            replace_text(project, "src/main.c", "puts(text);", "printf(\"%s%s\\n\", text, MARK);")?
+            let header = verify_target(project, "hello", .Some("header"))?
+            assert step_of(header, "hello:build")?.reason == "inputs_changed" && output_of(home, "header")? == "Hello, Sangulum!?\n"
+            replace_text(project, "include/greeting.h", "\"?\"", "\"!\"")?
+            assert verify_target(project, "hello", .Some("macro"))?.failures().is_empty() && output_of(home, "macro")? == "Hello, Sangulum!!\n"
+            replace_text(project, "src/greeting.c", "Hello, %s!", "Hello, %s.")?
+            replace_text(project, "src/greeting_test.c", "Hello, C!", "Hello, C.")?
+            assert verify_target(project, "hello", .Some("library"))?.failures().is_empty() && output_of(home, "library")? == "Hello, Sangulum.!\n"
+            replace_text(project, "BUILD.sangulum", "entry", "profile \"release\"\n    entry")?
+            let release = verify_target(project, "hello", .Some("release"))?
+            assert step_of(release, "hello:build")?.reason == "arguments_changed" && output_of(home, "release")? == "Hello, Sangulum.!\n"
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "C++ passes a gate to another language, writes archives and needs its own compiler" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-c")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        copy_example("hello-cpp", project)?
+        copy_example("hello-go", temp.join("go")?)?
+        for file in ["go.mod", "main.go", "main_test.go"] { sangulum_build.workspace.write(project, file, std.sys.Fs.read("examples/hello-go/$file")?)? }
+        sangulum_build.workspace.write(project, "src/answer.c", "int answer(void) { return 42; }\n")?
+        let manifest = std.sys.Fs.read_text("$project/BUILD.sangulum")?
+        manifest.push(r#"
+target answer {
+    rule "cpp-library"
+    inputs ["src/answer.c", list "src/greeting.files"]
+    outputs ["build/answer.a"]
+    needs []
+}
+
+target server {
+    rule "go-program"
+    entry "."
+    inputs ["go.mod", "main.go", test "main_test.go"]
+    outputs ["build/server"]
+    needs [answer, hello]
+}
+"#)
+        sangulum_build.workspace.write(project, "src/greeting.files", "source \"greeting.cpp\"\nsource \"greeting.hpp\"\n")?
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            let mixed = verify_target(project, "server", .Some("mixed"))?
+            assert mixed.failures().is_empty() && mixed.artifacts.len() == 3 && output_of(home, "mixed")? == "Hello, Sangulum!\n"
+            assert std.sys.Fs.read("$home/outputs/mixed/build/answer.a")?.view_of().starts_with(b"!<arch>\n")
+            let warm = verify_target(project, "server")?
+            assert warm.artifacts == mixed.artifacts
+            for id in ["answer:build", "hello:build"] { assert step_of(warm, id)?.decision == .Reused }
+            replace_text(project, "src/greeting_test.cpp", "return 1", "return 3")?
+            replace_text(project, "src/greeting.cpp", "Hello, ", "Bye, ")?
+            let failed = verify_target(project, "server")?
+            assert failed.failures() == ["hello:test"] && step_of(failed, "server:build")?.decision == .Skipped
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("src/greeting_test.cpp ended with status 3")
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("SANGULUM_CXX", "/missing")?) } {
+                let refused = try { "finished with ${verify_target(project, "hello")?.steps.len()} actions" } catch {
+                    sangulum_build.Problem { code, message } => "$code: $message",
+                    sangulum_build.engine.Interrupted { .. } => "interrupted",
+                }
+                assert refused == "usage: SANGULUM_CXX must name an executable C++ compiler such as Clang or GCC, got `/missing`"
+            }
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "C cannot read undeclared files and notices one that hides a header" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-c")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let source = "#include \"value.h\"\n#include <sqlite3.h>\nint main(void) { return sqlite3_libversion_number() > 3000000 ? VALUE : 1; }\n"
+        sangulum_build.workspace.write(project, "main.c", source)?
+        sangulum_build.workspace.write(project, "include/value.h", "#define VALUE 42\n")?
+        sangulum_build.workspace.write(project, "main_test.c", "int main(void) { return 0; }\n")?
+        let manifest = r#"target hello {
+    rule "c-program"
+    native ["sqlite3"]
+    entry "main.c"
+    inputs ["include/value.h", "main.c", test "main_test.c"]
+    outputs ["build/hello"]
+    needs []
+}
+"#
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "hello", .Some("declared"))?.failures().is_empty()
+            assert std.sys.run_bytes(std.sys.command("$home/outputs/declared/build/hello"), 0)?.status == .Code(42)
+            // Whether a file exists is no secret. Then nothing is reused, so the answer is always the current one:
+            // the compiler stops at a file that it finds and cannot open.
+            let optional = temp.join("optional.h")?
+            sangulum_build.workspace.write(project, "main.c", "#if __has_include(\"$optional\")\nint main(void) { return 5; }\n#else\nint main(void) { return 4; }\n#endif\n")?
+            assert verify_target(project, "hello", .Some("absent"))?.failures().is_empty()
+            assert std.sys.run_bytes(std.sys.command("$home/outputs/absent/build/hello"), 0)?.status == .Code(4)
+            assert step_of(verify_target(project, "hello")?, "hello:build")?.reason == "unsupported_inputs"
+            sangulum_build.workspace.write(temp.path(), "optional.h", "")?
+            assert verify_target(project, "hello")?.failures() == ["hello:build"]
+            sangulum_build.workspace.write(project, "main.c", source)?
+            // The same holds without an entry in `native`.
+            sangulum_build.workspace.write(project, "plain.c", "#include \"${temp.join("plain.h")?}\"\n")?
+            sangulum_build.workspace.write(temp.path(), "plain.h", "int plain;\n")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", "$manifest\ntarget plain {\n    rule \"c-library\"\n    inputs [\"plain.c\"]\n    needs []\n}\n")?
+            assert verify_target(project, "plain")?.failures() == ["plain:build"]
+            // The compiler looks beside the source first. The object cache must not answer with the old header.
+            sangulum_build.workspace.write(project, "value.h", "#define VALUE 7\n")?
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("test \"main_test.c\"", "test \"main_test.c\", \"value.h\""))?
+            let hidden = verify_target(project, "hello", .Some("hidden"))?
+            assert step_of(hidden, "hello:build")?.reason == "inputs_changed"
+            assert std.sys.run_bytes(std.sys.command("$home/outputs/hidden/build/hello"), 0)?.status == .Code(7)
+            let outside = temp.join("outside.h")?
+            sangulum_build.workspace.write(temp.path(), "outside.h", "#define VALUE 9\n")?
+            sangulum_build.workspace.write(project, "value.h", "#include \"$outside\"\n")?
+            assert verify_target(project, "hello")?.failures() == ["hello:build"]
+            sangulum_build.workspace.write(project, "value.h", "#include \"unlisted.h\"\n")?
+            sangulum_build.workspace.write(project, "unlisted.h", "#define VALUE 9\n")?
+            assert verify_target(project, "hello")?.failures() == ["hello:build"]
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            assert shown.contains("outside.h") && shown.contains("unlisted.h")
+        }
+    }
+}

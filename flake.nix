@@ -126,6 +126,9 @@
           cachedCC = pkgs.writeShellScriptBin "sangulum-cc" ''
             exec ${pkgs.ccache}/bin/ccache "$SANGULUM_CC" "$@"
           '';
+          cachedCXX = pkgs.writeShellScriptBin "sangulum-cxx" ''
+            exec ${pkgs.ccache}/bin/ccache "$SANGULUM_CXX" "$@"
+          '';
         in
         pkgs.mkShell {
           packages = [
@@ -160,11 +163,14 @@
           ];
           SANGULUM_C_V1_PATH = pkgs.lib.makeBinPath [
             cachedCC
+            cachedCXX
             pkgs.clang
             pkgs.bash
+            pkgs.coreutils
             pkgs.util-linux
           ];
           SANGULUM_CC = "${pkgs.clang}/bin/clang";
+          SANGULUM_CXX = "${pkgs.clang}/bin/clang++";
           SANGULUM_SQLITE3_INCLUDE = "${pkgs.sqlite.dev}/include";
           SANGULUM_SQLITE3_LIB = "${pkgs.lib.getLib pkgs.sqlite}/lib";
           SANGULUM_BLOOD_V1_PATH = pkgs.lib.makeBinPath [
