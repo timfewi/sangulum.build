@@ -9,7 +9,7 @@ A Blood workspace with three packages. The program `app` depends on both others:
 | `letters` | A binding to `toupper` of the C library |
 
 [`BUILD.sangulum`](BUILD.sangulum) declares one target with the files of all members. The
-[CLI reference](../../docs/cli.md#blood-workspaces) explains why. These are its commands,
+[CLI reference](../../docs/manifest.md#blood-workspaces) explains why. These are its commands,
 run in this directory:
 
 ```sh

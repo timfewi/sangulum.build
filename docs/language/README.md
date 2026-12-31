@@ -1,7 +1,7 @@
 # The language and its checks
 
 **Experimental.** `BUILD.sangulum` is the manifest of Sangulum Build. The
-[CLI reference](../cli.md#manifest) describes its syntax. This guide is about
+[CLI reference](../manifest.md) describes its syntax. This guide is about
 `sangulum lang`, the commands that edit such a file safely and check what an edit
 may affect. They are a program of their own, `sangulum-lang`. Its commands and the
 certificate format may still change.
@@ -61,6 +61,19 @@ or undecided. A command that is refused prints nothing there, and its message on
 has the code of the error, such as `invalid_manifest`, `stale_base` or `not_granted`. Check
 the exit code before you use the output: if stdout itself fails, for example on a full
 disk, the program exits with 2 but may have written a part.
+
+| Error code | Meaning |
+| --- | --- |
+| `usage` | The command or an operand is wrong or missing. |
+| `invalid_input` | A file or stdin cannot be read, is too large or not UTF-8, or a path is not one that a manifest can name. |
+| `invalid_manifest`, `missing_dependency`, `cycle`, `output_collision` | The manifest is wrong, as for [`plan`](../cli.md#errors-of-a-plan). |
+| `unknown_target` | The manifest does not have the target. |
+| `invalid_policy` | The grant, policy or list of obligations is malformed. |
+| `not_granted` | The grant allows another edit than the requested one. |
+| `stale_base` | The manifest is not the version that you named. Read it again and take its new `id`. |
+| `input_conflict` | The target has the file already in the other role. |
+| `inexact_inputs` | One input lies below another one, so the owner of an edit is not clear. |
+| `invalid_claim` | The claim or its certificate is malformed or cannot be decided. |
 
 ## Replay a certificate
 

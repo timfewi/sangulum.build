@@ -32,10 +32,14 @@ Keep each `*_tests.blood` file beside the module it exercises.
 
 `src/cli/main.blood` is the program `sangulum` and `src/cli/lang.blood` is
 `sangulum-lang`, which `sangulum lang` starts. The help of each comes from a table of its commands,
-in `src/cli/commands.blood` and `src/cli/lang.blood`. `just check` refuses a
-[CLI reference](docs/cli.md) that shows another overview than `sangulum --help`.
+in `src/cli/commands.blood` and `src/cli/lang.blood`.
 
-Add each new file to the [file list](docs/cli.md#tests-and-file-lists) of its directory, such as
+The reference has a page for the [commands](docs/cli.md), the [manifest](docs/manifest.md) and
+[reuse](docs/reuse.md). Change it together with the program. `just check` runs the examples in it and refuses
+another overview than `sangulum --help`, output that differs, a manifest that is not formatted, a dead link and
+a command, error code or variable that no page explains.
+
+Add each new file to the [file list](docs/manifest.md#tests-and-file-lists) of its directory, such as
 `src/planning/planning.files`, with `source` or `test` before it.
 Only tests that start the Engine belong to no target. Give their files the suffix
 `_engine_tests.blood` and list them in `excluded` of [`BUILD.sangulum`](BUILD.sangulum). `just check`

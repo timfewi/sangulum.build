@@ -32,15 +32,15 @@ targets a file change affects, explains why, and plans or runs their builds and 
 
 Every language uses the same fields, checks and reports, and one manifest can mix them.
 
-| Language | Rules | [C sources](docs/cli.md#native-code) | [SQLite](docs/cli.md#native-code) | Example |
+| Language | Rules | [C sources](docs/manifest.md#native-code) | [SQLite](docs/manifest.md#native-code) | Example |
 | --- | --- | --- | --- | --- |
 | [Blood](https://github.com/anomalyco/blood) | `blood-program`, `blood-library`, `blood-test` | `native ["c"]` | No | [hello-blood](examples/hello-blood) |
-| [C](docs/cli.md#c-and-c-programs) | `c-program`, `c-library`, `c-test` | Always | `native ["sqlite3"]` | [hello-c](examples/hello-c) |
-| [C++](docs/cli.md#c-and-c-programs) | `cpp-program`, `cpp-library`, `cpp-test` | Always | `native ["sqlite3"]` | [hello-cpp](examples/hello-cpp) |
-| [Go](docs/cli.md#go-programs) | `go-program`, `go-library`, `go-test` | `native ["c"]` | `native ["c", "sqlite3"]` | [hello-go](examples/hello-go) |
+| [C](docs/manifest.md#c-and-c-programs) | `c-program`, `c-library`, `c-test` | Always | `native ["sqlite3"]` | [hello-c](examples/hello-c) |
+| [C++](docs/manifest.md#c-and-c-programs) | `cpp-program`, `cpp-library`, `cpp-test` | Always | `native ["sqlite3"]` | [hello-cpp](examples/hello-cpp) |
+| [Go](docs/manifest.md#go-programs) | `go-program`, `go-library`, `go-test` | `native ["c"]` | `native ["c", "sqlite3"]` | [hello-go](examples/hello-go) |
 
-The CLI reference lists the remaining [differences](docs/cli.md#languages).
-The [library and test example](docs/cli.md#libraries-and-standalone-tests)
+The reference lists the remaining [differences](docs/manifest.md#languages).
+The [library and test example](docs/manifest.md#libraries-and-standalone-tests)
 shares sources between two programs and tests a Go package on its own.
 Try `sangulum plan suite --project fixtures/libraries`.
 
@@ -112,7 +112,7 @@ The program prints `Hello, Sangulum!`. The second verification reports
 Edit the main source and verify again to rebuild the executable. An edit of
 `main_test.go` alone reruns the Go tests against the same build. Blood compiles every
 file of its package, so an edit of `src/main_tests.blood` also rebuilds.
-[Incremental planning](docs/cli.md#incremental-planning) keeps the last
+[Incremental planning](docs/reuse.md#incremental-planning) keeps the last
 successful input snapshot for each project and target. Add `--stats --json`
 to distinguish planning work, cache hits and fresh commands.
 
@@ -132,7 +132,7 @@ sangulum verify hello --project examples/hello-sqlite
 
 The second request reuses the executable and runs the SQLite test again.
 Edit `include/name.h` or `message.txt` to trigger a rebuild. The
-[Ichnora benchmark](docs/cli.md#local-ichnora-benchmark) measures the same
+[Ichnora benchmark](docs/reuse.md#local-ichnora-benchmark) measures the same
 workflow on a larger project with vendored dependencies.
 
 ## Commands
@@ -161,7 +161,9 @@ that connection.
 
 ## Documentation
 
-- [Command line and manifest](docs/cli.md)
+- [Commands](docs/cli.md)
+- [Manifest, rules and languages](docs/manifest.md)
+- [Reuse and incremental builds](docs/reuse.md)
 - [Formatting and checking edits](docs/language/README.md)
 - [Changelog](CHANGELOG.md)
 

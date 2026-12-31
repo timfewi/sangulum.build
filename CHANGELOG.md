@@ -43,7 +43,7 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Added
 
-- [C and C++](docs/cli.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
+- [C and C++](docs/manifest.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
   Libraries, fresh tests, profiles, SQLite and reuse work as in the other languages.
 
 ## [0.0.8] - 2026-12-31
@@ -52,7 +52,7 @@ User-visible changes appear here, newest first. For older entries, see
 
 - Commands use the whole machine. Two of them with two threads each ran at a time, now it is one for every
   two CPUs, up to 8, each with as many threads, but at least 2. `SANGULUM_BUILD_CPUS`
-  [replaces the number of CPUs](docs/cli.md#concurrent-requests).
+  [replaces the number of CPUs](docs/reuse.md#concurrent-requests).
 
 ## [0.0.7] - 2026-12-31
 
@@ -60,7 +60,7 @@ User-visible changes appear here, newest first. For older entries, see
 
 - Blood builds and tests keep compiled objects between requests in a private `blood-cache/`
   directory of 1 GiB. After an edit only the affected modules
-  [compile again](docs/cli.md#build-reuse). The programs are the same bytes, and all tests still run.
+  [compile again](docs/reuse.md#build-reuse). The programs are the same bytes, and all tests still run.
 
 ## [0.0.6] - 2026-12-31
 
@@ -75,7 +75,7 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Added
 
-- `list "src/queue.files"` in `inputs` stands for every file that a [file list](docs/cli.md#tests-and-file-lists)
+- `list "src/queue.files"` in `inputs` stands for every file that a [file list](docs/manifest.md#tests-and-file-lists)
   names. A list lies beside its files, so an edit in one directory leaves the manifest and the other
   lists alone. It works for every language, and all checks see the same targets as without it.
 - `plan --json` names in `manifests` every file that declares the targets.
@@ -104,11 +104,11 @@ User-visible changes appear here, newest first. For older entries, see
   command limit. Reports and action diagnostics follow the deterministic plan.
 - Repeated `sangulum verify sangulum-lang` requests reuse both eligible binaries.
   `just build` still starts two independent generations with empty caches.
-- Blood and Go support [libraries and standalone test targets](docs/cli.md#libraries-and-standalone-tests).
+- Blood and Go support [libraries and standalone test targets](docs/manifest.md#libraries-and-standalone-tests).
   A shared library gets one build action. A test target needs no executable.
-- `verify` keeps versioned [planning snapshots](docs/cli.md#incremental-planning).
+- `verify` keeps versioned [planning snapshots](docs/reuse.md#incremental-planning).
   Use `--stats` to inspect invalidation, command counts and build hits.
-- The optional field [`native`](docs/cli.md#native-code) lists what a target uses from C.
+- The optional field [`native`](docs/manifest.md#native-code) lists what a target uses from C.
   `native ["c"]` works for Blood and Go alike. It reports undeclared C sources and headers
   and keeps commands from reading other files of the host. `plan --json` repeats the list.
 
@@ -133,7 +133,7 @@ User-visible changes appear here, newest first. For older entries, see
 
 ### Added
 
-- `blood-program` builds and tests [workspaces](docs/cli.md#blood-workspaces) with several
+- `blood-program` builds and tests [workspaces](docs/manifest.md#blood-workspaces) with several
   packages, including native code and members in Git submodules. Declare `workspace.blood`
   and the files of every member. `verify` never reuses these builds.
 - `profile "release"` builds a Blood program with `--release`. Without it, targets
@@ -156,7 +156,7 @@ User-visible changes appear here, newest first. For older entries, see
 - `plan` and `verify` refuse a source file that no target declares, with the new error
   code `undeclared_source`. Before, a forgotten test did not run and `verify` still
   succeeded. Declare the file or list it in `excluded`. The search covers the languages
-  that have a target and skips [some directories](docs/cli.md#excluded-files).
+  that have a target and skips [some directories](docs/manifest.md#excluded-files).
 - The `sangulum-build` CLI and its self-build target are now `sangulum`.
   The development shell runs the Build CLI by name and selects the Engine
   through `SANGULUM_ENGINE`.

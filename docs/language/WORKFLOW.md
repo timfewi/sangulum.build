@@ -6,14 +6,13 @@ below start at the repository root.
 ## Edit a manifest
 
 ```sh
-tool=build/sangulum-lang
 manifest=fixtures/diamond/BUILD.sangulum
-base=$("$tool" id "$manifest")
-"$tool" add_dependency "$manifest" "$base" parser formatter examples/grant.json
+base=$(sangulum lang id "$manifest")
+sangulum lang add_dependency "$manifest" "$base" parser formatter examples/grant.json
 ```
 
 The host pins the original bytes of the manifest and of every
-[file list](../cli.md#tests-and-file-lists) that it names with one BLAKE3 identifier and provides a
+[file list](../manifest.md#tests-and-file-lists) that it names with one BLAKE3 identifier and provides a
 separate, trusted [grant](../../examples/grant.json) for one edge. The caller must
 control the grant path and recheck the base before persisting a candidate. Never
 redirect output over the input. The command prints the new manifest, as an edge changes no list. It
@@ -31,7 +30,7 @@ A new file is added in the same way. The [grant](../../examples/grant_input.json
 the target, the path and the role `source` or `test`.
 
 ```sh
-"$tool" add_input "$manifest" "$base" parser test src/parser_tests.blood examples/grant_input.json
+sangulum lang add_input "$manifest" "$base" parser test src/parser_tests.blood examples/grant_input.json
 ```
 
 The operation chooses the place, so nobody has to know how a project splits its lists. The entry
@@ -58,18 +57,18 @@ collisions and cycles. Several targets may own the same exact input. An input
 strictly above another one would let an edit of the lower file miss the owner
 of the upper one, so these operations refuse such a manifest with `inexact_inputs`.
 Only `plan` and `verify` look at the files themselves and refuse
-[undeclared sources](../cli.md#excluded-files).
+[undeclared sources](../manifest.md#excluded-files).
 
 ## Format a manifest
 
 ```sh
-"$tool" fmt < "$manifest"
-"$tool" fmt < src/planning/planning.files
-"$tool" graph "$manifest"
+sangulum lang fmt < "$manifest"
+sangulum lang fmt < src/planning/planning.files
+sangulum lang graph "$manifest"
 ```
 
 `fmt` prints the standard layout. Fields follow the order of the
-[CLI reference](../cli.md#manifest). Targets, `excluded`, list entries and comments keep theirs.
+[CLI reference](../manifest.md). Targets, `excluded`, list entries and comments keep theirs.
 The entries of a field stand on one line if it fits into 100 bytes and has no comment, otherwise
 each has its own. `fmt` tells a file list by its first word and puts each entry on a line. It never
 looks at other files. `graph` prints names, inputs and dependencies as JSON. It counts a file list as an
@@ -80,8 +79,8 @@ input of every target that names it, and so do all checks of a claim: an edit of
 ```sh
 old=$(mktemp -d)
 git archive HEAD | tar -x -C "$old"
-"$tool" diff "$old/BUILD.sangulum" BUILD.sangulum
-"$tool" owners "$old/BUILD.sangulum" src/planning/graph_tests.blood
+sangulum lang diff "$old/BUILD.sangulum" BUILD.sangulum
+sangulum lang owners "$old/BUILD.sangulum" src/planning/graph_tests.blood
 ```
 
 A manifest is read with the file lists beside it, so an old version needs the old lists.
@@ -113,8 +112,8 @@ looks at the files themselves, so only `plan` finds a missing or undeclared one.
 ## Replay two branches
 
 ```sh
-"$tool" impact "$manifest" < examples/policy.json
-"$tool" merge "$manifest" "$manifest" "$manifest" "$manifest" < examples/obligations.json
+sangulum lang impact "$manifest" < examples/policy.json
+sangulum lang merge "$manifest" "$manifest" "$manifest" "$manifest" < examples/obligations.json
 ```
 
 Replace the four manifest paths with the base, left, right and proposed

@@ -53,6 +53,7 @@ expect "version in README.md" "$(grep -o '[0-9.]* is still in development' READM
 expect "latest version in CHANGELOG.md" "$(grep -m1 -o '^## \[[0-9.]*\]' CHANGELOG.md)" "## [$version]"
 help=$("$planner" --help)
 expect "help in docs/cli.md" "$(sed -n '/^```text$/,/^```$/p' docs/cli.md | sed '1d;/^```$/Q')" "$help"
+SANGULUM_PROGRAMS=$programs python3 -B tools/test_docs.py
 formatted=$("$planner" lang fmt < BUILD.sangulum)
 expect "sangulum lang" "$formatted" "$(< BUILD.sangulum)"
 # Stands in for the Engine and tells how it was called.

@@ -21,6 +21,8 @@ build itself. Keep the package and
 - Keep the Engine integration behind its CLI and versioned JSON interface.
   Preserve deterministic ordering, exit codes and machine-readable errors.
   Update the README examples and add regression tests for behavior changes.
+- Keep `docs/cli.md`, `docs/manifest.md` and `docs/reuse.md` up to date in the same change as the program.
+  `tools/test_docs.py` runs their examples and finds what they do not explain, but it cannot judge the text.
 - For a change of the language, cover a valid input, a refusal and the message
   that a caller needs to recover. The formatter must keep every comment.
 - `src/proof/` must stay without effects and independent of the planner's

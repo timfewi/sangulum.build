@@ -21,7 +21,7 @@ without one. `parser` and `compiler` exit with 1 if the text is no expression.
 with 1 at a character that belongs to no token.
 
 [`BUILD.sangulum`](BUILD.sangulum) declares the targets. The
-[CLI reference](../../docs/cli.md#manifest) explains the format. These are the
+[CLI reference](../../docs/manifest.md) explains the format. These are the
 commands of its rule for `compiler`, run in this directory:
 
 ```sh
