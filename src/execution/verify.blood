@@ -138,7 +138,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                 .Started => {
                     history.stats.commands += 1
                     history.stats.peak_commands = std.num.max(history.stats.peak_commands, jobs.len_linear())
-                    if action.kind == .Build && !action.outputs.is_empty() { history.stats.build_misses += 1 }
+                    if action.kind == .Build { history.stats.build_misses += 1 }
                 },
                 .Pending => waiting.push(at),
                 .Busy => {
@@ -152,7 +152,9 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                         action: action.clone(), decision: if shared { .Joined } else { .Reused },
                         reason: if shared { "shared_build" } else { "cache_hit" }, exit_code: .None, tests: .None,
                     }
-                    completed.insert(action.id.clone(), Artifact { path: action.outputs[0].clone(), sha256: hash.clone() })
+                    if !action.outputs.is_empty() {
+                        completed.insert(action.id.clone(), Artifact { path: action.outputs[0].clone(), sha256: hash.clone() })
+                    }
                     steps[at] = .Some(step)
                     finish_action(mut queue, at, true)
                 },

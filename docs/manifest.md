@@ -285,8 +285,8 @@ sangulum plan suite --project fixtures/libraries
 sangulum verify calc-tests --project fixtures/libraries --json
 ```
 
-- A `blood-library` without an output runs `blood --frozen check` once per
-  request, even with multiple consumers. For a static archive, declare one
+- A `blood-library` without an output runs `blood --frozen check` once per request for all
+  consumers, or not at all if Build can [reuse the last check](reuse.md#build-reuse). For a static archive, declare one
   output, export symbols with `@export` and grant them in `package.blood`.
   Build uses `blood --frozen build --dev --emit staticlib -o PATH`.
 - `go-library` selects a local, non-main package with

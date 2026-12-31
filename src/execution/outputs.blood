@@ -54,6 +54,7 @@ priv fn Outputs.check(batch: Outputs) needs { std.sys.Fs } fails { std.sys.IoErr
 /// Library archives are data. Only program outputs get execute permission.
 pub fn keep_build(outputs: Option<Outputs>, action: sangulum_build.graph.Action, bytes: [u8])
     needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    if action.outputs.is_empty() { return }
     let archive = action.command.contains("-buildmode=archive") || action.command.contains("--emit")
     keep(outputs, action.outputs[0], bytes, !archive)?
 }

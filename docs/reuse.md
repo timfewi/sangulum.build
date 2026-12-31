@@ -61,7 +61,7 @@ on success and `check_failed`. Without this option the response is unchanged.
 | `changes.invalidated`, `changes.reused`, `changes.removed` | Action IDs with recomputed keys, retained keys and actions that left the plan. |
 | `planning_ns`, `invalidation_ns` | Time for validation, snapshot reading and expansion, then for comparison and key computation. File capture and Engine setup fall outside these timers. |
 | `commands`, `peak_commands` | Started commands and maximum number in flight in this request. |
-| `build_hits`, `build_misses` | Reused or joined artifacts and fresh build commands with declared outputs. |
+| `build_hits`, `build_misses` | Reused or joined builds and fresh build commands, both also for libraries without an output. |
 
 A reused key can still lead to a build if its artifact is missing or damaged.
 A test with a reused key still executes and must provide fresh evidence.
@@ -79,6 +79,15 @@ With eligible tools the second run reports `core:build: reused (cache_hit)`.
 Every test still runs. Editing the parser rebuilds the parser and compiler.
 The core and formatter remain reusable. Changing an undeclared README has
 no effect on the staged files.
+
+A library without an output is a build as well. Build keeps a record that its sources passed the check and reuses it
+under the same conditions as an executable: the target is eligible, all parts of its key are the same and the record is
+intact. Otherwise the compiler runs again. A failed check leaves no record, so sources with an error are checked on
+every request.
+
+A record, also that of an executable, says that the command succeeded once with this key. If the stored object is gone,
+the command runs again. Should it fail then, for whatever reason, the record stays and counts again as soon as an object
+with the same bytes is back. As with every reused build, warnings of the compiler only appear when it runs.
 
 The Engine's shared recipe builds a committed package at its default entry
 point. Build selects explicit entry points and includes working-tree edits,

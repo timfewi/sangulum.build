@@ -573,7 +573,6 @@ contains the relative output `path` and a lowercase hexadecimal `sha256`.
 | `unverified_recipe`, `unsupported_inputs`                                                                                                    | Tool or dependency evidence was incomplete, or the package falls outside the supported shape. |
 | `invalid_index`, `object_unavailable`                                                                                                        | The record was invalid or the stored bytes were absent or invalid.                            |
 | `cache_unavailable`, `not_stored`                                                                                                            | The lookup failed, or the fresh output could not be retained.                                 |
-| `source_check`                                                                                                                               | Blood checked a source library without producing a file.                                     |
 | `tests_always_run`                                                                                                                           | The test command completed and proved fresh execution.                                        |
 | `command_failed`, `need_failed`                                                                                                              | The command failed, or a failed prerequisite prevented the action.                             |
 

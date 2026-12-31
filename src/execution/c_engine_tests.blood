@@ -170,6 +170,8 @@ test "C cannot read undeclared files and notices one that hides a header" {
             sangulum_build.workspace.write(temp.path(), "plain.h", "int plain;\n")?
             sangulum_build.workspace.write(project, "BUILD.sangulum", "$manifest\ntarget plain {\n    rule \"c-library\"\n    inputs [\"plain.c\"]\n    needs []\n}\n")?
             assert verify_target(project, "plain")?.failures() == ["plain:build"]
+            sangulum_build.workspace.write(project, "plain.c", "int plain;\n")?
+            for decision in [Decision.Executed, Decision.Reused] { assert step_of(verify_target(project, "plain")?, "plain:build")?.decision == decision }
             // The compiler looks beside the source first. The object cache must not answer with the old header.
             sangulum_build.workspace.write(project, "value.h", "#define VALUE 7\n")?
             sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("test \"main_test.c\"", "test \"main_test.c\", \"value.h\""))?
