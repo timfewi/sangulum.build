@@ -249,7 +249,14 @@ priv fn import(client: sangulum_build.engine.Client, claim: Claim, source: str, 
     let home = claim.home()
     claim.prove()?
     std.sys.Fs.create_dir_mode(home, PRIVATE) catch { error => fail unusable(error) }
-    let base = client.prepare(home, source, claim.id) { claim.is_held() }?
+    let base = client.prepare(home, source, claim.id) { claim.is_held() } catch {
+        sangulum_build.Problem { code, message } => {
+            // The usual reason is a project without a commit. The Engine only passes on what Git said about it.
+            if code == "engine_unavailable" && (try sangulum_build.git.check_commit(source)) is .Err(error) && error.code == "missing_commit" { fail error }
+            fail sangulum_build.problem(code, message)
+        },
+        _ => ?
+    }
     for target in targets {
         for output in target.outputs {
             if (try sangulum_build.manifest.kind_at(base.workspace, output)) is .Err(error) && error.kind == .NotFound { continue }

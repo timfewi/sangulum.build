@@ -8,6 +8,7 @@ priv const MAX_BYTES: u64 = 268435456
 /// `project`: edited, new, deleted and, with both names, renamed ones. It does not matter whether somebody staged or
 /// committed them. Files that Git ignores are missing.
 pub fn changed_files(project: str, revision: str) -> Vec<str> needs { std.sys.Process } fails { sangulum_build.Problem } {
+    check_commit(project)?
     let object = resolve(project, revision, revision)?
     let commit = resolve(project, "$object^{commit}", revision)?
     let files: Vec<str> = []
@@ -42,6 +43,18 @@ priv fn resolve(project: str, name: str, revision: str) -> str needs { std.sys.P
     let label = sangulum_build.language.quote(revision)
     // Git has too many forms of a range to tell one from a wrong name. It would leave out the files that nobody committed.
     fail sangulum_build.problem("usage", "option `--since` expects one commit such as `HEAD` or `origin/main` and no range, but Git finds none for $label in project ${sangulum_build.language.quote(project)}")
+}
+
+/// Fails if `HEAD` names no commit in `project`. Each command of `verify` starts from there.
+pub fn check_commit(project: str) needs { std.sys.Process } fails { sangulum_build.Problem } {
+    let (missing, hint) = if call(project, ["rev-parse", "--git-dir"])?.0 != 0 {
+        ("Git opens no repository for the project", "`git init`, `git add .` and `git commit`")
+    } else if call(project, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.0 != 0 {
+        ("the current branch of the project has no commit", "`git add .` and `git commit`")
+    } else {
+        return
+    }
+    fail sangulum_build.problem("missing_commit", "$missing, but each command starts from a copy of its last commit: run $hint in ${sangulum_build.language.quote(project)}. Later edits need no commit")
 }
 
 /// Runs Git in `project` and returns its exit code and what it printed. Its messages go to stderr.

@@ -47,10 +47,19 @@ test "a commit stands for every file that differs from where the current one lef
             let .Err(error) = try changed_files(project, revision) else { assert false; return }
             assert error.code == "usage" && error.message.contains("option `--since` expects one commit such as `HEAD` or `origin/main` and no range, but Git finds none for `$revision`")
         }
-        let .Err(error) = try changed_files(temp.path(), "HEAD") else { assert false; return }
-        assert error.code == "usage"
+        // A new branch without a commit has nothing to start from, whatever the other ones have.
+        let _ = sangulum_build.workspace.git(root, ["checkout", "--quiet", "--orphan", "new"])?
+        for revision in ["other", "missing"] { assert missing_commit(project, revision) == "the current branch of the project has no commit: run `git add .` and `git commit`" }
+        assert missing_commit(temp.path(), "HEAD") == "Git opens no repository for the project: run `git init`, `git add .` and `git commit`"
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
+}
+
+/// What is missing in `project` and what to do about it.
+fn missing_commit(project: str, revision: str) -> str needs { std.sys.Process } {
+    let .Err(error) = try changed_files(project, revision) else { return "accepted" }
+    if error.code != "missing_commit" { return error.code.clone() }
+    error.message.replace(", but each command starts from a copy of its last commit", "").replace(" in ${sangulum_build.language.quote(project)}. Later edits need no commit", "")
 }
 
 test "Git that somebody stops gives no answer" {
