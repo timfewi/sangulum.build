@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.16] - 2026-12-31
+
 ### Added
 
 - Rust keeps [compiled crates](docs/reuse.md#compiled-rust-crates) across requests and projects. In a test with 62 small
