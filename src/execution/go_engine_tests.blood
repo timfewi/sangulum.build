@@ -1,9 +1,9 @@
 namespace sangulum_build.verify
 
-priv fn verify_go(project: str, target: str, keep: Option<str> = .None) -> Report
+priv fn verify_target(project: str, target: str, keep: Option<str> = .None) -> Report
     needs { sangulum_build.workspace.Machine } fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project)?)?
-    run(project, graph.manifest.targets, sangulum_build.graph.expand(graph, target)?, keep)?
+    sangulum_build.verify.target(project, graph, target, keep, std.sys.Clock.now())?
 }
 
 @timeout(ms: 80000)
@@ -38,20 +38,24 @@ target core {
         let settings = sangulum_build.workspace.with_home(home)?.set("GOFLAGS", "-invalid")?.set("GOWORK", "invalid")?
         provide { std.sys.Env.Overlay(settings) } {
             let first = provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("BLOOD_CC", "")?.set("SANGULUM_BLOOD_V1_PATH", "")?) } {
-                verify_go(project, "hello", .Some("cold"))?
+                verify_target(project, "hello", .Some("cold"))?
             }
             assert first.failures().is_empty() && first.steps[0].reason == "not_indexed"
             assert first.steps[1].tests == .Some(.Some(expected))
+            assert first.stats.state == "missing" && first.stats.stored
+            assert first.stats.changes.invalidated == ["hello:build", "hello:test"]
             let binary = "$home/outputs/cold/build/hello"
             assert digest(std.sys.Fs.read(binary)?) == first.artifacts[0].sha256
             assert std.sys.Process.run(std.sys.command(binary))?.stdout == "Hello, Sangulum!\n"
-            let warm = verify_go(project, "hello")?
+            let warm = verify_target(project, "hello")?
             assert warm.steps[0].decision == .Reused && warm.artifacts == first.artifacts
+            assert warm.stats.state == "loaded" && warm.stats.changes.reused == ["hello:build", "hello:test"]
+            assert warm.stats.changes.invalidated.is_empty() && warm.stats.commands == 1 && warm.stats.build_hits == 1
             assert warm.steps[1].decision == .Executed && warm.steps[1].tests == .Some(.Some(expected))
             assert sangulum_build.workspace.describe(project)? == before
             let tests = std.sys.Fs.read_text("$project/main_test.go")?
             sangulum_build.workspace.write(project, "main_test.go", tests.replace("Hello, Go!", "Wrong"))?
-            let failed = verify_go(project, "core", .Some("failed"))?
+            let failed = verify_target(project, "core", .Some("failed"))?
             assert failed.failures() == ["hello:test"]
             assert failed.steps.any { step => step.action.id == "hello:build" && step.decision == .Reused }
             assert failed.steps.any { step => step.action.id == "core:build" && step.decision == .Skipped }
@@ -60,7 +64,7 @@ target core {
             let main = std.sys.Fs.read_text("$project/main.go")?
             sangulum_build.workspace.write(project, "main.go", main.replace("Sangulum", "Build"))?
             sangulum_build.workspace.write(project, "main_test.go", tests)?
-            let edited = verify_go(project, "core", .Some("mixed"))?
+            let edited = verify_target(project, "core", .Some("mixed"))?
             assert edited.failures().is_empty() && edited.artifacts.len() == 2
             assert edited.steps.any { step => step.action.id == "hello:build" && step.reason == "inputs_changed" }
             let program = "$home/outputs/mixed/build/hello"

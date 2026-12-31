@@ -81,18 +81,17 @@ target parser {
 }
 ```
 
-The file holds one or more targets. Each has these fields, once each. All of them are
-required except `profile`:
+A file holds one or more targets. Each field can appear at most once.
 
-| Field     | Value                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------- |
-| `rule`    | How to build and test the program. Choose `blood-program`, `go-program` or `cgo-program`. |
-| `profile` | Optional. `dev` or `release` for a [Blood build](#profile). Without it, `dev`.             |
-| `entry`   | A Blood function such as `app.main` or a Go main package such as `./cmd/app`.             |
-| `inputs`  | The files that the target itself owns, including package files and test sources.          |
-| `tests`   | One or more of the target's inputs that contain tests.                                    |
-| `outputs` | Exactly one path for the executable.                                                      |
-| `needs`   | Other targets whose files this one needs, possibly none.                                  |
+| Field     | Value |
+| --------- | ----- |
+| `rule`    | `blood`, `go` or `cgo` followed by `-program`, `-library` or `-test`. |
+| `profile` | Optional `dev` or `release` for a [Blood build](#profile) with an output. |
+| `entry`   | A Blood main function or a local Go package. Omit for Blood libraries and standalone tests. |
+| `inputs`  | The target's own files, including package files and selected test sources. |
+| `tests`   | One or more inputs containing tests. Libraries may omit this field or use `[]`. |
+| `outputs` | One executable for a program, one archive for a Go or CGo library, optional for a Blood library. Omit or use `[]` for tests. |
+| `needs`   | Direct dependencies, possibly `[]`. |
 
 The order of targets, fields and list entries has no meaning. No list may name the
 same entry twice. Beside the targets the file can hold one list of
@@ -130,9 +129,51 @@ blood --frozen test src/parser.blood
 workspace with its declared inputs and adds `--json` to the test command
 to check the test report.
 
+### Libraries and standalone tests
+
+The [mixed example](../fixtures/libraries/BUILD.sangulum) has two programs that
+share a Blood library and a separate test target for a Go package.
+
+```sangulum
+target calc {
+    rule "go-library"
+    entry "./calc"
+    inputs ["go.mod", "calc/calc.go"]
+    outputs ["build/calc.a"]
+    needs []
+}
+
+target calc-tests {
+    rule "go-test"
+    inputs ["go.mod", "calc/calc_test.go"]
+    tests ["calc/calc_test.go"]
+    needs [calc]
+}
+```
+
+```sh
+sangulum plan suite --project fixtures/libraries
+sangulum verify calc-tests --project fixtures/libraries --json
+```
+
+- A `blood-library` without an output runs `blood --frozen check` once per
+  request, even with multiple consumers. For a static archive, declare one
+  output, export symbols with `@export` and grant them in `package.blood`.
+  Build uses `blood --frozen build --dev --emit staticlib -o PATH`.
+- `go-library` and `cgo-library` select a local, non-main package with
+  `entry` and build an archive using `-buildmode=archive`.
+- `blood-test`, `go-test` and `cgo-test` run just a test action. Each
+  declares its package or module files and the selected test sources.
+  A test reads the sources of its ordinary dependencies. Depending on
+  a standalone test waits for its verdict without importing its private files.
+  All selected tests run afresh, including tests attached to a library.
+
+Consumers compile the declared sources with their own tools. The archive is
+a separately usable result. Build does not inject it into a linker command.
+
 ### Profile
 
-Only `blood-program` has profiles. `profile "release"` replaces `--dev` with `--release`
+`blood-program` and `blood-library` with an archive accept profiles. `profile "release"` replaces `--dev` with `--release`
 in the build command. Blood itself builds for release if it gets neither. The test
 command stays the same. The profile is part of the command, so a build of one profile
 is never reused for the other.
@@ -166,7 +207,7 @@ target initials {
 
 - Declare the files of **every** member, also of those that the program does not use. Blood
   loads the whole workspace for each command and refuses it if a member is missing or
-  has no sources. For the same reason a library cannot be a target without the others.
+  has no sources. This applies to library and test targets too.
 - `tests` names files, not packages. `blood test words` in a checkout corresponds to all
   test files of `words`. They can come from several members.
 - Declare the `package.lock` beside `workspace.blood` if there is one. Blood reads it as soon
@@ -313,8 +354,8 @@ excluded [
 - An entry is a file or a directory with everything below it, including files that are
   added later. It must not be an input, lie below one or hold one. It need not exist,
   so that it can name generated files.
-- A `blood-program` checks `.blood` files. Both `go-program` and `cgo-program` check
-  `.go` files. A `cgo-program` also checks `.c`, `.h`, `.s`, `.S` and `.syso` files.
+- Blood rules check `.blood` files. Go and CGo rules check
+  `.go` files. CGo also checks `.c`, `.h`, `.s`, `.S` and `.syso` files.
   The search includes files that Git ignores. Declare linked libraries and embedded
   data explicitly, as the search cannot infer them from their names.
 - Hidden directories are skipped. For Go this also holds for names that start with `.`
@@ -455,18 +496,17 @@ $ sangulum plan parser --project fixtures/diamond --json
 
 | Field     | Meaning                                                                              |
 | --------- | ------------------------------------------------------------------------------------ |
-| `id`      | `TARGET:build` or `TARGET:test`. Every target has exactly these two actions.         |
+| `id`      | `TARGET:build` or `TARGET:test`. A target has one or both actions.                  |
 | `target`  | The target that the action belongs to.                                               |
 | `kind`    | `build` or `test`.                                                                   |
 | `needs`   | The IDs of the actions that must succeed first.                                      |
 | `inputs`  | Files selected by the rule for this action from the target and all its dependencies. |
-| `outputs` | The files that the command writes. Empty for a test.                                 |
+| `outputs` | The files that the command writes. Empty for a test or a source check.               |
 | `command` | The program and its arguments, one entry each. Run it without a shell.               |
 
-A build needs the build and the test of each direct dependency, so that a failed test
-can stop every build that relies on the tested code. A test needs nothing. It compiles
-the sources in its `inputs` itself, uses no built program and has to run even if
-another action failed.
+A build or a standalone test needs every action of each direct dependency.
+An attached test can run independently. It compiles the sources in its
+`inputs` itself and can still produce evidence when another action fails.
 
 An action comes after everything that it needs. Whenever several could come next,
 the one with the smallest ID does. `needs`, `inputs` and `outputs` are sorted too.
@@ -732,6 +772,57 @@ If a command already failed, `check_failed` and the action report take
 precedence. In both cases stderr identifies the remaining run. A later
 request retries cleanup for idle runs that Build can still identify as its own.
 
+### Incremental planning
+
+`verify` remembers the last successful computation for each canonical project
+directory and requested target. Use the same private state directory for
+both requests, including when you start a new process.
+
+```sh
+export SANGULUM_BUILD_HOME="$(mktemp -d)"
+sangulum verify compiler --project fixtures/diamond --stats
+sangulum verify compiler --project fixtures/diamond --stats --json
+```
+
+Build reads and checks the current manifest and all declared paths. It
+can reuse the file ordering and the exact topological action order after
+validating their positions against the new graph. Rules still produce the
+commands and select the files. A separate reverse index drives invalidation
+and the ready queue. The index must match all current dependency edges.
+
+Each selected file is captured and hashed again. Unchanged paths, bytes,
+command, dependencies and identified tools allow reuse of the aggregate
+input key. An edit invalidates its readers and propagates through build
+dependencies. A missing declared file still fails validation. A rename
+changes both names. A standalone test contributes its verdict as a gate
+and keeps its inputs private. A test-only Go edit can leave a build
+unchanged. Blood still compiles every staged source in its package.
+
+State lives in `incremental/`, separately from `index/` and `objects/`.
+Each record is versioned, bound to its project and target, checked for
+integrity and limited to 16 MiB. Build writes a private file and renames
+it after verification, cleanup and requested output publication succeed.
+A concurrent writer may replace the latest snapshot. Missing, damaged,
+incompatible or unavailable state falls back to fresh computation. A
+failed write leaves the verification result intact. `plan`, `affected`
+and `explain` need no state and write nothing.
+
+`--stats` adds a text summary. With `--json` it adds a `stats` object
+on success and `check_failed`. Without this option the response is unchanged.
+
+| Field in `stats` | Meaning |
+| --- | --- |
+| `state`, `stored` | Read outcome (`missing`, `loaded`, `invalid`, `incompatible`, `unavailable`) and whether a valid snapshot was retained for this result. |
+| `sources_reused`, `order_reused`, `changes.reverse_reused` | Validated file ordering, action ordering and reverse edges. |
+| `changes.changed_files` | Count of new, changed and removed selected files. |
+| `changes.invalidated`, `changes.reused`, `changes.removed` | Action IDs with recomputed keys, retained keys and actions that left the plan. |
+| `planning_ns`, `invalidation_ns` | Time for validation, snapshot reading and expansion, then for comparison and key computation. File capture and Engine setup fall outside these timers. |
+| `commands`, `peak_commands` | Started commands and maximum number in flight in this request. |
+| `build_hits`, `build_misses` | Reused or joined artifacts and fresh build commands with declared outputs. |
+
+A reused key can still lead to a build if its artifact is missing or damaged.
+A test with a reused key still executes and must provide fresh evidence.
+
 ### Build reuse
 
 Run the same command twice with one private `SANGULUM_BUILD_HOME`.
@@ -748,13 +839,29 @@ no effect on the staged files.
 
 The Engine's shared recipe builds a committed package at its default entry
 point. Build selects explicit entry points and includes working-tree edits,
-so it checks its own local records. The supported Blood package shape is
-the [diamond package](../fixtures/diamond/package.blood) on Blood 0.0.26 with no external
-dependencies, an empty lock and only Blood sources under `src/`. Build
-conservatively runs other configurations afresh, including workspaces, mutable toolchains,
-native declarations and compiler attributes other than `@derive`. The Blood,
-Clang, env and shell executables and the entire tool path must come from the
-immutable Nix store on Linux.
+so it checks its own local records. For Blood 0.0.26 the supported
+single-package recipe covers [Diamond](../fixtures/diamond/package.blood)
+and Sangulum itself. It requires the bundled standard library, an empty
+lock, a fixed `src/` root and no dependencies or native link inputs. An
+explicit default entry, standard host capabilities and an empty FFI symbol
+list are supported. Data in sibling directories, including nested test
+fixtures, contributes to the fingerprint. Workspaces, unrecognized package
+fields, native declarations and unsupported directives trigger fresh builds.
+Blood, Clang, env, the shell and all tool paths must come from the immutable
+Nix store on Linux.
+
+To reuse the two CLI binaries during development, run the following in
+`nix develop` at the repository root after `just build`.
+
+```sh
+export SANGULUM_BUILD_HOME="$(mktemp -d)"
+sangulum verify sangulum-lang
+sangulum verify sangulum-lang
+```
+
+The second request reports two `cache_hit` builds and executes both test
+suites afresh. For the reproducibility check, `just build` continues to use
+two independent state directories and compare the resulting bytes.
 
 For Go, executable reuse requires Go and `env` on an immutable Nix store
 path on Linux. Eligible build inputs are `go.mod`, optional `go.sum` and
@@ -795,6 +902,30 @@ again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
 be evicted between requests. Keep the entire state directory private.
 
+### Measuring incremental work
+
+One local Linux run used the pinned shell, a release CLI and a separate
+state directory for each project. Every measurement started a new CLI
+process. Times include test execution. The measurements are illustrative and depend on the machine.
+
+| Target | Cold | Unchanged | After edit | Commands, cold / warm / edited | Build hits, cold / warm / edited |
+| --- | ---: | ---: | ---: | --- | --- |
+| Diamond `compiler` | 5.85 s | 2.72 s | 5.31 s | 6 / 3 / 5 | 0 / 3 / 1 |
+| Go `hello` | 8.44 s | 0.26 s | 0.25 s | 2 / 1 / 1 | 0 / 1 / 1 |
+| CGo `hello` | 8.96 s | 0.74 s | 2.21 s | 2 / 1 / 1 | 0 / 1 / 1 |
+
+Use a disposable copy of each fixture in a Git repository with a commit.
+Run `sangulum verify TARGET --project DIR --stats --json` twice, edit the copy
+and repeat using the same state directory. For Diamond replace `Builds` by
+`Parses` in the first comment of `src/parser.blood`. For both Go examples
+append a comment to `main_test.go`. Compare the edited artifacts and fresh
+test counters with a fourth request using a new state directory.
+
+In this sample validation, state reading and expansion took 0.15–0.51 ms
+per request. Small projects can spend longer reading a snapshot than
+sorting from scratch. Use the separate timers and action counts to
+distinguish that cost from compiler and test time.
+
 ### Local Ichnora benchmark
 
 Pass a trusted local Ichnora checkout with its Go dependencies already
@@ -812,7 +943,8 @@ alone. Each timed JSON record covers one `verify` request, including tests
 and output publication. Setup and the independent digest check run outside
 the timer. The benchmark checks a cold build, a warm hit, a test-only edit,
 an embedded SQL edit and a rebuild after removing the temporary cached
-executable. Every run checks the executable digest and fresh test counts.
+executable. Every run checks the executable digest, invalidated action IDs and fresh
+test counts. The JSON lines also carry the planning and execution statistics.
 
 The optional `--check-ccache` repeats the rebuild with an empty Go cache.
 It requires the same executable bytes and reports how many C objects
@@ -830,13 +962,14 @@ sangulum verify compiler --project fixtures/diamond --keep-outputs demo &&
 ```
 
 Choose a new name of 1 to 64 ASCII letters, digits, dots, underscores or
-hyphens, starting with a letter or digit. Existing names cause a `usage`
-error. Build publishes the directory only after all checks and workspace
+hyphens, starting with a letter or digit. If the plan has no outputs, no directory is created. For plans with
+outputs, existing names cause a `usage` error. Build publishes the directory only after all checks and workspace
 cleanup succeed. A copy or publication error reports `output_failed`.
 A forced stop can leave a hidden `.pending-*` directory. Only remove it
 once all requests have stopped.
 
-Each executable is an independent, writable copy, even on a cache hit.
+Each output is an independent, writable copy, even on a cache hit. Programs
+have execute permission. Archives are private data files without execute permission.
 The copies stay until you remove them and are outside the object budget.
 Without this option, only the report is guaranteed. To obtain an evicted
 output, verify the same inputs again with a fresh name.
@@ -846,7 +979,14 @@ output, verify the same inputs again with a fresh name.
 Use the same private `SANGULUM_BUILD_HOME` on a local filesystem for all
 requests that should share work. Live requests share two slots for build
 and test commands. A child process may briefly outlive a killed request.
-Waiting for an eligible build does not use a command slot. Each request
+Within one request, independent actions can use both slots. When a slot
+becomes free the scheduler can start another ready action. Every action
+waits for all its prerequisites to succeed. A failed action skips only
+its dependents. Commands can finish in any order. The report and action
+diagnostics follow plan order and artifacts remain sorted by path.
+
+Waiting for an eligible build leaves the command slots available to other
+ready actions. Each request
 runs its own tests, even when all builds are shared.
 
 On a miss, one request reserves the build and checks the index again.
@@ -886,5 +1026,6 @@ contains the relative output `path` and a lowercase hexadecimal `sha256`.
 | `unverified_recipe`, `unsupported_inputs`                                                                                                    | Tool or dependency evidence was incomplete, or the package falls outside the supported shape. |
 | `invalid_index`, `object_unavailable`                                                                                                        | The record was invalid or the stored bytes were absent or invalid.                            |
 | `cache_unavailable`, `not_stored`                                                                                                            | The lookup failed, or the fresh output could not be retained.                                 |
+| `source_check`                                                                                                                               | Blood checked a source library without producing a file.                                     |
 | `tests_always_run`                                                                                                                           | The test command completed and proved fresh execution.                                        |
-| `command_failed`, `need_failed`                                                                                                              | The command failed, or a failed prerequisite prevented the build.                             |
+| `command_failed`, `need_failed`                                                                                                              | The command failed, or a failed prerequisite prevented the action.                             |

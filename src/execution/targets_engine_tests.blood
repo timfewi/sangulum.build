@@ -1,0 +1,130 @@
+namespace sangulum_build.verify
+
+priv fn check_suite(report: Report) needs { std.test.Asserts } {
+    assert report.failures().is_empty()
+    assert report.artifacts.map { a => a.path.clone() } == ["build/calc.a", "build/left", "build/right"]
+    assert report.steps.len() == 8
+    assert report.steps[4].decision == .Executed && report.steps[4].reason == "source_check"
+    for at in [1u64, 2, 3, 7] {
+        let step = report.steps[at]
+        assert step.decision == .Executed && step.reason == "tests_always_run" && step.action.outputs.is_empty()
+        assert step.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+    }
+}
+
+@timeout(ms: 80000)
+test "shared source changes rebuild both programs and test changes never rebuild an archive" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-libraries")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let fixture = "fixtures/libraries"
+        let manifest = sangulum_build.manifest.load(fixture)?
+        for target in manifest.targets {
+            for file in target.inputs {
+                sangulum_build.workspace.write(project, file, std.sys.Fs.read("$fixture/$file")?)?
+            }
+        }
+        sangulum_build.workspace.write(project, "BUILD.sangulum", std.sys.Fs.read("$fixture/BUILD.sangulum")?)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            let cold = verify_target(project, "suite", .Some("cold"))?
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+            check_suite(cold)
+            let test_file = "calc/calc_test.go"
+            let tests = std.sys.Fs.read_text("$project/$test_file")?
+            sangulum_build.workspace.write(project, test_file, "$tests\n")?
+            let warm = verify_target(project, "suite", .Some("warm"))?
+            check_suite(warm)
+            assert warm.artifacts == cold.artifacts
+            assert warm.stats.changes.invalidated == ["calc-tests:test"] && warm.stats.changes.reused.len() == 7
+            assert warm.stats.build_hits == 3 && warm.stats.commands == 5
+            for i in [0u64, 5, 6] {
+                assert cold.steps[i].decision == .Executed && warm.steps[i].decision == .Reused
+            }
+            for label in ["cold", "warm"] {
+                let archive = "$home/outputs/$label/build/calc.a"
+                assert digest(std.sys.Fs.read(archive)?) == warm.artifacts[0].sha256
+                assert std.sys.Fs.lstat(archive)?.mode & 0o111 == 0
+            }
+            let lib = "src/score.blood"
+            sangulum_build.workspace.write(project, lib, std.sys.Fs.read_text("$project/$lib")?.replace("42", "43"))?
+            let edited = verify_target(project, "suite", .Some("edited"))?
+            check_suite(edited)
+            assert edited.steps[0].decision == .Reused
+            assert edited.stats.changes.reused == ["calc:build", "calc-tests:test"]
+            assert edited.stats.changes.invalidated == ["left:test", "right:test", "score:build", "left:build", "right:build", "suite:test"]
+            assert edited.steps[5].reason == "inputs_changed" && edited.steps[6].reason == "inputs_changed"
+            assert std.sys.Process.run(std.sys.command("$home/outputs/edited/build/left"))?.stdout == "43\n"
+            assert std.sys.Process.run(std.sys.command("$home/outputs/edited/build/right"))?.stdout == "86\n"
+            sangulum_build.workspace.write(project, test_file, tests.replace("42", "41"))?
+            let failed = verify_target(project, "suite", .Some("failed"))?
+            assert failed.failures() == ["calc-tests:test"] && failed.steps[7].decision == .Skipped
+            assert failed.steps[0].decision == .Reused && !std.sys.Fs.exists("$home/outputs/failed")?
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+test "a test target alone produces no build, output or empty publication" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-suite")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for path in ["package.blood", "package.lock", "src/left.blood", "src/score.blood"] {
+            sangulum_build.workspace.write(project, path, std.sys.Fs.read("fixtures/libraries/$path")?)?
+        }
+        sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target suite {
+    rule "blood-test"
+    inputs ["package.blood", "package.lock", "src/score.blood", "src/left.blood"]
+    tests ["src/left.blood"]
+    needs []
+}
+"#)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            let report = verify_target(project, "suite", .Some("none"))?
+            assert report.artifacts.is_empty() && report.steps.len() == 1
+            assert report.steps[0].action.id == "suite:test" && report.steps[0].decision == .Executed
+            assert !std.sys.Fs.exists("$home/outputs/none")? && !std.sys.Fs.exists("$home/index")?
+        }
+    }
+}
+
+test "an exported Blood library yields a non-executable archive with no test or entry" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-archive")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        sangulum_build.workspace.write(project, "package.blood", r#"Package {
+    name: "sample"
+    toolchain: "0.0.26"
+    src: "src"
+    caps: []
+    ffi: Ffi { symbols: ["answer"] }
+}
+"#)?
+        sangulum_build.workspace.write(project, "package.lock", "Lock { deps: [] }\n")?
+        sangulum_build.workspace.write(project, "src/lib.blood", "namespace sample\n@export(\"answer\")\npub fn answer() -> u64 { 42 }\n")?
+        sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target lib {
+    rule "blood-library"
+    inputs ["package.blood", "package.lock", "src/lib.blood"]
+    outputs ["build/lib.a"]
+    needs []
+}
+"#)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            let report = verify_target(project, "lib", .Some("lib"))?
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+            assert report.steps.len() == 1 && report.steps[0].decision == .Executed
+            let archive = "$home/outputs/lib/build/lib.a"
+            assert std.sys.Fs.lstat(archive)?.mode & 0o111 == 0
+            assert std.sys.Fs.read(archive)?.view_of().starts_with(b"!<arch>\n")
+            assert report.artifacts[0].sha256 == digest(std.sys.Fs.read(archive)?)
+        }
+    }
+}

@@ -165,19 +165,15 @@ priv fn file_digests(files: Map<str, std.bytes.Bytes>) -> Map<str, str> {
 }
 
 priv fn input_identity(paths: Vec<str>, hashes: Map<str, str>) -> Option<str> {
-    let inputs: Vec<str> = []
-    for path in paths {
-        let .Some(hash) = hashes.lookup(path) else { return .None }
-        inputs.push(path.clone())
-        inputs.push(hash)
-    }
-    .Some(component(inputs))
+    sangulum_build.incremental.input_key(paths, hashes)
 }
 
 /// `action` comes from graph.expand, with unique sorted inputs and needs. Each
-/// dependency build has one output. Tests gate execution but never supply an artifact.
+/// artifact contributes its verified digest. Tests and source checks gate
+/// execution. Library sources already contribute to the transitive inputs.
 priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
-    completed: Map<str, sangulum_build.verify.Artifact>, settings: Recipe) -> Option<Fingerprint> {
+    completed: Map<str, sangulum_build.verify.Artifact>, settings: Recipe, checks: Set<str> = Set.new(),
+    prepared: Option<str> = .None) -> Option<Fingerprint> {
     if action.kind != .Build || action.outputs.len() != 1 || action.command.is_empty() { return .None }
     match (settings.rule, action.command[0]) {
         (.BloodProgram, "blood") => if !action.inputs.contains("package.blood") || !action.inputs.contains("package.lock") { return .None },
@@ -185,10 +181,10 @@ priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
         (.CgoProgram, "go") => if !action.inputs.contains("go.mod") || !action.command.contains("-tags=libsqlite3") { return .None },
         _ => return .None,
     }
-    let .Some(inputs) = input_identity(action.inputs, hashes) else { return .None }
+    let inputs = if prepared is .Some(value) { value.clone() } else { input_identity(action.inputs, hashes) ?? return .None }
     let dependencies: Vec<str> = []
     for id in action.needs {
-        if id.ends_with(":test") { continue }
+        if id.ends_with(":test") || checks.contains(id) { continue }
         let .Some(output) = completed.get_view(id) else { return .None }
         if !id.ends_with(":build") || output.path.is_empty() || !valid_digest(output.sha256) { return .None }
         dependencies.append_cloned([id.clone(), output.path.clone(), output.sha256.clone()])
@@ -214,5 +210,5 @@ priv fn fingerprint(run: Run, action: sangulum_build.graph.Action,
     let .Some(rule) = run.rules.lookup(action.target) else { return .None }
     let .Some(tools) = run.tools.get_view(rule) else { return .None }
     let .Some(settings) = tools.identity else { return .None }
-    identify(action, run.hashes, completed, settings)
+    identify(action, run.hashes, completed, settings, run.checks, run.input_keys.lookup(action.id))
 }

@@ -5,6 +5,17 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- `verify` runs up to two independent actions concurrently within the shared
+  command limit. Reports and action diagnostics follow the deterministic plan.
+- Repeated `sangulum verify sangulum-lang` requests reuse both eligible binaries.
+  `just build` still starts two independent generations with empty caches.
+- Blood, Go and CGo support [libraries and standalone test targets](docs/cli.md#libraries-and-standalone-tests).
+  A shared library gets one build action. A test target needs no executable.
+- `verify` keeps versioned [planning snapshots](docs/cli.md#incremental-planning).
+  Use `--stats` to inspect invalidation, command counts and build hits.
+
 ## [0.0.2] - 2026-12-30
 
 ### Added

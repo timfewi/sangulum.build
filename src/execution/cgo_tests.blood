@@ -23,6 +23,10 @@ priv fn flags_of(item: Example) -> str fails { sangulum_build.Problem } {
 test "native executables cannot replace Go or C toolchain inputs" {
     provide { std.sys.MemFs } {
         check_output("/", "app", .CgoProgram, "build/app")?
+        check_output("/", "lib", .CgoProgram, "build/lib.a", true)?
+        for path in ["build.a/lib.a", "build/lib.so", "build/lib.h"] {
+            assert (try check_output("/", "lib", .CgoProgram, path, true)).is_err()
+        }
         for path in ["go.mod", "main.go", "helper.c", "include/name.h", "lib/data.a", "lib/value.so", "data.syso"] {
             let .Err(error) = try check_output("/", "app", .CgoProgram, path) else { assert false; return }
             assert error.code == "invalid_manifest" && error.message.contains("output `$path` of target `app`")
@@ -78,7 +82,7 @@ test "CGo requires explicit compiler and SQLite paths and never trusts mutable t
         defer std.test.TempDir.close_quiet(move temp)
         let dir = temp.path()
         write(dir, "env", "")?
-        write_executable("$dir/clang", "compiler")?
+        write_copy("$dir/clang", "compiler", true)?
         write(dir, "include/sqlite3.h", "")?
         write(dir, "lib/libsqlite3.so", "")?
         for (name, value) in [

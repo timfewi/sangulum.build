@@ -1,0 +1,37 @@
+namespace sangulum_build.verify
+
+priv fn schedule(actions: Vec<sangulum_build.graph.Action>) -> Queue fails { sangulum_build.Problem } {
+    ready_queue(actions, sangulum_build.incremental.reverse(actions)?)
+}
+
+priv fn task(id: str, needs: Vec<str> = []) -> sangulum_build.graph.Action {
+    sangulum_build.graph.Action {
+        id: id.clone(), kind: .Build, target: id.clone(), needs: needs.clone(),
+        inputs: [], outputs: [], command: [],
+    }
+}
+
+test "a join is released only after the last prerequisite and failure stays on its own branch" {
+    let queue = schedule([task("a"), task("b"), task("pair", ["a", "b"]), task("independent", ["b"]), task("last", ["pair"])])?
+    assert next_ready(mut queue) == .Some(0)
+    assert next_ready(mut queue) == .Some(1)
+    assert next_ready(mut queue).is_none()
+    finish_action(mut queue, 1, true)
+    assert next_ready(mut queue) == .Some(3)
+    assert next_ready(mut queue).is_none()
+    retry_action(mut queue, 3)
+    finish_action(mut queue, 0, false)
+    assert next_ready(mut queue) == .Some(2)
+    assert queue.blocked[2]
+    finish_action(mut queue, 2, false)
+    assert next_ready(mut queue) == .Some(3)
+    assert !queue.blocked[3] && queue.retried[3]
+    assert next_ready(mut queue) == .Some(4) && queue.blocked[4]
+    assert next_ready(mut queue).is_none()
+}
+
+test "invalid action IDs and prerequisites cannot leave the scheduler waiting forever" {
+    for actions in [[task("a"), task("a")].to_vec(), [task("a", ["b"]), task("b")].to_vec(), [task("a", ["a"])].to_vec()] {
+        assert (try schedule(actions)).err() == .Some(sangulum_build.incremental.invalid_plan())
+    }
+}

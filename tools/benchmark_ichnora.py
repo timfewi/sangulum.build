@@ -70,7 +70,7 @@ def prepare(project, tests):
 def measure(binary, project, state, case, reason):
     before = time.monotonic()
     reply = subprocess.run(
-        [binary, "verify", "ichnora", "--project", project, "--json", "--keep-outputs", case],
+        [binary, "verify", "ichnora", "--project", project, "--json", "--stats", "--keep-outputs", case],
         env=dict(os.environ, SANGULUM_BUILD_HOME=str(state)), stdout=subprocess.PIPE,
     )
     elapsed = time.monotonic() - before
@@ -83,6 +83,17 @@ def measure(binary, project, state, case, reason):
     expected = "reused" if reason == "cache_hit" else "executed"
     if build["decision"] != expected or build["reason"] != reason:
         raise RuntimeError(f"{case} expected {reason}, got {build['decision']} ({build['reason']})")
+    stats = report["stats"]
+    invalidated = {
+        "cold": [build["id"], test["id"]],
+        "test-edit": [test["id"]],
+        "sql-edit": [build["id"], test["id"]],
+    }.get(case, [])
+    if not stats["stored"] or stats["changes"]["invalidated"] != invalidated:
+        raise RuntimeError(f"{case} has unexpected invalidation {stats}")
+    if case != "cold" and not (stats["sources_reused"] and stats["order_reused"]
+                               and stats["changes"]["reverse_reused"]):
+        raise RuntimeError(f"{case} discarded the previous plan")
     counts = test["tests"]
     if (test["decision"] != "executed" or test["reason"] != "tests_always_run"
             or counts["cached"] or counts["failed"] or not counts["executed"]
@@ -94,7 +105,7 @@ def measure(binary, project, state, case, reason):
     if report["artifacts"] != [{"path": "build/ichnora", "sha256": digest}]:
         raise RuntimeError("published executable and verification report disagree")
     print(json.dumps(dict(case=case, seconds=round(elapsed, 3), reason=reason,
-                          tests=counts["executed"], sha256=digest)), flush=True)
+                          tests=counts["executed"], sha256=digest, stats=stats)), flush=True)
     return digest
 
 

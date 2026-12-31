@@ -2,12 +2,12 @@
 /// it declares. `language` knows the grammar, `rules` knows what a target of each rule must look like.
 namespace sangulum_build.manifest
 
-/// What a target does with its files.
+/// Tool family. The role of a target selects a program, a library or tests.
 @derive(Copy, Eq, Hash, Show)
 pub enum Rule {
-    /// Builds a runnable Blood program and runs the tests of its own files.
+    /// Blood packages and workspaces.
     BloodProgram
-    /// Builds one main package and tests the selected packages of a Go module.
+    /// Packages in a Go module.
     GoProgram
     /// Builds and tests Go with a C compiler and the system SQLite library.
     CgoProgram
@@ -26,6 +26,7 @@ pub enum Profile {
 pub struct Target {
     pub name: str,
     pub rule: Rule,
+    pub role: sangulum_build.language.Role = .Program,
     pub profile: Profile = .Dev,
     pub entry: str,
     /// The files that this target itself owns, without those of its dependencies.
@@ -194,14 +195,15 @@ priv fn read_targets(file: sangulum_build.language.Source) -> Manifest fails { s
 
 priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fails { sangulum_build.language.Fault } {
     let rule = sangulum_build.rules.find(declared)?
+    let role = sangulum_build.language.role(declared.rule.value)
     let target = Target {
         name: declared.name.value.clone(),
-        rule,
+        rule, role,
         profile: sangulum_build.rules.profile(rule, declared)?,
-        entry: declared.entry.value.clone(),
+        entry: if declared.entry is .Some(entry) { entry.value.clone() } else { "" },
         inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
-        tests: read_paths(declared.name.value, "tests", declared.tests)?,
-        outputs: read_paths(declared.name.value, "outputs", declared.outputs)?,
+        tests: read_paths(declared.name.value, "tests", declared.tests, role == .Library)?,
+        outputs: read_paths(declared.name.value, "outputs", declared.outputs, role == .Test || role == .Library && rule == .BloodProgram)?,
         deps: read_list(declared.name.value, "needs", declared.needs)?,
     }
     for need in declared.needs.items {
@@ -222,9 +224,9 @@ priv fn read_list(owner: str, field: str, list: sangulum_build.language.List) ->
     sorted.map { item => item.value.clone() }
 }
 
-priv fn read_paths(owner: str, field: str, list: sangulum_build.language.List) -> Vec<str>
+priv fn read_paths(owner: str, field: str, list: sangulum_build.language.List, allow_empty: bool = false) -> Vec<str>
     fails { sangulum_build.language.Fault } {
-    if list.items.is_empty() { fail fault_of(owner, field, list.start, "expected at least one path") }
+    if !allow_empty && list.items.is_empty() { fail fault_of(owner, field, list.start, "expected at least one path") }
     for path in list.items {
         if path_fault(path.value) is .Some(reason) { fail fault_of(owner, field, path.start, "path ${quote(path.value)} $reason") }
     }

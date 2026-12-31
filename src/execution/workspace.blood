@@ -32,7 +32,10 @@ pub linear struct Run {
     priv store: ObjectStore,
     priv files: Map<str, std.bytes.Bytes>,
     priv hashes: Map<str, str>,
+    priv input_keys: Map<str, str>,
     priv base: sangulum_build.engine.Tree,
+    /// Source libraries check a source closure without producing a file.
+    priv checks: Set<str>,
     priv forks: u64,
 }
 
@@ -85,14 +88,16 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     }
     let rules: Map<str, sangulum_build.manifest.Rule> = Map.new()
     for target in targets { rules.insert(target.name.clone(), target.rule) }
+    let checks = Set.new<str>()
     let selected: Set<sangulum_build.manifest.Rule> = Set.new()
     for action in actions {
         let rule = rules.get(action.target) catch { NotFound => fail invalid("unknown target `${action.target}` in the plan") }
         let _ = selected.insert(rule)
+        if action.kind == .Build && action.outputs.is_empty() { let _ = checks.insert(action.id.clone()) }
     }
     let root = find_root(source, selected.contains(.BloodProgram))?
     for target in targets {
-        for output in target.outputs { check_output(source, target.name, target.rule, output)? }
+        for output in target.outputs { check_output(source, target.name, target.rule, output, target.role == .Library)? }
     }
     let tools: Map<sangulum_build.manifest.Rule, Tools> = Map.new()
     for rule in selected.items_view() { tools.insert(rule, find_tools(rule)?) }
@@ -115,7 +120,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, rules, tools, store, files, hashes, base, forks: 0 }
+    Run { client, claim, rules, tools, store, files, hashes, base, checks, input_keys: Map.new(), forks: 0 }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -130,25 +135,45 @@ pub fn Run.rule(run: Run, target: str) -> sangulum_build.manifest.Rule fails { s
     run.rules.get(target) catch { NotFound => fail invalid("unknown target `$target` in the plan") }
 }
 
-/// Runs `command` in a new workspace with nothing but the captured `inputs`. Its exit code is data.
-/// A successful command must have written every one of `outputs`. Its result stands even if the Engine then
-/// refuses to drop the workspace. `Run.close` removes it in that case.
-pub fn Run.execute(mut run: Run, rule: sangulum_build.manifest.Rule, command: Vec<str>, inputs: Vec<str>, outputs: Vec<str>) -> Outcome
+/// Keep a slot for the full lifetime of the branch. Only the coordinator
+/// owns the run, its input snapshot, the lease and the signal watcher.
+priv linear struct Command {
+    slot: std.os.Fd,
+    branch: sangulum_build.engine.Tree,
+    exec: sangulum_build.engine.Execution,
+}
+
+priv fn stop_command(move command: Command) needs { std.sys.Process, std.sys.Fs } {
+    let Command { slot, exec, .. } = move command
+    exec.stop()
+    std.sys.Fs.close_quiet(move slot)
+}
+
+priv fn launch(mut run: Run, rule: sangulum_build.manifest.Rule, command: Vec<str>, inputs: Vec<str>, wait: bool) -> Option<Command>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    // Take a command slot only after any wait for a matching build.
-    let slot = reserve(run, "slot-0", .Some("slot-1"))?
-    defer std.sys.Fs.close_quiet(move slot)
+    let .Some(slot) = reserve(run, "slot-0", wait, .Some("slot-1"))? else { return .None }
+    errdefer std.sys.Fs.close_quiet(move slot)
     run.forks += 1
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
     run.claim.prove()?
     let .Some(tools) = run.tools.get_view(rule) else { fail invalid("no tools for the requested rule") }
     let words = close_environment(tools, branch, run.store.home, inputs, run.hashes)?
     words.append_cloned(command)
+    run.claim.prove()?
+    stage(branch.workspace, run.files, inputs) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)), _ => ? }
+    let exec = run.client.start_exec(branch, words) { run.claim.is_held() }?
+    .Some(Command { slot, branch, exec })
+}
+
+/// A successful command must have written every output. Its result stands
+/// even if drop fails. Run.close retries cleanup after all children stop.
+priv fn poll_command(run: Run, mut command: Command, outputs: Vec<str>, timeout_ns: u64) -> Option<Outcome>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    let branch = command.branch
+    let .Some(finished) = run.client.poll_exec(branch, mut command.exec, timeout_ns) { run.claim.is_held() }? else { return .None }
     try {
-        run.claim.prove()?
-        stage(branch.workspace, run.files, inputs)?
-        let finished = run.client.exec(branch, words) { run.claim.is_held() }?
         let outcome = Outcome {
             exit_code: finished.exit_code,
             stdout: read_log(finished.stdout_path)?,
@@ -160,10 +185,10 @@ pub fn Run.execute(mut run: Run, rule: sangulum_build.manifest.Rule, command: Ve
         }
         // This also proves that the logs and outputs were read from the run.
         run.client.drop(branch) { run.claim.is_held() } catch {
-            sangulum_build.Problem { code: "engine_unavailable", .. } => return outcome,
+            sangulum_build.Problem { code: "engine_unavailable", .. } => return .Some(outcome),
             _ => ?
         }
-        outcome
+        .Some(outcome)
     } catch {
         std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)),
         _ => ?
@@ -297,8 +322,10 @@ priv fn read_input(project: str, input: str) -> std.bytes.Bytes needs { std.sys.
 
 /// Refuses an output that would replace something other than an earlier build if it were copied into
 /// `project`. This program never does that, but whoever uses the artifacts may.
-priv fn check_output(project: str, target: str, rule: sangulum_build.manifest.Rule, output: str) needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    for part in output.split("/") {
+priv fn check_output(project: str, target: str, rule: sangulum_build.manifest.Rule, output: str, library: bool = false) needs { std.sys.Fs } fails { sangulum_build.Problem } {
+    let parts = output.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
         if std.text.eq_ignore_ascii_case(part, ".git") { fail unsafe_output(target, output, "lies in Git metadata") }
         if rule == .BloodProgram && (part.ends_with(".blood") || part is "package.lock" | "blood-lint.json") {
             fail unsafe_output(target, output, "has a name that Blood reads itself")
@@ -306,7 +333,8 @@ priv fn check_output(project: str, target: str, rule: sangulum_build.manifest.Ru
         if (rule is .GoProgram | .CgoProgram) && (part.ends_with(".go") || part is "go.mod" | "go.sum" | "go.work" | "go.work.sum") {
             fail unsafe_output(target, output, "has a name that Go reads itself")
         }
-        if rule == .CgoProgram && native_input_name(part) {
+        let archive = library && i + 1 == parts.len() && part.ends_with(".a")
+        if rule == .CgoProgram && native_input_name(part) && !archive {
             fail unsafe_output(target, output, "has a name that the C toolchain reads itself")
         }
     }
@@ -359,7 +387,7 @@ priv fn find_root(project: str, blood: bool) -> str needs { std.sys.Env, std.sys
         if root == place || std.path.is_under_in(.Posix, root, place) {
             fail usage("SANGULUM_BUILD_HOME must lie outside of the project and its Git checkout, but `$path` leads into `$place`")
         }
-        for name in ["runs", "objects", "index", "jobs", "outputs", "go-cache"] {
+        for name in ["runs", "objects", "index", "jobs", "outputs", "go-cache", "cgo-cache", "ccache", "incremental"] {
             let dir = std.path.join(root, name)
             if place == dir || std.path.is_under_in(.Posix, place, dir) {
                 fail usage("SANGULUM_BUILD_HOME must keep its $name apart from the project and its Git checkout, but `$dir` is or holds `$place`")

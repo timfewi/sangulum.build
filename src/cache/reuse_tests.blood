@@ -162,3 +162,42 @@ test "compiler cache directories must be writable and private and cannot be link
         }
     }
 }
+
+test "a pinned program with an entry, empty symbol grant and nested test data has a closed recipe" {
+    let item = example()
+    let package = r#"Package {
+        name: "tool"
+        toolchain: "0.0.26"
+        src: "src"
+        entry: "tool.main"
+        caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+        ffi: Ffi { symbols: [] }
+    }"#
+    item.files.insert("package.blood", std.bytes.Bytes.from_vec(std.bytes.of_str(package)))
+    item.files.insert("package.lock", std.bytes.Bytes.from_vec(std.bytes.of_str("Lock { deps: [] }")))
+    for path in ["fixtures/sub/package.blood", "fixtures/sub/workspace.blood", "examples/data.json"] {
+        item.action.inputs.push(path.clone())
+        item.files.insert(path.clone(), std.bytes.Bytes.from_vec(std.bytes.of_str("test data")))
+    }
+    assert closed_inputs(.BloodProgram, item.action, item.files)
+    let .Some(before) = fingerprint_of(item) else { assert false; return }
+    item.files.insert("examples/data.json", std.bytes.Bytes.new())
+    let .Some(after) = fingerprint_of(item) else { assert false; return }
+    assert difference(after, before) == .Some("inputs")
+    for invalid in [package.replace("symbols: []", "symbols: [\"*\"]"), package.replace("symbols: []", "common: Link {}"),
+        package.replace("tool.main", "../main"), package.replace("src: \"src\"", "src: \"fixtures\"")] {
+        assert !standalone(invalid)
+    }
+    assert closed_source("@derive(std.Json)\n@std.Json(omit_empty)\n@timeout(ms: 100)\nlet sample = \"extern @embed(\\\"x\\\")\"")
+    assert !closed_source("let s = \"data\"\n@embed(\"../other\")")
+    assert !closed_source("priv extern service Native {}")
+    assert !closed_source("@derive(std.Json) @unknown(x)")
+    assert namespace_source("/// Notes\n\nnamespace tool.workspace")
+    assert !namespace_source("// namespace tool\nWorkspace { members: [] }")
+    for file in ["workspace.blood", "src/workspace.blood", "src/sub/package.blood", "src/helper.c", ".config/data"] {
+        let changed = item.clone()
+        changed.action.inputs.push(file.clone())
+        changed.files.insert(file.clone(), std.bytes.Bytes.new())
+        assert !closed_inputs(.BloodProgram, changed.action, changed.files)
+    }
+}

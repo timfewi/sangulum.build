@@ -157,20 +157,64 @@ pub fn Client.fork(client: Client, base: Tree, name: str, is_held: () -> bool) -
     branch
 }
 
-/// Runs `command` in the workspace of `branch`. A command that fails is a result like any other.
-pub fn Client.exec(client: Client, branch: Tree, command: Vec<str>, is_held: () -> bool) -> Finished
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+/// An in-flight Engine request. Only the coordinator reads signals, even
+/// when two independent workspaces have live command groups.
+priv linear struct Request {
+    child: std.sys.IoChild,
+    output: std.bytes.Bytes,
+    writing: bool,
+}
+
+priv fn Request.stop(move request: Request) needs { std.sys.Process } {
+    let Request { child, .. } = move request
+    child.abort()
+}
+
+/// Retain the exact arguments for retry if the Engine reports a busy state.
+pub linear struct Execution {
+    priv request: Request,
+    priv args: Vec<str>,
+    priv deadline: Option<u64>,
+}
+
+pub fn Execution.stop(move exec: Execution) needs { std.sys.Process } {
+    let Execution { request, .. } = move exec
+    request.stop()
+}
+
+pub fn Client.start_exec(client: Client, branch: Tree, command: Vec<str>, is_held: () -> bool) -> Execution
+    needs { std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    if !is_held() { fail replaced(branch.home) }
     let args: Vec<str> = [branch.label.name.clone(), "--"]
     args.append_cloned(command)
-    let Reply { answer, status } = client.request(branch.home, "exec", args, is_held)?
+    let request = client.start(branch.home, "exec", args, .Work)?
+    Execution { request, args, deadline: .None }
+}
+
+/// Return control to the scheduler while the command is still running.
+pub fn Client.poll_exec(client: Client, branch: Tree, mut exec: Execution, timeout_ns: u64, is_held: () -> bool) -> Option<Finished>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    let reply = client.receive(mut exec.request, "exec", .Work, timeout_ns) catch { Obstacle { problem } => fail problem, _ => ? }
+    let .Some(reply) = reply else { return .None }
+    let Reply { answer, status } = accept(move reply, "exec", .Work, branch.home) catch {
+        Obstacle { problem } => {
+            wait(problem, .Work, mut exec.deadline)?
+            if !is_held() { fail replaced(branch.home) }
+            let retry = client.start(branch.home, "exec", exec.args, .Work)?
+            let previous = std.mem.replace(mut exec.request, move retry)
+            previous.stop()
+            return .None
+        },
+        _ => ?
+    }
     branch.expect(answer, "ready")?
     let run = member(answer, "run")?
     let exit_code = read_exit_code(run, status)?
-    Finished {
+    .Some(Finished {
         exit_code,
         stdout_path: private_path(branch.home, run, "stdout_path")?,
         stderr_path: private_path(branch.home, run, "stderr_path")?,
-    }
+    })
 }
 
 /// Removes the inactive `branch` with its workspace and logs. The Engine only promises to name the branch.
@@ -361,7 +405,19 @@ priv fn Client.request(client: Client, home: str, operation: str, args: Vec<str>
 priv fn Client.attempt(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace, is_held: () -> bool) -> Reply
     needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
     if !is_held() { fail replaced(home) }
-    let reply = client.exchange(home, operation, args, pace)?
+    let request = client.start(home, operation, args, pace)?
+    defer request.stop()
+    let deadline = pace.end(std.sys.Clock.now())
+    loop {
+        if std.sys.Clock.now() >= deadline { fail unanswered(client.path, operation) }
+        if client.receive(mut request, operation, pace, POLL_NS)? is .Some(reply) {
+            return accept(move reply, operation, pace, home)?
+        }
+    }
+}
+
+priv fn accept(move reply: Reply, operation: str, pace: Pace, home: str) -> Reply
+    fails { sangulum_build.Problem, Obstacle } {
     if boolean(reply.answer, "ok")? { return reply }
     if operation == "exec" && lookup(reply.answer, "error")?.is_none() && lookup(reply.answer, "run")?.is_some() { return reply }
     let refusal = read_refusal(reply.answer)?
@@ -378,8 +434,8 @@ priv fn Client.attempt(client: Client, home: str, operation: str, args: Vec<str>
 ///
 /// A signal to the group of this process can still hit a client that is not in its own group yet. That is an
 /// obstacle for a removal. For the work it is the signal that ends the request.
-priv fn Client.exchange(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace) -> Reply
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+priv fn Client.start(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace) -> Request
+    needs { std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     client.check_signals(pace)?
     let command = build_command(client.path, operation, args)
     let env = client.env.clone()
@@ -389,36 +445,30 @@ priv fn Client.exchange(client: Client, home: str, operation: str, args: Vec<str
     let child = std.sys.spawn_io(command, options) catch {
         std.sys.IoError { kind, .. } => fail not_run(client.path, kind),
     }
-    defer child.abort()
-    let output = std.bytes.Bytes.new()
-    let status = client.listen(mut child, mut output, operation, pace)?
-    client.check_signals(pace)?
-    if !(pace is .Work) && status is .Signal { fail Obstacle { problem: unavailable("`${client.path}` was ended by ${ending(status)} during `$operation`") } }
-    Reply { answer: read_answer(operation, output, status)?, status }
+    Request { child, output: std.bytes.Bytes.new(), writing: true }
 }
 
-/// Collects what the Engine writes to stdout until it ends.
-priv fn Client.listen(client: Client, mut child: std.sys.IoChild, mut output: std.bytes.Bytes, operation: str, pace: Pace) -> std.sys.Exit
-    needs { std.sys.Clock, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
-    let deadline = pace.end(std.sys.Clock.now())
-    let writing = true
-    loop {
-        client.check_signals(pace)?
-        if std.sys.Clock.now() >= deadline { fail unanswered(client.path, operation) }
-        let ended: Option<std.sys.Exit> = try {
-            if writing {
-                writing = child.read_stdout_within(mut output, POLL_NS)? > 0
-                .None
-            } else {
-                child.wait_within(POLL_NS)?
-            }
-        } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => .None,
-            std.sys.IoError { kind, .. } => fail not_run(client.path, kind),
+/// Keep each child's response separate and bounded. Yield after a read so
+/// a verbose Engine cannot starve the other child or the signal watcher.
+priv fn Client.receive(client: Client, mut request: Request, operation: str, pace: Pace, timeout_ns: u64) -> Option<Reply>
+    needs { std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    client.check_signals(pace)?
+    let ended: Option<std.sys.Exit> = try {
+        if request.writing {
+            request.writing = request.child.read_stdout_within(mut request.output, timeout_ns)? > 0
+            .None
+        } else {
+            request.child.wait_within(timeout_ns)?
         }
-        if output.len() > MAX_STATE_RESPONSE_BYTES { fail oversized(MAX_STATE_RESPONSE_BYTES) }
-        if ended is .Some(status) { return status }
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => .None,
+        std.sys.IoError { kind, .. } => fail not_run(client.path, kind),
     }
+    if request.output.len() > MAX_STATE_RESPONSE_BYTES { fail oversized(MAX_STATE_RESPONSE_BYTES) }
+    let .Some(status) = ended else { return .None }
+    client.check_signals(pace)?
+    if !(pace is .Work) && status is .Signal { fail Obstacle { problem: unavailable("`${client.path}` was ended by ${ending(status)} during `$operation`") } }
+    .Some(Reply { answer: read_answer(operation, request.output, status)?, status })
 }
 
 /// Fails if a signal arrived that ends an operation of this `pace`.

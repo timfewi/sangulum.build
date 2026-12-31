@@ -49,7 +49,7 @@ priv fn suggest(project: str, m: sangulum_build.manifest.Manifest, file: str) ->
     let suitable = ""
     for target in m.targets {
         if !sangulum_build.rules.is_source(target.rule, file) { continue }
-        suitable = sangulum_build.rules.name(target.rule)
+        suitable = sangulum_build.rules.name(target.rule, target.role)
         if sangulum_build.rules.is_test_name(target.rule, file) {
             if !sangulum_build.rules.accepts_test(target.rule, file) { return "no target accepts the name of its directory, so rename that or exclude it" }
             is_test = true

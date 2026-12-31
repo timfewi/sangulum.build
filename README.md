@@ -32,6 +32,9 @@ targets a file change affects, explains why, and plans or runs their builds and 
 
 One manifest can describe [Blood](https://github.com/anomalyco/blood),
 [Go](docs/cli.md#go-programs) and [Go with C and SQLite](docs/cli.md#cgo-and-sqlite).
+The [library and test example](docs/cli.md#libraries-and-standalone-tests)
+shares sources between two programs and tests a Go package on its own.
+Try `sangulum plan suite --project fixtures/libraries`.
 
 ## Getting started
 
@@ -77,13 +80,16 @@ export SANGULUM_BUILD_HOME="$(mktemp -d)"
 sangulum plan hello --project examples/hello-go --json
 sangulum verify hello --project examples/hello-go --keep-outputs demo
 "$SANGULUM_BUILD_HOME/outputs/demo/build/hello"
-sangulum verify hello --project examples/hello-go
+sangulum verify hello --project examples/hello-go --stats
 ```
 
 The program prints `Hello, Sangulum!`. The second verification reports
 `hello:build: reused (cache_hit)` and `hello:test: executed (tests_always_run)`.
 Edit `main_test.go` and verify again to rerun tests against the same build.
 Editing `main.go` also rebuilds the executable.
+[Incremental planning](docs/cli.md#incremental-planning) keeps the last
+successful input snapshot for each project and target. Add `--stats --json`
+to distinguish planning work, cache hits and fresh commands.
 
 ### Try CGo with SQLite
 

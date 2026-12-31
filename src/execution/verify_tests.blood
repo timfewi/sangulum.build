@@ -88,10 +88,11 @@ priv fn change(field: str, value: str) -> str {
 }
 
 /// How a test ends whose command prints `report` and ends with `exit_code`.
-priv fn judge_test(report: str, exit_code: i64 = 0) -> Step needs { std.sys.Stdio } fails { sangulum_build.Problem } {
+priv fn judge_test(report: str, exit_code: i64 = 0) -> Step fails { sangulum_build.Problem } {
     let action = sangulum_build.graph.Action { id: "a:test", target: "a", kind: .Test, needs: [], inputs: [], outputs: [], command: [] }
     let stdout = std.bytes.Bytes.from_vec(std.bytes.of_str(report))
-    judge(.BloodProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] })?
+    let lines: Vec<str> = []
+    judge(.BloodProgram, action, sangulum_build.workspace.Outcome { exit_code, stdout, stderr: std.bytes.Bytes.new(), outputs: [] }, mut lines)?
 }
 
 test "a test that succeeds must prove that all of it ran afresh" {

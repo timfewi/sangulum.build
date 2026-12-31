@@ -5,28 +5,26 @@ namespace sangulum_build.rules
 /// The rule that a target names.
 pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manifest.Rule fails { sangulum_build.language.Fault } {
     let name = target.rule
-    if name.value == "blood-program" { return .BloodProgram }
-    if name.value == "go-program" { return .GoProgram }
-    if name.value == "cgo-program" { return .CgoProgram }
-    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, expected `blood-program`, `go-program` or `cgo-program`"
+    if name.value is "blood-program" | "blood-library" | "blood-test" { return .BloodProgram }
+    if name.value is "go-program" | "go-library" | "go-test" { return .GoProgram }
+    if name.value is "cgo-program" | "cgo-library" | "cgo-test" { return .CgoProgram }
+    let reason = "unknown rule ${sangulum_build.language.quote(name.value)}, use `blood`, `go` or `cgo` with `-program`, `-library` or `-test`"
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
 /// The name of `rule` in a manifest.
-pub fn name(rule: sangulum_build.manifest.Rule) -> str {
-    match rule {
-        .BloodProgram => "blood-program",
-        .GoProgram => "go-program",
-        .CgoProgram => "cgo-program",
-    }
+pub fn name(rule: sangulum_build.manifest.Rule, role: sangulum_build.language.Role = .Program) -> str {
+    let language = match rule { .BloodProgram => "blood", .GoProgram => "go", .CgoProgram => "cgo" }
+    let kind = match role { .Program => "program", .Library => "library", .Test => "test" }
+    "$language-$kind"
 }
 
 /// The profile that a target asks for.
 pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration) -> sangulum_build.manifest.Profile
     fails { sangulum_build.language.Fault } {
     let .Some(text) = declared.profile else { return .Dev }
-    if rule != .BloodProgram {
-        fail sangulum_build.manifest.fault(declared, "profile", text.start, "the rule `${name(rule)}` has no profiles, remove the field")
+    if rule != .BloodProgram || declared.outputs.items.is_empty() || sangulum_build.language.role(declared.rule.value) == .Test {
+        fail sangulum_build.manifest.fault(declared, "profile", text.start, "the rule `${declared.rule.value}` has no profiles, remove the field")
     }
     if text.value == "dev" { return .Dev }
     if text.value == "release" { return .Release }
@@ -37,11 +35,26 @@ pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.lang
 /// Checks what only `rule` knows about `target`, which is `declared` as a well-formed value.
 pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
+    let no_entry = target.role == .Test || target.role == .Library && rule == .BloodProgram
+    if no_entry && declared.entry is .Some(entry) {
+        let reason = "the rule `${declared.rule.value}` has no entry point, remove `entry`"
+        fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
+    }
     match rule {
         .BloodProgram => check_blood_program(declared, target)?,
         .GoProgram | .CgoProgram => check_go_program(declared, target)?,
     }
     let count = target.outputs.len()
+    if target.role == .Test {
+        if count == 0 { return }
+        let reason = "test targets produce no artifacts, remove `outputs` or use `outputs []`"
+        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
+    }
+    if target.role == .Library && rule == .BloodProgram {
+        if count <= 1 { return }
+        let reason = "use no output to check the library or one output for a static archive, found $count"
+        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
+    }
     if count != 1 {
         let reason = "the rule `${declared.rule.value}` has exactly one output, found $count"
         fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, reason)
@@ -100,10 +113,16 @@ pub fn root_file(rule: sangulum_build.manifest.Rule) -> str {
     }
 }
 
+/// The manifest has already sorted each target's paths. Checking every
+/// test against a linear list makes large suites quadratic.
+priv fn listed(paths: Vec<str>, path: str) -> bool {
+    (try std.slice.binary_search_by(paths) { candidate => candidate.cmp(path) }).is_ok()
+}
+
 /// The files staged for an action are exactly those used to compute its fingerprint.
 pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>) -> Vec<str> {
     match target.rule {
         .BloodProgram => files,
-        .GoProgram | .CgoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && target.tests.contains(file) },
+        .GoProgram | .CgoProgram => files.filter { file => !file.ends_with("_test.go") || kind == .Test && listed(target.tests, file) },
     }
 }

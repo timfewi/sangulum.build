@@ -34,7 +34,7 @@ test "a target keeps its values in the order of the text" {
     let app = source.targets[0]
     assert app.name.value == "app"
     assert app.rule.value == "blood-program"
-    assert app.entry.value == "demo.app.main"
+    assert app.entry is .Some(entry) && entry.value == "demo.app.main"
     assert values(app.inputs) == ["package.blood", "src/app.blood"]
     assert values(app.tests) == ["src/app.blood"]
     assert values(app.outputs) == ["build/app"]
@@ -76,7 +76,7 @@ test "strings follow the rules of JSON" {
     assert_fault("target a { rule \"unfinished", "rule ", "rule", "the string has no closing quote")
 }
 
-test "every field is required once" {
+test "a program requires every core field once" {
     for line in VALID.split("\n") {
         if !line.starts_with("    ") { continue }
         let field = line.trim().split(" ")[0]

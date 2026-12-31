@@ -70,14 +70,23 @@ pub fn find_cycle(manifest: sangulum_build.manifest.Manifest) -> Vec<str> fails 
 /// The actions that build and test the target `name` and everything that it depends on. Each comes
 /// after its needs. Among those that could come next, the one with the smallest ID does.
 pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Problem } {
+    let Expansion { actions, .. } = prepare(graph, name, Layout {})?
+    actions
+}
+
+/// Reuse each validated ordering independently. Always select paths and
+/// derive commands from this request's manifest and current rules.
+pub fn prepare(graph: Graph, name: str, move layout: Layout) -> Expansion fails { sangulum_build.Problem } {
     let targets = graph.manifest.targets
     let root = find_target(graph, name)?
     let closure = find_closure(graph, root)
-    let inputs = find_inputs(graph, closure)
+    let (inputs, sources_reused) = find_inputs(graph, closure, mut layout.sources)
     let steps = list_steps(targets, closure)
     let needs = find_needs(graph, steps)
+    let order_reused = valid_order(needs, layout.steps)
+    if !order_reused { layout.steps = sort_by_needs(needs) }
     let actions: Vec<Action> = []
-    for at in sort_by_needs(needs) {
+    for at in layout.steps {
         let step = steps[at]
         let target = targets[step.target]
         actions.push(Action {
@@ -90,7 +99,7 @@ pub fn expand(graph: Graph, name: str) -> Vec<Action> fails { sangulum_build.Pro
             command: sangulum_build.rules.command(target, step.kind),
         })
     }
-    actions
+    Expansion { actions, layout, sources_reused, order_reused }
 }
 
 /// The position of the target that a caller asks for by name.
@@ -217,48 +226,61 @@ priv fn find_closure(graph: Graph, root: u64) -> Vec<u64> {
 
 /// Collects what each target of `closure` may read. A dependency of many targets costs each of them
 /// one union of sets instead of a comparison of every path.
-priv fn find_inputs(graph: Graph, closure: Vec<u64>) -> Inputs {
+priv fn find_inputs(graph: Graph, closure: Vec<u64>, mut order: Vec<u64>) -> (Inputs, bool) {
     let declared: Vec<(str, u64)> = []
     for at in closure {
         for input in graph.manifest.targets[at].inputs { declared.push((input.clone(), at)) }
     }
-    declared.sort()
+    let reused = valid_sources(declared, order)
+    if !reused {
+        order.clear()
+        for i in 0..declared.len() { order.push(i) }
+        order.sort_by { a, b =>
+            if declared[a].0 == declared[b].0 { declared[a].1.cmp(declared[b].1) } else { declared[a].0.cmp(declared[b].0) }
+        }
+    }
     let files: Vec<str> = []
     let own = Vec.filled(graph.deps.len(), std.BitSet.new())
-    for (file, at) in declared {
+    for i in order {
+        let (file, at) = declared[i]
         if files.is_empty() || files[files.len() - 1] != file { files.push(file.clone()) }
         own[at].set(files.len() - 1)
     }
     let sets = Vec.filled(graph.deps.len(), std.BitSet.new())
     for at in closure {
         let set = own[at].clone()
-        for dep in graph.deps[at] { set.union_with(sets[dep]) }
+        // A standalone test is a gate. Its private harness and fixtures
+        // never become compiler inputs of a consumer.
+        for dep in graph.deps[at] {
+            if graph.manifest.targets[dep].role != .Test { set.union_with(sets[dep]) }
+        }
         sets[at] = set
     }
-    Inputs { files, sets }
+    (Inputs { files, sets }, reused)
 }
 
-/// The build and the test of each target of `closure`, sorted by ID.
+/// The actions that each target of the closure actually declares, sorted by ID.
 priv fn list_steps(targets: Vec<sangulum_build.manifest.Target>, closure: Vec<u64>) -> Vec<Step> {
     let steps: Vec<Step> = []
     for at in closure {
-        steps.push(Step { id: "${targets[at].name}:build", target: at, kind: .Build })
-        steps.push(Step { id: "${targets[at].name}:test", target: at, kind: .Test })
+        let target = targets[at]
+        if target.role != .Test { steps.push(Step { id: "${target.name}:build", target: at, kind: .Build }) }
+        if !target.tests.is_empty() { steps.push(Step { id: "${target.name}:test", target: at, kind: .Test }) }
     }
     steps.sort_by { a, b => a.id.cmp(b.id) }
     steps
 }
 
-/// The positions in `steps` that each step needs, sorted. A build needs the build and the test of
-/// each direct dependency, so that a failed test can stop every build after it. A test needs
-/// nothing: it compiles its own sources and must run even if something else failed.
+/// Builds and standalone test targets wait for all actions of every
+/// direct dependency. An attached test continues to compile its own
+/// sources independently so a failed build cannot hide its result.
 priv fn find_needs(graph: Graph, steps: Vec<Step>) -> Vec<Vec<u64>> {
     let owned: Vec<Vec<u64>> = Vec.filled(graph.deps.len(), [])
     for at in 0..steps.len() { owned[steps[at].target].push(at) }
     let needs: Vec<Vec<u64>> = []
     for step in steps {
         let found: Vec<u64> = []
-        if step.kind == .Build {
+        if step.kind == .Build || graph.manifest.targets[step.target].role == .Test {
             for dep in graph.deps[step.target] { found.append_copy(owned[dep]) }
         }
         found.sort()

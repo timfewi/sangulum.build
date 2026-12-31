@@ -23,6 +23,7 @@ Keep each `*_tests.blood` file beside the module it exercises.
 - `src/language/` parses and formats `BUILD.sangulum`. It judges no value.
 - `src/rules/` validates each rule and selects the inputs and commands of its actions.
 - `src/planning/` reads manifests, builds the graph and explains affected targets.
+- `src/incremental/` validates saved orderings, invalidates action computations and persists snapshots.
 - `src/execution/` selects toolchains, runs actions in Engine workspaces and checks test reports.
 - `src/cache/` fingerprints build actions and stores verified artifacts.
 - `src/changes/` applies granted edits and replays promises on a merge.
