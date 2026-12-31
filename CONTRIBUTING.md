@@ -26,7 +26,7 @@ Keep each `*_tests.blood` file beside the module it exercises.
 - `src/incremental/` validates saved orderings, invalidates action computations and persists snapshots.
 - `src/execution/` selects toolchains, runs actions in Engine workspaces and checks test reports.
 - `src/cache/` fingerprints build actions and stores verified artifacts.
-- `src/changes/` applies granted edits and replays promises on a merge.
+- `src/changes/` compares manifests, applies granted edits and replays promises on a merge.
 - `src/proof/` checks impact claims and their certificates. It has no effects and
   shares no traversal with the planner.
 

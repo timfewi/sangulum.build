@@ -136,6 +136,8 @@ target sangulum-lang {
     inputs [
         "package.blood",
         "package.lock",
+        "src/changes/compare.blood",
+        "src/changes/compare_tests.blood",
         "src/changes/edit.blood",
         "src/changes/edit_tests.blood",
         "src/changes/merge.blood",
@@ -156,6 +158,7 @@ target sangulum-lang {
         "examples/policy.json",
     ]
     tests [
+        "src/changes/compare_tests.blood",
         "src/changes/edit_tests.blood",
         "src/changes/merge_tests.blood",
         "src/changes/policy_tests.blood",

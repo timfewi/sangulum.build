@@ -120,6 +120,26 @@ test "a manifest is formatted and reduced to its graph" {
     }
 }
 
+test "two manifests are compared and the owners of a file are found" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let edited = temp.join("edited")?
+        std.sys.write_text(edited, std.sys.Fs.read_text(MANIFEST)?.replace("needs [parser]", "needs [formatter]"))?
+        assert output(["diff", MANIFEST, edited.clone()], "", 1)? == "changed target compiler\n  - needs parser\n  + needs formatter\n"
+        assert output(["diff", MANIFEST, MANIFEST], "", 0)? == ""
+        assert output(["diff", MANIFEST, MANIFEST, "--json"], "", 0)? == "{\"schema_version\":1,\"operation\":\"diff\",\"equal\":true,\"targets\":[],\"excluded\":{\"field\":\"excluded\",\"removed\":[],\"added\":[]},\"unselected_tests\":[]}\n"
+        assert output(["owners", MANIFEST, "package.lock"], "", 0)?.starts_with("compiler: input\n  $MANIFEST:")
+        assert output(["owners", MANIFEST, "src/parser.blood", "--json"], "", 0)?.starts_with("{\"schema_version\":1,\"operation\":\"owners\",\"path\":\"src/parser.blood\",\"owners\":[{\"target\":\"parser\",\"role\":\"test\",\"places\":[{\"file\":\"$MANIFEST\",\"field\":\"inputs\",\"line\":")
+        assert output(["owners", MANIFEST, "absent"], "", 1)? == "no target declares `absent`\n"
+        assert_refused(["owners", MANIFEST, "../x"], "", "invalid_input: path `../x` contains `..` and could leave the project")?
+        assert_refused(["diff", MANIFEST], "", "usage: operation `diff` needs NEW")?
+        assert_refused(["diff", "--json", MANIFEST, MANIFEST], "", "usage: unexpected operand `$MANIFEST`")?
+        std.sys.write_text(edited, "")?
+        assert_refused(["diff", MANIFEST, edited], "", "invalid_manifest: new manifest: BUILD.sangulum:1:1: expected at least one target")?
+    }
+}
+
 test "wrong input is refused without a result" {
     provide { std.sys.SystemFs } {
         assert_refused(["fmt"], "target parser {", "invalid_manifest: BUILD.sangulum:1:16: target `parser`: expected a field or `}`, found the end of the file")?
