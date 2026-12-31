@@ -147,6 +147,15 @@ pub fn reader(tools: sangulum_build.manifest.Toolset, name: str) -> Option<str> 
     .None
 }
 
+/// Whether `path` is a source or a module file of another language, which `tools` never read by themselves.
+pub fn is_foreign(tools: sangulum_build.manifest.Toolset, path: str) -> bool {
+    if is_source(tools, path) { return false }
+    for other in [sangulum_build.manifest.Rule.BloodProgram, .CProgram, .CppProgram, .GoProgram] {
+        if other != tools.rule && is_source(sangulum_build.manifest.Toolset { rule: other }, path) { return true }
+    }
+    tools.rule != .GoProgram && (std.path.file_name(path) ?? "") is "go.mod" | "go.sum"
+}
+
 /// `lib.so` for `lib.so.1.2`.
 priv fn without_version(name: str) -> str {
     let parts = name.split(".")

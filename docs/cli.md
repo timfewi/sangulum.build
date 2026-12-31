@@ -997,7 +997,8 @@ and Sangulum itself. It requires the bundled standard library, an empty
 lock, a fixed `src/` root and no dependencies or native link inputs. An
 explicit default entry, standard host capabilities and an empty FFI symbol
 list are supported. Data in sibling directories, including nested test
-fixtures, contributes to the fingerprint. Workspaces, unrecognized package
+fixtures, contributes to the fingerprint, and so do sources and module files of
+other languages that a dependency brings along. Workspaces, unrecognized package
 fields, native declarations and unsupported directives trigger fresh builds.
 Blood, Clang, env, the shell and all tool paths must come from the immutable
 Nix store on Linux.
@@ -1026,11 +1027,12 @@ suites afresh. For the reproducibility check, `just build` continues to use
 two independent state directories and compare the resulting bytes.
 
 For Go, executable reuse requires Go and `env` on an immutable Nix store
-path on Linux. Eligible build inputs are `go.mod`, optional `go.sum` and
-`vendor/modules.txt`, and Go sources. Other inputs such as assembly cause a
-fresh invocation. A test-only edit leaves the Go build inputs unchanged.
+path on Linux. Go sources, module files, embedded data and other files are eligible
+inputs. Assembly (`.s`, `.S` and `.sx`), `.syso` objects and SWIG interfaces cause a fresh
+invocation, because they can read files that no target declares or need a linker of
+the host. A test-only edit leaves the Go build inputs unchanged.
 Go manages its own compilation cache in the private `go-cache/` directory,
-separate from the artifact budget. Mutable tools, other input types or an
+separate from the artifact budget. Mutable tools, one of these inputs or an
 unavailable private cache directory give the command a temporary cache.
 
 For Go with [`native`](#native-code), the executable key covers every staged path and byte,

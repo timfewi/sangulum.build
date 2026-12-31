@@ -208,11 +208,13 @@ priv fn namespace_source(text: str) -> bool {
 /// Files in sibling directories are data for the tests. Even a nested
 /// package there is outside the compiler's fixed src/ tree. All their
 /// paths and bytes are still bound by the build fingerprint.
-priv fn closed_blood_inputs(action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
+priv fn closed_blood_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     if !action.inputs.contains("package.blood") || !action.inputs.contains("package.lock") { return false }
     let source = false
     for path in action.inputs {
         let .Some(bytes) = files.get_view(path) else { return false }
+        // A dependency in another language brings its sources along.
+        if !path.starts_with(".") && sangulum_build.rules.is_foreign(toolset, path) { continue }
         if path is "package.blood" | "package.lock" {
             if bytes.len() > 4096 { return false }
             let .Some(text) = (try bytes.to_str()).ok() else { return false }
@@ -230,19 +232,19 @@ priv fn closed_blood_inputs(action: sangulum_build.graph.Action, files: Map<str,
     source
 }
 
-/// Pure Go imports are confined to the staged tree and the immutable SDK.
-/// In particular, assembly may include files outside the declared inputs.
+/// Without C, imports and embedded files are confined to the staged tree and the immutable SDK. Only assembly can
+/// include any other file, and an object can ask for a linker of the host. Go ignores the rest or its content counts.
 priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
-    inputs.contains("go.mod") && inputs.all { path =>
-        path is "go.mod" | "go.sum" | "vendor/modules.txt" || path.ends_with(".go")
-    }
+    inputs.contains("go.mod") && !(inputs.any { path =>
+        path.ends_with(".s") || path.ends_with(".S") || path.ends_with(".sx") || sangulum_build.rules.is_go_native_source(path)
+    })
 }
 
 /// C has no closed set of names, whether Go uses it or a target is written in it. Its reads are restricted instead.
 /// What such code still learns about the host is up to `asks_host`.
 priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     match toolset.rule {
-        .BloodProgram => closed_blood_inputs(action, files),
+        .BloodProgram => closed_blood_inputs(toolset, action, files),
         .CProgram | .CppProgram => true,
         .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }

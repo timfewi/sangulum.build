@@ -69,7 +69,50 @@ target core {
             let program = "$home/outputs/mixed/build/hello"
             assert std.sys.Process.run(std.sys.command(program))?.stdout == "Hello, Build!\n"
             assert digest(std.sys.Fs.read(program)?) != first.artifacts[0].sha256
+            // The sources of the other language are inputs of `core` as well.
+            let again = verify_target(project, "core")?
+            assert again.artifacts == edited.artifacts && again.stats.build_hits == 2
             assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Go reuses a program with embedded files that needs a library in C" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for (file, text) in [
+            ("go.mod", "module example.org/hello\n\ngo 1.24\n"),
+            ("main.go", "package main\n\nimport (\n\t_ \"embed\"\n\t\"os\"\n)\n\n//go:embed data/message.txt\nvar message string\n\nfunc main() { os.Stdout.WriteString(message) }\n"),
+            ("main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestMessage(t *testing.T) {\n\tif message == \"\" {\n\t\tt.Fatal()\n\t}\n}\n"),
+            ("data/message.txt", "one"), ("lib/score.c", "int score(void) { return 1; }\n"),
+            ("BUILD.sangulum", r#"target hello {
+    rule "go-program"
+    entry "."
+    inputs ["data/message.txt", "go.mod", "main.go", test "main_test.go"]
+    outputs ["build/hello"]
+    needs [score]
+}
+target score {
+    rule "c-library"
+    inputs ["lib/score.c"]
+    needs []
+}
+"#),
+        ] { sangulum_build.workspace.write(project, file, text)? }
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            for (text, decision) in [("one", Decision.Executed), ("one", .Reused), ("two", .Executed), ("two", .Reused)] {
+                sangulum_build.workspace.write(project, "data/message.txt", text)?
+                let report = verify_target(project, "hello", .Some("run-$text-${std.text.show(decision)}"))?
+                assert report.failures().is_empty()
+                assert report.steps.filter { step => step.action.id == "hello:build" && step.decision == decision }.len() == 1
+                assert std.sys.Process.run(std.sys.command("$home/outputs/run-$text-${std.text.show(decision)}/build/hello"))?.stdout == text
+            }
+            assert !std.sys.Fs.list("$home/go-cache")?.is_empty()
         }
     }
 }
