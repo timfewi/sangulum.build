@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
     sangulum-engine = {
-      url = "github:timfewi/sangulum.engine/925059c16faef0782cb0c0107838225ea0ca7adb";
+      url = "github:timfewi/sangulum.engine/247f65ebd8fc9ff8604afae6ab92567a98796234";
       flake = false;
     };
   };
@@ -103,6 +103,7 @@
           installPhase = ''
             runHook preInstall
             install -Dm755 sangulum-engine "$out/bin/sangulum-engine"
+            install -Dm644 -t "$out/share/licenses/sangulum-engine" LICENSE
             runHook postInstall
           '';
           meta.mainProgram = "sangulum-engine";
@@ -158,6 +159,7 @@
         pkgs: release:
         let
           blood = mkBlood pkgs release;
+          engine = mkEngine pkgs release;
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "sangulum-programs";
@@ -170,6 +172,8 @@
               ./package.blood
               ./package.lock
               ./src
+              ./LICENSE
+              ./NOTICE
             ];
           };
           nativeBuildInputs = [
@@ -190,7 +194,9 @@
           '';
           installPhase = ''
             runHook preInstall
-            install -Dm755 -t "$out/bin" sangulum sangulum-lang ${pkgs.lib.getExe (mkEngine pkgs release)}
+            install -Dm755 -t "$out/bin" sangulum sangulum-lang ${pkgs.lib.getExe engine}
+            install -Dm644 -t "$out/share/licenses/sangulum-build" LICENSE NOTICE
+            cp -r ${engine}/share/licenses/sangulum-engine "$out/share/licenses/"
             runHook postInstall
           '';
           meta.mainProgram = "sangulum";
@@ -205,7 +211,13 @@
           defaults = pkgs.lib.mapAttrsToList (
             name: value: "--set-default ${name} ${pkgs.lib.escapeShellArg value}"
           ) toolchains;
-          # The Engine takes its own tools and those of its recipe for Blood from PATH.
+          # The Engine needs the GNU versions of these, so others on PATH, such as those of BusyBox, must not come first.
+          gnu = pkgs.lib.makeBinPath [
+            pkgs.gnutar
+            pkgs.coreutils
+            pkgs.findutils
+          ];
+          # It takes Git and the tools of its recipe for Blood from PATH as well.
           tools = "${toolchains.SANGULUM_BLOOD_V1_PATH}:${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}";
         in
         pkgs.runCommand "sangulum-${programs.version}"
@@ -215,9 +227,11 @@
           }
           ''
             for program in sangulum sangulum-engine; do
-              makeWrapper "${programs}/bin/$program" "$out/bin/$program" --suffix PATH : ${tools} ${toString defaults}
+              makeWrapper "${programs}/bin/$program" "$out/bin/$program" \
+                --prefix PATH : ${gnu} --suffix PATH : ${tools} ${toString defaults}
             done
             ln -s ${programs}/bin/sangulum-lang "$out/bin/"
+            ln -s ${programs}/share "$out/share"
           '';
 
       mkShell =

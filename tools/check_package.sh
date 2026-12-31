@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the package of flake.nix and lets it verify every example twice, as CI does. The programs get no variable but
-# HOME, so the package has to bring all tools. The second run must reuse what the first one built.
+# HOME and a PATH whose tools fail, so the package has to bring all of them. The second run must reuse what the first
+# one built.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -8,12 +9,17 @@ package=$(nix build --no-link --print-out-paths --no-update-lock-file .#default)
 work=$(realpath -- "$(mktemp -d "${TMPDIR:-/tmp}/sangulum-package.XXXXXXXX")")
 trap 'chmod -R u+w "$work" && rm -rf -- "$work"' EXIT
 
-mkdir "$work/home" "$work/examples"
+mkdir "$work/home" "$work/examples" "$work/unusable"
+# BusyBox has these names too, but without the options that the Engine needs.
+for tool in chmod cp find tar; do
+    printf '#!/bin/sh\necho "error: the package started %s of the caller" >&2\nexit 1\n' "$tool" > "$work/unusable/$tool"
+    chmod +x "$work/unusable/$tool"
+done
 cp -R examples/hello-* "$work/examples"
 cp -R examples/hello-blood "$work/recipe"
 sed -i 's/^    src: .*/&\n    entry: "hello.main"/' "$work/recipe/package.blood"
 cd "$work/examples"
-isolated() { env -i HOME="$work/home" "$@"; }
+isolated() { env -i HOME="$work/home" PATH="$work/unusable" "$@"; }
 sangulum() { isolated "$package/bin/sangulum" "$@"; }
 
 git=$(command -v git)
