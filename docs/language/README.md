@@ -52,7 +52,7 @@ independently of the edit under review and accept only `proved`.
 | Code | Meaning |
 | --- | --- |
 | 0 | The operation succeeded. For `impact`, `merge` and `verify` the claim is proved. |
-| 1 | The claim is refuted. |
+| 1 | The claim is refuted, the manifests that `diff` compares differ or `owners` found no owner. |
 | 2 | The input is invalid, the claim is undecided or the call is wrong. |
 
 `impact`, `merge` and `verify` print their report on stdout even if the claim is refuted

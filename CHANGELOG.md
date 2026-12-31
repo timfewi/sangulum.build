@@ -5,6 +5,15 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.4] - 2026-12-31
+
+### Added
+
+- `sangulum-lang diff OLD NEW` shows which declarations differ between two manifests, without
+  layout and order. It also names test files that no target runs any more.
+- `sangulum-lang owners FILE PATH` names the targets that declare a file, its role and every
+  place in the manifest. Both [print JSON](docs/language/WORKFLOW.md#compare-two-manifests) with `--json`.
+
 ## [0.0.3] - 2026-12-31
 
 ### Added

@@ -2,6 +2,7 @@
 /// claims about their impact. It reads its main input from stdin and never writes a file.
 ///
 /// An operation that checks a claim exits with 0 only if the claim holds and with 1 if it is refuted.
+/// `diff` exits with 1 if the manifests differ and `owners` if no target declares the path.
 /// Every fault of the input exits with 2 and leaves stdout empty.
 namespace sangulum_build.lang
 
@@ -26,6 +27,8 @@ priv const USAGE: str = """
       id                                           identify the exact bytes on stdin
       graph                                        print the declared graph as JSON
       add_dependency BASE TARGET DEPENDENCY GRANT  add a dependency that the file GRANT allows
+      diff OLD NEW [--json]                        show which declarations differ between two manifests
+      owners FILE PATH [--json]                    show which targets of FILE declare PATH, and where
       impact FILE                                  check the obligation on stdin against FILE
       merge BASE LEFT RIGHT MERGED                 replay the two obligations on stdin on a merge
       demo                                         check the claim of examples/diamond.json
@@ -84,6 +87,20 @@ priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails 
             let edit = sangulum_build.proof.Edit { op: operation.clone(), target: operands[1].clone(), dependency: operands[2].clone() }
             Answer { output: sangulum_build.changes.apply(read_input()?, operands[0], edit, grant)? }
         },
+        "diff" => {
+            let is_json = take_json(mut operands)
+            expect_operands(operation, operands, ["OLD", "NEW"])?
+            let found = sangulum_build.changes.compare(read_file(operands[0])?, read_file(operands[1])?)?
+            let output = if is_json { "${std.json.encode(found)}\n" } else { sangulum_build.changes.show_comparison(found) }
+            Answer { output, status: if found.equal { 0 } else { 1 } }
+        },
+        "owners" => {
+            let is_json = take_json(mut operands)
+            expect_operands(operation, operands, ["FILE", "PATH"])?
+            let found = sangulum_build.changes.find_owners(read_file(operands[0])?, operands[0], operands[1])?
+            let output = if is_json { "${std.json.encode(found)}\n" } else { sangulum_build.changes.show_owners(found) }
+            Answer { output, status: if found.owners.is_empty() { 1 } else { 0 } }
+        },
         "impact" => {
             expect_operands(operation, operands, ["FILE"])?
             let manifest = sangulum_build.changes.read_manifest(read_file(operands[0])?)?
@@ -133,6 +150,13 @@ priv fn usage(message: str) -> sangulum_build.Problem { sangulum_build.problem("
 priv fn expect_operands(operation: str, operands: Vec<str>, names: Vec<str>) fails { sangulum_build.Problem } {
     if operands.len() < names.len() { fail usage("operation `$operation` needs ${names[operands.len()]}") }
     if operands.len() > names.len() { fail usage("unexpected operand `${operands[names.len()]}`") }
+}
+
+/// Removes `--json` from the end of `operands`.
+priv fn take_json(mut operands: Vec<str>) -> bool {
+    if operands.is_empty() || operands[operands.len() - 1] != "--json" { return false }
+    let _ = operands.pop() ?? ""
+    true
 }
 
 priv fn read_input() -> str needs { std.sys.Stdio } fails { sangulum_build.Problem } {

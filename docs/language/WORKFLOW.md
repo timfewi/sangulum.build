@@ -44,6 +44,38 @@ Only `plan` and `verify` look at the files themselves and refuse
 A list stands on one line if it fits into 100 bytes and has no comment, otherwise
 each entry has its own. `graph` prints names, inputs and dependencies as JSON.
 
+## Compare two manifests
+
+```sh
+git show HEAD:BUILD.sangulum > "$old"
+"$tool" diff "$old" BUILD.sangulum
+"$tool" owners "$old" src/parser_tests.blood
+```
+
+`diff` shows which declarations differ and ignores layout, comments and the order of entries.
+It knows every field of a target and the list `excluded`.
+
+```text
+changed target compiler
+  - inputs src/parser_tests.blood
+  + inputs src/syntax_tests.blood
+  - tests src/parser_tests.blood
+no target runs src/syntax_tests.blood
+```
+
+A moved file is one removed and one added entry, because names alone do not prove a move. The
+last lines name inputs that look like a test but that no target selects, unless the old
+manifest had the same gap. Such a file never runs, which can be intended.
+
+`owners` names the targets that declare exactly this path, its role (`input`, `test` or `output`) and
+every place that has to change if the file moves. If an entry of `excluded`
+covers the path, it names that entry. For a deleted file, ask the manifest from before the deletion.
+
+With `--json` as the last operand both print one JSON object with `schema_version` 1. `diff` exits with 0 if
+the manifests declare the same and with 1 if they differ. `owners` exits with 1 if no target declares the
+path. A manifest with a fault in its text or its graph is an error in both, never an empty answer. Neither
+looks at the files themselves, so only `plan` finds a missing or undeclared one.
+
 ## Replay two branches
 
 ```sh

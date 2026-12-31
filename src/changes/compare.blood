@@ -1,0 +1,286 @@
+/// Answers what differs between two manifests and which target owns a file. Only declarations count: layout,
+/// comments and the order of entries do not, and nothing here looks at the files themselves.
+namespace sangulum_build.changes
+
+/// What one field has on one side only, sorted. A field with a single value has one entry, and an omitted one
+/// has none.
+@derive(Eq, Show, std.Json)
+pub struct FieldChange {
+    pub field: str,
+    pub removed: Vec<str>,
+    pub added: Vec<str>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum TargetStatus {
+    Added
+    Removed
+    Changed
+}
+
+priv fn TargetStatus.word(status: TargetStatus) -> str {
+    match status { .Added => "added", .Removed => "removed", .Changed => "changed" }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TargetChange {
+    pub target: str,
+    pub status: TargetStatus,
+    pub changes: Vec<FieldChange>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Comparison {
+    pub schema_version: u64 = 1,
+    pub operation: str = "diff",
+    pub equal: bool,
+    /// The targets that differ, sorted by name.
+    pub targets: Vec<TargetChange>,
+    /// The change of the list `excluded`, which belongs to no target.
+    pub excluded: FieldChange,
+    /// Inputs with the name of a test that no target selects, unless that was so before. Such a test never runs,
+    /// which can be intended.
+    pub unselected_tests: Vec<str>,
+}
+
+/// Where a value stands. Lines and columns count from 1.
+@derive(Eq, Show, std.Json)
+pub struct Place {
+    /// The manifest as the caller names it.
+    pub file: str,
+    pub field: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum FileRole {
+    Input
+    /// An input that is also selected as a test.
+    Test
+    Output
+}
+
+priv fn FileRole.word(role: FileRole) -> str {
+    match role { .Input => "input", .Test => "test", .Output => "output" }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Owner {
+    pub target: str,
+    pub role: FileRole,
+    /// Every entry that has to change if the file moves.
+    pub places: Vec<Place>,
+}
+
+/// An entry of `excluded` that covers a path: the path itself or a directory above it.
+@derive(Eq, Show, std.Json)
+pub struct Cover {
+    pub entry: str,
+    pub place: Place,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Ownership {
+    pub schema_version: u64 = 1,
+    pub operation: str = "owners",
+    pub path: str,
+    /// The targets that declare exactly this path, sorted by name.
+    pub owners: Vec<Owner>,
+    @std.Json(omit_empty)
+    pub excluded: Vec<Cover>,
+}
+
+/// Compares two manifests that could both be planned. A moved file is one removed and one added entry, because
+/// names alone do not prove a move.
+pub fn compare(before: str, after: str) -> Comparison fails { sangulum_build.Problem } {
+    let old = read_side("old", before)?
+    let new = read_side("new", after)?
+    let targets: Vec<TargetChange> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    // Both lists are sorted by name.
+    while i < old.targets.len() || j < new.targets.len() {
+        let is_removed = j == new.targets.len() || i < old.targets.len() && old.targets[i].name < new.targets[j].name
+        let is_added = !is_removed && (i == old.targets.len() || new.targets[j].name < old.targets[i].name)
+        let left: Option<sangulum_build.manifest.Target> = if is_added { .None } else { .Some(old.targets[i].clone()) }
+        let right: Option<sangulum_build.manifest.Target> = if is_removed { .None } else { .Some(new.targets[j].clone()) }
+        if !is_added { i += 1 }
+        if !is_removed { j += 1 }
+        if compare_target(left, right) is .Some(found) { targets.push(found) }
+    }
+    let excluded = compare_field("excluded", old.excluded, new.excluded)
+    let unselected_tests = compare_field("", unselected(old), unselected(new)).added
+    Comparison { equal: targets.is_empty() && !is_change(excluded), targets, excluded, unselected_tests }
+}
+
+/// Which targets declare `path` in `source`, and where. `name` is the path of that manifest.
+pub fn find_owners(source: str, name: str, path: str) -> Ownership fails { sangulum_build.Problem } {
+    if sangulum_build.manifest.path_fault(path) is .Some(reason) {
+        fail sangulum_build.problem("invalid_input", "path ${sangulum_build.language.quote(path)} $reason")
+    }
+    read_plannable(source)?
+    let bytes = std.bytes.of_str(source)
+    let file = sangulum_build.manifest.read_source(bytes)?
+    let owners: Vec<Owner> = []
+    for target in file.targets {
+        let places: Vec<Place> = []
+        let role: FileRole = .Input
+        for (field, items) in [("inputs", target.inputs.items.clone()), ("tests", target.tests.items.clone()), ("outputs", target.outputs.items.clone())] {
+            for item in items {
+                if item.value != path { continue }
+                places.push(place_of(bytes, name, field, item.start))
+                if field == "tests" { role = .Test }
+                if field == "outputs" { role = .Output }
+            }
+        }
+        if !places.is_empty() { owners.push(Owner { target: target.name.value.clone(), role, places }) }
+    }
+    owners.sort_by { a, b => a.target.cmp(b.target) }
+    let excluded: Vec<Cover> = []
+    if file.excluded is .Some(found) {
+        for item in found.list.items {
+            if item.value == path || std.path.is_under_in(.Posix, path, item.value) {
+                excluded.push(Cover { entry: item.value.clone(), place: place_of(bytes, name, "excluded", item.start) })
+            }
+        }
+    }
+    Ownership { path: path.clone(), owners, excluded }
+}
+
+/// Writes a comparison for people, one line for each entry. Nothing if both manifests declare the same.
+pub fn show_comparison(found: Comparison) -> str {
+    let out = ""
+    for target in found.targets {
+        out.push("${target.status.word()} target ${target.target}\n")
+        for change in target.changes { push_change(mut out, change) }
+    }
+    if is_change(found.excluded) {
+        out.push("changed list excluded\n")
+        push_change(mut out, found.excluded)
+    }
+    for file in found.unselected_tests { out.push("no target runs $file\n") }
+    out
+}
+
+/// Writes the owners of a path with links to every place.
+pub fn show_owners(found: Ownership) -> str {
+    let out = ""
+    for owner in found.owners {
+        out.push("${owner.target}: ${owner.role.word()}\n")
+        for place in owner.places { push_place(mut out, place) }
+    }
+    for cover in found.excluded {
+        out.push("excluded by ${sangulum_build.language.quote(cover.entry)}\n")
+        push_place(mut out, cover.place)
+    }
+    if out.is_empty() { out.push("no target declares ${sangulum_build.language.quote(found.path)}\n") }
+    out
+}
+
+priv fn push_place(mut out: str, place: Place) {
+    out.push("  ${sangulum_build.language.escape_controls(place.file)}:${place.line}:${place.column}: ${place.field}\n")
+}
+
+/// Reads one of two manifests. An error says which one it is about, because both have the same name.
+priv fn read_side(side: str, source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    read_plannable(source) catch {
+        sangulum_build.Problem { code, message } => fail sangulum_build.problem(code, "$side manifest: $message"),
+    }
+}
+
+/// Accepts what `plan` accepts before it looks at files.
+priv fn read_plannable(source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    let manifest = sangulum_build.manifest.parse(std.bytes.of_str(source))?
+    sangulum_build.graph.resolve(manifest.clone())?
+    manifest
+}
+
+priv fn place_of(source: [u8], name: str, field: str, at: u64) -> Place {
+    let (line, column) = sangulum_build.language.position(source, at)
+    Place { file: name.clone(), field: field.clone(), line, column }
+}
+
+/// One of the sides is there. Nothing if both declare the same.
+priv fn compare_target(before: Option<sangulum_build.manifest.Target>, after: Option<sangulum_build.manifest.Target>) -> Option<TargetChange> {
+    let old = fields_of(before)
+    let new = fields_of(after)
+    let changes: Vec<FieldChange> = []
+    for i in 0..old.len() {
+        let change = compare_field(old[i].0, old[i].1, new[i].1)
+        if is_change(change) { changes.push(change) }
+    }
+    if changes.is_empty() { return .None }
+    let (name, status) = match (before, after) {
+        (.Some(target), .Some(_)) => (target.name.clone(), TargetStatus.Changed),
+        (.Some(target), .None) => (target.name.clone(), TargetStatus.Removed),
+        (.None, .Some(target)) => (target.name.clone(), TargetStatus.Added),
+        (.None, .None) => return .None,
+    }
+    .Some(TargetChange { target: name, status, changes })
+}
+
+/// Every field of a target as a sorted list, in the order of the manifest. All are empty without a target.
+priv fn fields_of(found: Option<sangulum_build.manifest.Target>) -> Vec<(str, Vec<str>)> {
+    let .Some(target) = found else {
+        return ["rule", "profile", "native", "entry", "inputs", "tests", "outputs", "needs"].to_vec().map { field => (field.clone(), []) }
+    }
+    [
+        ("rule", [sangulum_build.rules.name(target.rule, target.role)]),
+        // Without a profile a target has `dev`.
+        ("profile", if target.profile == .Release { ["release"] } else { [] }),
+        ("native", target.native.names()),
+        ("entry", if target.entry.is_empty() { [] } else { [target.entry.clone()] }),
+        ("inputs", target.inputs.clone()),
+        ("tests", target.tests.clone()),
+        ("outputs", target.outputs.clone()),
+        ("needs", target.deps.clone()),
+    ]
+}
+
+/// The inputs whose name says that they hold tests but that no target selects, sorted. A library can own a test
+/// that another target selects.
+priv fn unselected(manifest: sangulum_build.manifest.Manifest) -> Vec<str> {
+    let selected: Set<str> = Set.new()
+    for target in manifest.targets {
+        for file in target.tests { let _ = selected.insert(file.clone()) }
+    }
+    let files: Vec<str> = []
+    for target in manifest.targets {
+        for input in target.inputs {
+            if sangulum_build.rules.is_test_name(target.rule, input) && selected.insert(input.clone()) { files.push(input.clone()) }
+        }
+    }
+    files.sort()
+    files
+}
+
+/// Compares two sorted lists without duplicates.
+priv fn compare_field(field: str, before: Vec<str>, after: Vec<str>) -> FieldChange {
+    let removed: Vec<str> = []
+    let added: Vec<str> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < before.len() || j < after.len() {
+        if j == after.len() || i < before.len() && before[i] < after[j] {
+            removed.push(before[i].clone())
+            i += 1
+        } else if i == before.len() || after[j] < before[i] {
+            added.push(after[j].clone())
+            j += 1
+        } else {
+            i += 1
+            j += 1
+        }
+    }
+    FieldChange { field: field.clone(), removed, added }
+}
+
+priv fn is_change(change: FieldChange) -> bool { !change.removed.is_empty() || !change.added.is_empty() }
+
+priv fn push_change(mut out: str, change: FieldChange) {
+    for value in change.removed { out.push("  - ${change.field} ${sangulum_build.language.escape_controls(value)}\n") }
+    for value in change.added { out.push("  + ${change.field} ${sangulum_build.language.escape_controls(value)}\n") }
+}

@@ -1,0 +1,151 @@
+namespace sangulum_build.changes
+
+priv const OLD: str = r#"target app {
+    rule "blood-program"
+    entry "app.main"
+    inputs ["package.blood", "package.lock", "src/app.blood", "src/app_tests.blood", "src/parser_tests.blood"]
+    tests ["src/app_tests.blood", "src/parser_tests.blood"]
+    outputs ["build/app"]
+    needs [core]
+}
+
+target core {
+    rule "go-library"
+    entry "./core"
+    inputs ["core/core.go", "go.mod"]
+    outputs ["build/core.a"]
+    needs []
+}
+
+target suite {
+    rule "go-test"
+    inputs ["core/core_test.go", "go.mod"]
+    tests ["core/core_test.go"]
+    needs [core]
+}
+
+excluded ["docs"]
+"#
+
+priv fn describe(before: str, after: str) -> str fails { sangulum_build.Problem } { show_comparison(compare(before, after)?) }
+
+test "layout, comments and order are no difference" {
+    let written = OLD.replace("    inputs [\"package.blood\", \"package.lock\", \"src/app.blood\"", "    // Moved.\n    inputs [\"src/app.blood\", \"package.lock\", \"package.blood\"")
+        .replace("    rule \"blood-program\"\n", "    rule \"blood-program\"\n    profile \"dev\"\n")
+    assert written.contains("// Moved.") && written.contains("profile \"dev\"")
+    let found = compare(OLD, written)?
+    assert found.equal && found.targets.is_empty()
+    assert show_comparison(found) == ""
+}
+
+test "every field, an added and a removed target are compared by value" {
+    let after = OLD.replace("rule \"blood-program\"", "rule \"blood-program\"\n    profile \"release\"\n    native [\"c\"]").replace("app.main", "app.start")
+        .replace("build/app", "build/tool").replace("needs [core]\n}\n\ntarget core", "needs []\n}\n\ntarget core").replace("target suite", "target checks")
+        .replace("[\"docs\"]", "[\"docs/old\", \"notes\"]")
+    assert describe(OLD, after)? == r#"changed target app
+  + profile release
+  + native c
+  - entry app.main
+  + entry app.start
+  - outputs build/app
+  + outputs build/tool
+  - needs core
+added target checks
+  + rule go-test
+  + inputs core/core_test.go
+  + inputs go.mod
+  + tests core/core_test.go
+  + needs core
+removed target suite
+  - rule go-test
+  - inputs core/core_test.go
+  - inputs go.mod
+  - tests core/core_test.go
+  - needs core
+changed list excluded
+  - excluded docs
+  + excluded docs/old
+  + excluded notes
+"#
+    let reverse = compare(after, OLD)?
+    for i in 0..reverse.targets.len() {
+        let forward = compare(OLD, after)?.targets[i]
+        for j in 0..forward.changes.len() {
+            assert reverse.targets[i].changes[j].added == forward.changes[j].removed
+            assert reverse.targets[i].changes[j].removed == forward.changes[j].added
+        }
+    }
+}
+
+test "a test that no target selects any more shows up" {
+    let blood = OLD.replace("tests [\"src/app_tests.blood\", \"src/parser_tests.blood\"]", "tests [\"src/app_tests.blood\"]")
+    assert describe(OLD, blood)? == "changed target app\n  - tests src/parser_tests.blood\nno target runs src/parser_tests.blood\n"
+    // It stays silent about what was so before.
+    assert !describe(blood, blood.replace("app.main", "app.start"))?.contains("no target runs")
+    assert describe(blood, OLD)? == "changed target app\n  + tests src/parser_tests.blood\n"
+    // Go runs every test of a package, so a manifest that leaves one out is a fault already.
+    let go = OLD.replace("inputs [\"core/core.go\"", "inputs [\"core/core.go\", \"core/new_test.go\"")
+    let fault = (try compare(OLD, go)).err()
+    assert fault is .Some(problem) && problem.message.ends_with("list `core/new_test.go` in `tests` as well")
+    // A library can own the test that another target selects.
+    let library = r#"
+target lib {
+    rule "blood-library"
+    inputs ["package.blood", "package.lock", "src/lib.blood", "src/lib_tests.blood"]
+    needs []
+}
+"#
+    let suite = library.replace("target lib", "target lib-suite").replace("blood-library", "blood-test")
+        .replace("needs []", "tests [\"src/lib_tests.blood\"]\n    needs [lib]")
+    assert !describe(OLD, "$OLD$library$suite")?.contains("no target runs")
+    assert describe("$OLD$library$suite", "$OLD$library")?.ends_with("  - needs lib\nno target runs src/lib_tests.blood\n")
+    assert describe(OLD, "$OLD$library")?.ends_with("  + inputs src/lib_tests.blood\nno target runs src/lib_tests.blood\n")
+}
+
+test "a moved file is a removal and an addition" {
+    let after = OLD.replace("src/app.blood", "src/new/app.blood")
+    assert describe(OLD, after)? == "changed target app\n  - inputs src/app.blood\n  + inputs src/new/app.blood\n"
+}
+
+/// The owners of `path` in `OLD` for people. The manifest has this name.
+priv fn owners(name: str, path: str) -> str fails { sangulum_build.Problem } { show_owners(find_owners(OLD, name, path)?) }
+
+test "owners have a role and every place that names the file" {
+    assert owners("BUILD.sangulum", "src/app_tests.blood")? == "app: test\n  BUILD.sangulum:4:63: inputs\n  BUILD.sangulum:5:12: tests\n"
+    // A copy of an old version can have any name.
+    assert owners("/tmp/old.txt", "go.mod")? == "core: input\n  /tmp/old.txt:13:29: inputs\nsuite: input\n  /tmp/old.txt:20:34: inputs\n"
+    assert owners("old", "build/core.a")? == "core: output\n  old:14:14: outputs\n"
+    let absent = find_owners(OLD, "old", "src")?
+    assert absent.owners.is_empty() && absent.excluded.is_empty()
+    assert show_owners(absent) == "no target declares `src`\n"
+}
+
+test "an excluded path names the entry that covers it" {
+    assert owners("old", "docs")? == "excluded by `docs`\n  old:25:11: excluded\n"
+    assert owners("old", "docs/guide.md")? == "excluded by `docs`\n  old:25:11: excluded\n"
+    assert owners("old", "docs-old")? == "no target declares `docs-old`\n"
+    let found = find_owners(OLD, "old", "docs/guide.md")?
+    assert found.owners.is_empty()
+    assert std.json.encode(found.excluded) == "[{\"entry\":\"docs\",\"place\":{\"file\":\"old\",\"field\":\"excluded\",\"line\":25,\"column\":11}}]"
+}
+
+test "a manifest that could not be planned is no empty answer" {
+    let cases: Vec<(str, str)> = [
+        (OLD[..200].clone(), "invalid_manifest"),
+        ("", "invalid_manifest"),
+        (OLD.replace("needs [core]", "needs [missing]"), "missing_dependency"),
+        (OLD.replace("needs []", "needs [suite]"), "cycle"),
+    ]
+    for (broken, code) in cases {
+        let .Err(old) = try compare(broken, OLD) else { assert false; return }
+        assert old.message.starts_with("old manifest: ")
+        let .Err(new) = try compare(OLD, broken) else { assert false; return }
+        assert new.message.starts_with("new manifest: ") && new.code == old.code
+        let .Err(owner) = try find_owners(broken, "old", "src/app.blood") else { assert false; return }
+        assert owner.code == old.code
+        assert old.code == code
+    }
+    for path in ["", "/src", "../src", "src/./app.blood"] {
+        assert (try find_owners(OLD, "old", path)).err().map { move problem => problem.code } == .Some("invalid_input")
+    }
+}
