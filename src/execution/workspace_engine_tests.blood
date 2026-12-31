@@ -1320,7 +1320,7 @@ test "a command has exactly the environment of the recipe" {
                 match source {
                     .ToolPath => assert Option.Some(value.clone()) == std.sys.Env.var("SANGULUM_BLOOD_V1_PATH"),
                     .Compiler => assert Option.Some(value.clone()) == std.sys.Env.var("BLOOD_CC"),
-                    .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .Workspace => assert false,
+                    .GoCache | .NativeFlags | .AssemblerFlags | .CCache | .CrateCache | .CrateKey | .Workspace => assert false,
                     .Home | .Engine => assert value.starts_with("$home/runs/"),
                     .BloodCache => assert if is_pinned { value == "$home/blood-cache" } else { value.starts_with("$home/runs/") },
                     .Workers => assert value == "2",

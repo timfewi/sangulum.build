@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.0.15
+Sangulum Build 0.0.16
 Build and test exactly what a change affects.
 
 Usage
@@ -491,7 +491,7 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
-| `SANGULUM_RUST_V1_PATH`       | Colon-separated absolute directories for `cargo` and `rustc` themselves, not the ones of `rustup`        |
+| `SANGULUM_RUST_V1_PATH`       | Like this for `cargo` and `rustc`, not the ones of `rustup`, and for `find`, `xargs`, `grep` and `sed`   |
 | `SANGULUM_C_V1_PATH`          | For C, C++, Rust and `native`, directories with `sh`, `env`, `ar`, coreutils and util-linux `setpriv`    |
 | `SANGULUM_CC`                 | For C, C++, Rust and Go with `c`, absolute path to the C compiler driver                                 |
 | `SANGULUM_CXX`                | For C++, absolute path to the C++ compiler driver                                                        |

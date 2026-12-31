@@ -332,7 +332,7 @@ test "cache, job and output directories cannot contain a project or its Git meta
     provide { Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
-        for name in ["index", "objects", "jobs", "outputs", "blood-cache", "go-cache", "cgo-cache", "ccache", "incremental"] {
+        for name in ["index", "objects", "jobs", "outputs", "blood-cache", "go-cache", "cgo-cache", "ccache", "rust-cache", "incremental"] {
             let home = temp.join("state-$name")?
             let project = "$home/$name/project"
             write(project, "input", "source")?

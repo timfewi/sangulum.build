@@ -172,7 +172,8 @@ Paths in the manifest are relative to the project directory, those in a
 [file list](#tests-and-file-lists) to the directory of the list. They separate directories with `/`.
 Absolute paths, `.` and `..`, empty parts as in `src//core.blood` or `src/`,
 backslashes, control characters and a leading `-` are errors. In C and C++ targets, sources and
-outputs cannot start with `@` either, because the compiler reads its options from such a file.
+outputs cannot start with `@` either, because the compiler reads its options from such a file. The
+path of a Rust source or a `Cargo.toml` cannot contain a double quote.
 
 An output must not be the manifest, one of its lists or an input of any target. It also must not lie
 below one of them, nor be a directory that holds one. Whole names count: `build/a`
@@ -256,7 +257,7 @@ in these points:
 | C sources | `native ["c"]` | Always | `native ["c"]` | Always, through a build script |
 | SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | `native ["sqlite3"]` |
 | [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C | Yes |
-| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | None yet for crates, `ccache` for C |
+| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | [Compiled crates](reuse.md#compiled-rust-crates), and `ccache` for C |
 
 ## Libraries and standalone tests
 

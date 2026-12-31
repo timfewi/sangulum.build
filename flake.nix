@@ -131,6 +131,9 @@
           SANGULUM_RUST_V1_PATH = pkgs.lib.makeBinPath [
             pkgs.cargo
             pkgs.rustc
+            pkgs.findutils
+            pkgs.gnugrep
+            pkgs.gnused
           ];
           SANGULUM_C_V1_PATH = pkgs.lib.makeBinPath [
             cachedCC

@@ -150,7 +150,8 @@ test "packages with the same name do not share their test programs" {
         let temp = std.test.TempDir.with_prefix("sangulum-rust")?
         defer std.test.TempDir.close_quiet(move temp)
         let project = temp.join("project")?
-        let home = temp.join("state")?
+        // Cargo splits some settings at spaces, and its messages have the other characters around paths.
+        let home = temp.join("state, of {this} [test]")?
         for (dir, result) in [("a", "assert!(true)"), ("b", "assert!(false)")] {
             sangulum_build.workspace.write(project, "$dir/Cargo.toml", "[package]\nname = \"same\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")?
             sangulum_build.workspace.write(project, "$dir/Cargo.lock", "version = 4\n\n[[package]]\nname = \"same\"\nversion = \"0.1.0\"\n")?
@@ -200,6 +201,246 @@ target suite {
             let report = verify_target(project, "suite")?
             assert report.failures() == ["suite:test"]
             assert step_of(report, "suite:test")?.tests == .Some(.Some(Counters { executed: 2, passed: 1, failed: 1, cached: 0 }))
+        }
+    }
+}
+
+/// The crates in the cache below `home`, with the times at which somebody last used and wrote each one.
+priv fn kept_crates(home: str) -> Map<str, (i64, i64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Map<str, (i64, i64)> = Map.new()
+    for item in std.sys.Fs.list("$home/rust-cache")? {
+        let entry = "$home/rust-cache/${item.name}"
+        found.insert(item.name.clone(), (std.sys.Fs.lstat(entry)?.modified.ns, std.sys.Fs.lstat("$entry/seal")?.modified.ns))
+    }
+    found
+}
+
+/// How many crates `after` has that `before` did not have, and how many of the old ones somebody only used or wrote again.
+priv fn changes(before: Map<str, (i64, i64)>, after: Map<str, (i64, i64)>) -> (u64, u64, u64) {
+    let (added, used, replaced): (u64, u64, u64) = (0, 0, 0)
+    for name in after.keys_view() {
+        let new = after.get_cloned(name)
+        match before.get_cloned(name) {
+            .None => added += 1,
+            .Some(old) => if new is .Some(now) && now.1 != old.1 { replaced += 1 } else if new != .Some(old) { used += 1 },
+        }
+    }
+    (added, used, replaced)
+}
+
+/// Adds an entry that is too large and that nobody used for a while, so the next request has to remove it.
+priv fn add_large_crate(home: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.create_dir_mode("$home/rust-cache/old", 0o700)?
+    for words in [["truncate", "--size=3G", "$home/rust-cache/old/large"].to_vec(), ["touch", "--date=1 hour ago", "$home/rust-cache/old"].to_vec()] {
+        let command = std.sys.command(words[0])
+        for word in words.slice(1, words.len()) { std.sys.arg(mut command, word) }
+        let _ = std.sys.Process.run(command)?
+    }
+}
+
+@timeout(ms: 85000)
+test "Rust keeps compiled crates for other workspaces and compiles again whatever something else could change" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let package = "version = \"0.1.0\"\nedition = \"2024\"\n"
+        let files = [
+            ("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"macros\", \"part\"]\n"),
+            ("Cargo.lock", "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"macros\",\n \"part\",\n]\n\n[[package]]\nname = \"macros\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"part\"\nversion = \"0.1.0\"\n"),
+            ("app/Cargo.toml", "[package]\nname = \"app\"\n$package\n[dependencies]\nmacros = { path = \"../macros\" }\npart = { path = \"../part\" }\n"),
+            // Nothing tells the compiler that a macro reads other files.
+            ("app/src/main.rs", "fn main() { println!(\"{} {}{}\", macros::text!(\"shared.txt\"), part::value(), part::ITEM); }\n"),
+            ("app/tests/foreign.rs", "#[test]\nfn reads_a_source() { assert!(macros::text!(\"value.rs\").len() == 1); }\n"),
+            // These paths exist only as long as the command runs.
+            ("app/tests/place.rs", "#[test]\nfn finds_itself() { assert!(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"tests/place.rs\").exists()); }\n#[test]\nfn finds_home() { assert!(std::path::Path::new(env!(\"HOME\")).is_dir()); }\n"),
+            ("macros/Cargo.toml", "[package]\nname = \"macros\"\n$package\n[lib]\nproc-macro = true\n"),
+            ("macros/src/lib.rs", "#[proc_macro]\npub fn text(name: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    format!(\"{:?}\", std::fs::read_to_string(dir + \"/../\" + name.to_string().trim_matches('\"')).unwrap()).parse().unwrap()\n}\n"),
+            ("shared.txt", "first"),
+            ("part/Cargo.toml", "[package]\nname = \"part\"\n$package"),
+            // The compiler gets the directory with integration tests that only the command for tests has.
+            ("part/build.rs", "fn main() {\n    let value = std::fs::read_to_string(\"../value.rs\").unwrap();\n    std::fs::write(format!(\"{}/value.rs\", std::env::var(\"OUT_DIR\").unwrap()), value).unwrap();\n    println!(\"cargo:rustc-link-search=native={}/app\", std::env::current_dir().unwrap().parent().unwrap().display());\n    println!(\"cargo:rustc-env=item={}\", std::fs::read_to_string(\"../item.rs\").unwrap());\n}\n"),
+            ("part/src/lib.rs", "pub const ITEM: &str = env!(\"item\");\npub fn value() -> u32 { include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\")) }\n#[test]\nfn is_positive() { assert!(value() > 0); }\n"),
+            ("value.rs", "1"),
+            // The script around the compiler has a variable of the same name.
+            ("item.rs", "!"),
+            ("BUILD.sangulum", r#"target app {
+    rule "rust-program"
+    entry "app/src/main.rs"
+    inputs ["Cargo.lock", "Cargo.toml", "app/Cargo.toml", "app/src/main.rs", test "app/tests/foreign.rs", test "app/tests/place.rs", "item.rs",
+            "macros/Cargo.toml", "macros/src/lib.rs", "part/Cargo.toml", "part/build.rs", test "part/src/lib.rs", "shared.txt", "value.rs"]
+    outputs ["build/hello"]
+    needs []
+}
+"#),
+        ]
+        for (path, text) in files { sangulum_build.workspace.write(project, path, text)? }
+        sangulum_build.workspace.commit(project)?
+        for dir in [home.clone(), "$home/rust-cache"] { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+        add_large_crate(home)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "app", .Some("first"))?.failures().is_empty()
+            assert output_of(home, "first")? == "first 1!\n"
+            // The macro, the build script, the library, its tests and the program, but not the tests of the program: one
+            // asks for a path, and the macro reads a source of another package for the other one.
+            let kept = kept_crates(home)?
+            assert kept.len() == 5
+
+            // Another place, and the workspace of the first run is gone.
+            let copy = temp.join("copy")?
+            std.sys.Fs.rename(project, copy)?
+            add_large_crate(home)?
+            assert verify_target(copy, "app")?.failures().is_empty()
+            let used = kept_crates(home)?
+            assert changes(kept, used) == (0, 5, 0)
+
+            // Only the text that the build script writes is another one, for the library and what uses it.
+            sangulum_build.workspace.write(copy, "value.rs", "2")?
+            assert verify_target(copy, "app", .Some("second"))?.failures().is_empty()
+            assert output_of(home, "second")? == "first 2!\n"
+            let written = kept_crates(home)?
+            assert changes(used, written) == (3, 2, 0)
+            // The same for a variable that the build script sets.
+            sangulum_build.workspace.write(copy, "item.rs", "?")?
+            assert verify_target(copy, "app", .Some("variable"))?.failures().is_empty()
+            assert output_of(home, "variable")? == "first 2?\n"
+            let generated = kept_crates(home)?
+            assert changes(written, generated) == (3, 2, 0)
+
+            // An edit of a source reaches one crate, and one of any other file each crate of the project.
+            replace_text(copy, "app/src/main.rs", "{} {}", "{}, {}")?
+            assert verify_target(copy, "app", .Some("third"))?.failures().is_empty()
+            assert output_of(home, "third")? == "first, 2?\n"
+            let edited = kept_crates(home)?
+            assert changes(generated, edited) == (1, 4, 0)
+            sangulum_build.workspace.write(copy, "shared.txt", "second")?
+            assert verify_target(copy, "app", .Some("fourth"))?.failures().is_empty()
+            assert output_of(home, "fourth")? == "second, 2?\n"
+            let all = kept_crates(home)?
+            assert changes(edited, all) == (5, 0, 0)
+
+            // A damaged entry is never used and gets replaced: a program that nobody may start, a file in its place, a list
+            // that is too short and files with another content, also in a directory without the right to change it.
+            let damaged: Vec<str> = []
+            for name in all.keys_view() {
+                if edited.contains(name) { continue }
+                let entry = "$home/rust-cache/$name"
+                let sums = std.sys.Fs.read_text("$entry/sums")?.lines()
+                let has_program = std.sys.Fs.read_text("$entry/files")?.contains("x out/")
+                let kind = if has_program && !damaged.contains("program") { "program" } else if !damaged.contains("place") { "place" } else if !damaged.contains("list") { "list" } else { "content" }
+                match kind {
+                    "program" => {},
+                    "place" => {
+                        std.sys.Fs.remove_tree(entry)?
+                        std.sys.write_text(entry, "damaged")?
+                    },
+                    "list" => std.sys.write_text("$entry/sums", "${sums[0]}\n")?,
+                    _ => {
+                        let first = sums.filter({ line => line.contains(" out/") && !line.ends_with(".d") })[0].clone()
+                        std.sys.write_text("$entry/${first.split("  ")[1]}", "damaged")?
+                    },
+                }
+                if kind is "program" | "content" {
+                    let command = std.sys.command("chmod")
+                    for word in ["-R", if kind == "program" { "a-x,u+X" } else { "a-w" }, "$entry/out"] { std.sys.arg(mut command, word) }
+                    let _ = std.sys.Process.run(command)?
+                }
+                damaged.push(kind)
+            }
+            assert damaged.len() == 5 && damaged.contains("program")
+            std.sys.Fs.remove_tree("$home/index")?
+            assert verify_target(copy, "app", .Some("fifth"))?.failures().is_empty()
+            assert output_of(home, "fifth")? == "second, 2?\n"
+            let repaired = kept_crates(home)?
+            assert repaired.len() == all.len() && changes(all, repaired) == (0, 0, 5)
+
+            // A link that a build script made could lead elsewhere the next time, so only the script itself is kept.
+            replace_text(copy, "part/build.rs", "fn main() {", "fn main() {\n    std::os::unix::fs::symlink(\"value.rs\", format!(\"{}/link\", std::env::var(\"OUT_DIR\").unwrap())).unwrap();")?
+            assert verify_target(copy, "app", .Some("sixth"))?.failures().is_empty()
+            assert output_of(home, "sixth")? == "second, 2?\n"
+            let linked = kept_crates(home)?
+            assert changes(repaired, linked) == (1, 1, 0)
+        }
+    }
+}
+
+/// Writes a program that prints `text`.
+priv fn compile_program(project: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text("$project.c", "#include <stdio.h>\nint main(void) { fputs(\"$text\", stdout); }\n")?
+    let command = std.sys.command("clang")
+    for word in ["$project.c", "-o", "$project/vendor/tool/run"] { std.sys.arg(mut command, word) }
+    let _ = std.sys.Process.run(command)?
+}
+
+@timeout(ms: 80000)
+test "Rust compiles a crate again without a restriction if a macro runs a program or writes a file" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for (path, text) in [
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nmacros = { path = \"macros\" }\n"),
+            ("Cargo.lock", "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"macros\",\n]\n\n[[package]]\nname = \"macros\"\nversion = \"0.1.0\"\n"),
+            ("src/main.rs", "fn main() { print!(\"{}\", macros::run!()); }\n#[test]\nfn counts() { assert_eq!(1 + 1, 2); }\n"),
+            ("macros/Cargo.toml", "[package]\nname = \"macros\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n"),
+            ("macros/src/lib.rs", r#"use proc_macro::TokenStream;
+#[proc_macro]
+pub fn run(_: TokenStream) -> TokenStream {
+    let program = std::env::var("OUT_DIR").unwrap() + "/../program";
+    let output = std::process::Command::new(program).output().unwrap();
+    format!("{:?}", String::from_utf8(output.stdout).unwrap()).parse().unwrap()
+}
+#[proc_macro]
+pub fn write(_: TokenStream) -> TokenStream {
+    let result = std::fs::File::create_new(std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/left");
+    format!("{:?}", if result.is_ok() { "written" } else { "refused" }).parse().unwrap()
+}
+"#),
+            ("build.rs", r#"use std::os::unix::fs::PermissionsExt;
+fn main() {
+    let program = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("../program");
+    std::fs::copy("vendor/tool/run", &program).unwrap();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+"#),
+            ("vendor/tool/.cargo-checksum.json", "{\"files\":{}}"),
+            ("BUILD.sangulum", r#"target app {
+    rule "rust-program"
+    entry "src/main.rs"
+    inputs [
+        "Cargo.lock", "Cargo.toml", "build.rs", "macros/Cargo.toml", "macros/src/lib.rs", test "src/main.rs",
+        "vendor/tool/.cargo-checksum.json", "vendor/tool/run",
+    ]
+    outputs ["build/hello"]
+    needs []
+}
+"#),
+        ] { sangulum_build.workspace.write(project, path, text)? }
+        compile_program(project, "first")?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            // Nothing in the key of the program tells what the build script put beside its directory.
+            assert verify_target(project, "app", .Some("first"))?.failures().is_empty()
+            let first = kept_crates(home)?
+            assert first.len() == 2 && output_of(home, "first")? == "first"
+            compile_program(project, "second")?
+            assert verify_target(project, "app", .Some("second"))?.failures().is_empty()
+            assert output_of(home, "second")? == "second"
+
+            // A macro that goes on without its file has the same result every time, so the program and its test are kept.
+            replace_text(project, "src/main.rs", "macros::run!()", "macros::write!()")?
+            assert verify_target(project, "app", .Some("refused"))?.failures().is_empty()
+            assert output_of(home, "refused")? == "refused"
+            let kept = kept_crates(home)?
+            assert kept.len() == 5
+            // The next one needs the file, and it would fail if the first attempt had left one.
+            replace_text(project, "macros/src/lib.rs", "if result.is_ok() { \"written\" } else { \"refused\" }", "result.map(|_| \"written\").unwrap()")?
+            assert verify_target(project, "app", .Some("written"))?.failures().is_empty()
+            assert output_of(home, "written")? == "written"
+            // The build script counts as well, because the package of the macros lies in the one of the program.
+            assert changes(kept, kept_crates(home)?) == (2, 0, 0)
         }
     }
 }

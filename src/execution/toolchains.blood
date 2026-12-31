@@ -39,6 +39,10 @@ priv enum Source {
     GoCache
     /// The private object cache for the C compiler.
     CCache
+    /// The private cache of the Rust rules for compiled crates, or nothing if any tool could change.
+    CrateCache
+    /// Identifies the tools, the environment and the platform for that cache.
+    CrateKey
     /// The threads of one command, which depend on the machine.
     Workers
     /// The current fork. ccache can compare inputs across different forks.
@@ -147,6 +151,7 @@ priv fn c_variables(tools: Tools) -> Vec<(str, Source)> {
 priv fn rust_variables(tools: Tools) -> Vec<(str, Source)> {
     let values = RUST_RECIPE.to_vec()
     add_compiler(mut values, tools)
+    values.append_cloned([("SANGULUM_CRATES", .CrateCache), ("SANGULUM_CRATES_KEY", .CrateKey)])
     if tools.toolset.native.sqlite3 {
         values.push(("CFLAGS", .Fixed("-I${tools.sqlite_include}")))
         values.push(("SQLITE3_INCLUDE_DIR", .Fixed(tools.sqlite_include.clone())))
@@ -243,7 +248,7 @@ priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root
     for (name, source) in variables(tools) {
         let value = find_value(name, source, tools, branch, root, inputs, hashes)?
         // A cache below the temporary directory does not exist yet, and the rule for that directory covers it.
-        let is_kept = (source is .BloodCache | .GoCache | .CCache) && !std.path.is_under_in(.Posix, value, temporary)
+        let is_kept = (source is .BloodCache | .GoCache | .CCache | .CrateCache) && !value.is_empty() && !std.path.is_under_in(.Posix, value, temporary)
         if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
@@ -274,6 +279,11 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
             let temporary = std.path.join(branch.variable("TMPDIR")?, "ccache")
             if tools.identity.is_none() { return temporary }
             private_cache(root, "ccache") ?? temporary
+        },
+        .CrateCache => if tools.identity.is_none() { "" } else { private_cache(root, "rust-cache") ?? "" },
+        .CrateKey => {
+            let .Some(settings) = tools.identity else { return "" }
+            component([component(settings.tools), component(settings.environment), component(settings.platform)])
         },
         .GoCache => {
             let temporary = std.path.join(branch.variable("TMPDIR")?, "go-cache")
