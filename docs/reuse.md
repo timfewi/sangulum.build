@@ -142,6 +142,12 @@ always built again, because the script could ask for a file of the host. As in C
 helps but is no guarantee, and it leaves out macros and build scripts with another name. Compiled crates have
 [a cache of their own](#compiled-rust-crates).
 
+A Java target is eligible if the shell, `env`, the JDK and the Unix tools of its script lie in the immutable Nix
+store. As for every language, so must each directory of the search path, even if no tool comes from it. Its key
+covers every staged path and byte, all these tools and the exact command. An edit of a test or of a file in a
+[directory for tests](manifest.md#java-programs) leaves the archive as it is. Java has no cache for single classes,
+so an edit compiles all sources of the target again.
+
 A target in C or C++ is eligible if the shell, `env`, `ar`, the compilers and SQLite lie in the
 immutable Nix store. Its key covers every staged path and byte, all these tools and the exact command. An
 edit of a test leaves the program as it is.
@@ -155,7 +161,7 @@ the fork's temporary directory. Unverified toolchains get fresh builds and
 temporary compiler state.
 
 On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
-before any command of a target with `native` or in C, C++ or Rust runs. The compiler and
+before any command of a target with `native` or in C, C++, Java or Rust runs. The compiler and
 tests can read the staged workspace, the Nix store, their private temporary and cache
 directories, `/dev/null` and `/dev/urandom`. Blood can also read its own mount table. A test can read `/proc` as well,
 for example to ask about its own process, and sees which other processes run on the host. A build cannot, because its

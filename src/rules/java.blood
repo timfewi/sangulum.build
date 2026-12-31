@@ -1,0 +1,107 @@
+/// Java programs, archives and standalone tests. `javac` knows neither dependencies nor tests, so a target compiles the
+/// sources that it lists together with those of the libraries that it needs, and a test is a class with a `main` of its
+/// own. The rules follow those for C.
+namespace sangulum_build.rules
+
+/// Stands for the script in a plan.
+priv const JAVA_PROGRAM: str = "sangulum-java"
+
+/// Whether `path` lies in a directory for tests, such as `src/test/java` or `tests`. What follows after `main` or `java`
+/// is a package, whatever its name is.
+priv fn is_java_test_path(path: str) -> bool {
+    let parts = path.split("/")
+    for part in parts.slice(0, parts.len() - 1) {
+        if part is "main" | "java" { return false }
+        if part is "test" | "tests" { return true }
+    }
+    false
+}
+
+/// `ScoreTest.java` or `ScoreTests.java`.
+priv fn is_java_test_name(path: str) -> bool { path.ends_with("Test.java") || path.ends_with("Tests.java") }
+
+/// Maven and Gradle write sources of their own to these directories. Below `src` they are packages.
+priv fn is_java_output_dir(path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    name is "target" | "build" && !path.split("/").contains("src")
+}
+
+/// The files that `target` hands to its consumers and to its own output.
+priv fn java_files(target: sangulum_build.manifest.Target) -> Vec<str> {
+    target.inputs.filter { path => !listed(target.tests, path) && !is_java_test_path(path) }
+}
+
+priv fn check_java_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    for item in declared.inputs.items {
+        let label = sangulum_build.language.quote(item.value)
+        if "/${item.value}".ends_with("/module-info.java") {
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "Java targets use no modules, name $label in `excluded` instead")
+        }
+        if item.mark == .Test && !item.value.ends_with(".java") {
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "$label is marked as `test` but is not a `.java` file")
+        }
+    }
+    let sources = java_sources(java_files(target))
+    if declared.entry is .Some(entry) && !listed(sources, entry.value) {
+        let reason = "expected the source of the main class from `inputs`, such as `src/app/Main.java`, not one for tests, found ${sangulum_build.language.quote(entry.value)}"
+        fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
+    }
+    if target.role == .Library && sources.is_empty() {
+        fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "list a `.java` file for the library that is not for tests")
+    }
+    for output in declared.outputs.items {
+        if output.value.ends_with(".jar") { continue }
+        fail sangulum_build.manifest.fault(declared, "outputs", output.start, "${sangulum_build.language.quote(output.value)} must end with `.jar`")
+    }
+}
+
+/// A file cannot be a test that no build has and at the same time a source that the program needs.
+priv fn java_library_fault(target: sangulum_build.manifest.Target, libraries: Vec<sangulum_build.manifest.Target>) -> Option<str> {
+    for library in libraries {
+        let files = java_files(library)
+        for path in target.tests {
+            if !listed(files, path) { continue }
+            let label = sangulum_build.language.quote(path)
+            return .Some("target `${target.name}` marks $label as `test`, but it is a source of the library `${library.name}`. Remove it from one of them")
+        }
+    }
+    .None
+}
+
+/// The `files` that a command reads. An edit of the others leaves its result as it is.
+priv fn java_inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>, libraries: Vec<sangulum_build.manifest.Target>) -> Vec<str> {
+    let read: Set<str> = Set.new()
+    for library in libraries { for path in java_files(library) { let _ = read.insert(path.clone()) } }
+    for path in if kind == .Build { java_files(target) } else { target.inputs.clone() } { let _ = read.insert(path.clone()) }
+    files.filter { path => read.contains(path) }
+}
+
+priv fn java_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, libraries: Vec<sangulum_build.manifest.Target>) -> Vec<str> {
+    let mode = if kind == .Test { "test" } else if target.role == .Program { "program" } else if target.outputs.is_empty() { "check" } else { "library" }
+    let words: Vec<str> = [JAVA_PROGRAM, name(target.rule, target.role), mode.clone(),
+        if kind == .Build { target.outputs.get_cloned(0) ?? "" } else { "" }, target.entry.clone()]
+    let own = if kind == .Build { java_files(target) } else { target.inputs.filter { path => !listed(target.tests, path) } }
+    let shared: Set<str> = Set.new()
+    for library in libraries { for path in java_files(library) { let _ = shared.insert(path.clone()) } }
+    let others = shared.items_view().to_vec().filter { path => !listed(own, path) }
+    others.sort()
+    let extras = own.filter { path => is_java_resource(path) && is_java_test_path(path) }
+    let resources = own.filter { path => is_java_resource(path) && !is_java_test_path(path) }
+    let archives: Vec<str> = own.filter { path => path.ends_with(".jar") }
+    archives.append_move(others.filter { path => path.ends_with(".jar") })
+    archives.sort()
+    let tests: Vec<str> = if kind == .Test { target.tests.clone() } else { [] }
+    for list in [java_sources(own), java_sources(others), resources, others.filter { path => is_java_resource(path) }, archives, extras, tests] {
+        words.push("--")
+        words.append_cloned(list)
+    }
+    words
+}
+
+priv fn java_sources(paths: Vec<str>) -> Vec<str> { paths.filter { path => path.ends_with(".java") } }
+
+/// Resources lie below a directory with this name, and the rest of the path is their name in the archive.
+priv fn is_java_resource(path: str) -> bool {
+    "/$path".contains("/resources/") && !path.ends_with(".java") && !path.ends_with(".jar")
+}

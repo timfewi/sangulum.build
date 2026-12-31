@@ -1,0 +1,12 @@
+target hello {
+    rule "java-program"
+    entry "src/app/Main.java"
+    inputs [
+        "src/app/Greeting.java",
+        "src/app/Main.java",
+        "src/resources/app/greeting.txt",
+        test "test/app/GreetingTest.java",
+    ]
+    outputs ["build/hello.jar"]
+    needs []
+}

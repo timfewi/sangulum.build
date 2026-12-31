@@ -157,7 +157,7 @@ test "target names are short and plain" {
 test "the rule must be known" {
     let rest = "\n    entry \"demo.app.main\""
     for rule in ["", "Blood-Program", "shell"] {
-        let message = "target `app`, field `rule`: unknown rule `$rule`, use `blood`, `c`, `cpp`, `go` or `rust` with `-program`, `-library` or `-test`"
+        let message = "target `app`, field `rule`: unknown rule `$rule`, use `blood`, `c`, `cpp`, `go`, `java` or `rust` with `-program`, `-library` or `-test`"
         assert_edit("\"blood-program\"$rest", "\"$rule\"$rest", message)
     }
     for role in ["program", "library", "test"] {

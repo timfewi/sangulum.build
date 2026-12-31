@@ -1,0 +1,111 @@
+namespace sangulum_build.rules
+
+priv const JAVA: str = r#"target app {
+    rule "java-program"
+    entry "app/src/main/java/app/Main.java"
+    inputs [
+        "README.md", "app/src/main/java/app/Main.java", "app/src/main/java/app/test/Mode.java", "app/src/main/resources/app/text.txt",
+        test "app/src/test/java/app/MainTest.java", "app/src/test/java/app/Support.java", "app/src/test/resources/app/text.txt",
+        "app/src/test/lib/check.jar", "lib/used.jar",
+    ]
+    outputs ["build/app.jar"]
+    needs [core]
+}
+target core {
+    rule "java-library"
+    inputs ["core/Score.java", test "core/ScoreTest.java", "core/resources/score.txt", "core/tests/Shared.java", "lib/core.jar", "lib/used.jar"]
+    needs [gate]
+}
+target gate {
+    rule "java-test"
+    inputs [test "tests/GateTest.java"]
+    needs []
+}
+"#
+
+priv fn java_action(source: str, id: str) -> sangulum_build.graph.Action fails { sangulum_build.Problem } {
+    for action in sangulum_build.graph.expand(sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?, "app")? {
+        if action.id == id { return action.clone() }
+    }
+    fail sangulum_build.problem("missing", id)
+}
+
+test "a Java command names the sources, resources and archives of its target and its libraries" {
+    let main = "app/src/main/java/app/Main.java"
+    let mode = "app/src/main/java/app/test/Mode.java"
+    let resources = ["app/src/main/resources/app/text.txt", "--", "core/resources/score.txt"].to_vec()
+    // A package can be called `test`. What lies in a directory for tests is no part of the program.
+    let build = java_action(JAVA, "app:build")?
+    let expected: Vec<str> = ["sangulum-java", "java-program", "program", "build/app.jar", main.clone(), "--", main.clone(), mode.clone(), "--", "core/Score.java", "--"]
+    expected.append_cloned(resources)
+    expected.append_cloned(["--", "lib/core.jar", "lib/used.jar", "--", "--"])
+    assert build.command == expected && is_command(.JavaProgram, build.command) && build.native.is_empty()
+    let checked = java_action(JAVA, "app:test")?
+    let tested: Vec<str> = ["sangulum-java", "java-program", "test", "", main.clone(), "--", main.clone(), mode.clone(), "app/src/test/java/app/Support.java", "--", "core/Score.java", "--"]
+    tested.append_cloned(resources)
+    tested.append_cloned(["--", "app/src/test/lib/check.jar", "lib/core.jar", "lib/used.jar", "--", "app/src/test/resources/app/text.txt", "--", "app/src/test/java/app/MainTest.java"])
+    assert checked.command == tested && script_tests(checked.command) == ["app/src/test/java/app/MainTest.java"]
+    // The command reads what it names and the other declared files of its target.
+    assert build.inputs == ["README.md", main, mode, "app/src/main/resources/app/text.txt", "core/Score.java", "core/resources/score.txt", "lib/core.jar", "lib/used.jar"]
+    assert checked.inputs.contains("README.md") && checked.inputs.contains("app/src/test/resources/app/text.txt") && !checked.inputs.contains("core/tests/Shared.java")
+}
+
+test "a Java library is checked or packed without the libraries that it needs itself" {
+    assert java_action(JAVA, "core:build")?.command == ["sangulum-java", "java-library", "check", "", "", "--", "core/Score.java", "--", "--", "core/resources/score.txt", "--", "--", "lib/core.jar", "lib/used.jar", "--", "--"]
+    let packed = JAVA.replace("    needs [gate]", "    outputs [\"build/core.jar\"]\n    needs [gate, util]")
+    let util = "target util {\n    rule \"java-library\"\n    inputs [\"lib/util.jar\", \"util/Text.java\", \"util/resources/a.txt\"]\n    needs []\n}\n"
+    assert java_action("$packed$util", "core:build")?.command == ["sangulum-java", "java-library", "library", "build/core.jar", "", "--", "core/Score.java", "--", "util/Text.java", "--",
+        "core/resources/score.txt", "--", "util/resources/a.txt", "--", "lib/core.jar", "lib/used.jar", "lib/util.jar", "--", "--"]
+    assert java_action("$packed$util", "app:build")?.command.contains("util/Text.java")
+}
+
+test "a Java file cannot be a test and a source of a library that the target needs" {
+    let source = JAVA.replace("    needs [gate]", "    needs [gate, check]").replace("app/src/test/java/app/MainTest.java", "lib/Check.java")
+    source.push("target check {\n    rule \"java-library\"\n    inputs [\"lib/Check.java\"]\n    needs []\n}\n")
+    let message = try { java_action(source, "app:build")?.id } catch { sangulum_build.Problem { message, .. } => message }
+    assert message == "BUILD.sangulum: target `app` marks `lib/Check.java` as `test`, but it is a source of the library `check`. Remove it from one of them"
+    // For itself, a library can run the tests that lie in one of its sources.
+    assert java_action(source.replace("inputs [\"lib/Check.java\"]", "inputs [\"lib/Other.java\", test \"lib/Check.java\"]"), "app:build")?.command.contains("lib/Other.java")
+}
+
+test "directories and names tell which Java files are tests" {
+    for (path, is_test) in [
+        ("src/test/java/app/Support.java", true), ("tests/Support.java", true), ("app/test/data.txt", true),
+        ("src/main/java/app/test/Mode.java", false), ("java/test/Mode.java", false), ("src/app/Test.java", false), ("test.java", false),
+    ] { assert is_java_test_path(path) == is_test }
+    let tools = sangulum_build.manifest.Toolset { rule: .JavaProgram }
+    for (path, is_test) in [("ScoreTest.java", true), ("app/ScoreTests.java", true), ("app/Test1.java", false)] {
+        assert is_test_name(.JavaProgram, path) == is_test && is_source(tools, path)
+    }
+    assert !is_source(tools, "lib/used.jar") && reader(tools, "Main.java") == .Some("javac") && reader(tools, "app.jar").is_none()
+    assert holds_sources(.JavaProgram, "src/app/build") && !holds_sources(.JavaProgram, "app/build") && !holds_sources(.JavaProgram, "target") && !holds_sources(.JavaProgram, ".gradle")
+}
+
+test "the Java rules refuse what the tools would misunderstand and say what to do" {
+    let program = r#"target app {
+    rule "java-program"
+    entry "src/Main.java"
+    inputs ["src/Main.java", test "src/MainTest.java", "test/Support.java"]
+    outputs ["build/app.jar"]
+    needs []
+}
+"#
+    let _ = sangulum_build.manifest.parse(program)?
+    for (from, to, reason) in [
+        ("build/app.jar", "build/app", "must end with `.jar`"),
+        ("entry \"src/Main.java\"", "entry \"src/MainTest.java\"", "expected the source of the main class from `inputs`, such as `src/app/Main.java`, not one for tests"),
+        ("entry \"src/Main.java\"", "entry \"test/Support.java\"", "not one for tests"),
+        ("entry \"src/Main.java\"", "entry \"app.Main\"", "expected the source of the main class"),
+        ("test \"src/MainTest.java\"", "test \"src/data.txt\"", "is marked as `test` but is not a `.java` file"),
+        ("\"test/Support.java\"", "\"src/module-info.java\"", "Java targets use no modules, name `src/module-info.java` in `excluded` instead"),
+        ("    needs []", "    native [\"c\"]\n    needs []", "the rule `java-program` cannot use C, remove the field"),
+        ("    needs []", "    native []\n    needs []", "the rule `java-program` cannot use C, remove the field"),
+        ("    needs []", "    profile \"release\"\n    needs []", "the rule `java-program` has no profiles"),
+    ] {
+        let source = program.replace(from, to)
+        let .Err(error) = try sangulum_build.manifest.parse(sangulum_build.language.format(sangulum_build.language.parse(source)?)) else { assert false; return }
+        assert error.message.contains(reason)
+    }
+    let .Err(error) = try sangulum_build.manifest.parse("target lib {\n    rule \"java-library\"\n    inputs [test \"LibTest.java\", \"tests/Support.java\"]\n    needs []\n}\n") else { assert false; return }
+    assert error.message.contains("list a `.java` file for the library that is not for tests")
+}

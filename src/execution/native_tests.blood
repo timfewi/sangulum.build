@@ -155,7 +155,7 @@ test "reads are restricted for C with pinned tools, even if the caches cannot be
     assert words.contains("path-beneath:read-file,read-dir:/nix/store") && !words.any { word => word.contains("/proc") }
     restrict_reads(mut words, .BloodProgram, [], false)
     assert words.contains("path-beneath:read-file:/proc/self/mountinfo") && !words.contains("path-beneath:read-file,read-dir:/proc")
-    for rule in [sangulum_build.manifest.Rule.BloodProgram, sangulum_build.manifest.Rule.CProgram, sangulum_build.manifest.Rule.CppProgram, sangulum_build.manifest.Rule.GoProgram, sangulum_build.manifest.Rule.RustProgram] {
+    for rule in [sangulum_build.manifest.Rule.BloodProgram, sangulum_build.manifest.Rule.CProgram, sangulum_build.manifest.Rule.CppProgram, sangulum_build.manifest.Rule.GoProgram, sangulum_build.manifest.Rule.JavaProgram, sangulum_build.manifest.Rule.RustProgram] {
         let tested: Vec<str> = []
         restrict_reads(mut tested, rule, [], true)
         assert tested.contains("path-beneath:read-file,read-dir:/proc")

@@ -1,0 +1,384 @@
+namespace sangulum_build.verify
+
+/// A tool from the ones that `verify` takes.
+priv fn java_tool(name: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let dirs = (std.sys.Env.var("SANGULUM_JAVA_V1_PATH") ?? "").split(":")
+    let at = dirs.find_index { dir => std.sys.Fs.exists("$dir/$name") ?? false } ?? 0
+    std.sys.command("${dirs[at]}/$name")
+}
+
+/// What the program in an archive prints.
+priv fn java_output(home: str, name: str, archive: str = "build/app.jar") -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = java_tool("java")
+    for word in ["-jar", "$home/outputs/$name/$archive"] { std.sys.arg(mut command, word) }
+    std.sys.Process.run(command)?.stdout
+}
+
+@timeout(ms: 80000)
+test "Java reuses a program and builds it again after an edit of a library, a resource or an archive" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for (path, text) in [
+            ("src/main/java/app/Main.java", "package app;\n\npublic class Main {\n    public static void main(String[] words) throws Exception { System.out.println(text() + \" \" + calc.Calc.twice(21)); }\n    static String text() throws Exception {\n        for (Runnable each : java.util.ServiceLoader.load(Runnable.class)) each.run();\n        return new String(Main.class.getResourceAsStream(\"text.txt\").readAllBytes(), \"UTF-8\").strip();\n    }\n}\n"),
+            ("src/main/resources/app/text.txt", "Größe\n"),
+            ("src/main/resources/META-INF/services/java.lang.Runnable", "app.Own"),
+            ("src/main/java/app/Own.java", "package app;\n\npublic class Own implements Runnable { public void run() { System.out.print(\"own \"); } }\n"),
+            ("src/test/resources/app/text.txt", "test\n"),
+            ("src/test/java/app/Support.java", "package app;\n\nclass Support { static String expected() { return \"test\"; } }\n"),
+            ("src/test/java/app/MainTest.java", "package app;\n\nclass MainTest {\n    public static void main(String[] words) throws Exception { assert Main.text().equals(Support.expected()) : Main.text(); }\n}\n"),
+            ("calc/Third.java", "package calc;\n\npublic class Third implements Runnable { public void run() { System.out.print(\"third \"); } }\n"),
+            ("calc/resources/META-INF/MANIFEST.MF", "Automatic-Module-Name: calc\n"),
+            ("calc/resources/META-INF/services/java.lang.Runnable", "calc.Third"),
+            ("calc/Calc.java", "package calc;\n\npublic class Calc { public static int twice(int value) { return 2 * value; } }\n"),
+            ("plugin/Plugin.java", "package plugin;\n\npublic class Plugin implements Runnable { public void run() { System.out.print(\"plugin \"); } }\n"),
+            ("plugin/resources/META-INF/services/java.lang.Runnable", "plugin.Plugin"),
+            ("BUILD.sangulum", r#"target plugin {
+    rule "java-library"
+    inputs ["plugin/Plugin.java", "plugin/resources/META-INF/services/java.lang.Runnable"]
+    outputs ["build/plugin.jar"]
+    needs [calc]
+}
+
+target calc {
+    rule "java-library"
+    inputs ["calc/Calc.java", "calc/Third.java", "calc/resources/META-INF/MANIFEST.MF", "calc/resources/META-INF/services/java.lang.Runnable"]
+    needs []
+}
+"#),
+        ] { sangulum_build.workspace.write(project, path, text)? }
+        sangulum_build.workspace.commit(project)?
+        let settings = sangulum_build.workspace.with_home(home)?.set("SANGULUM_BLOOD_V1_PATH", "")?.set("SANGULUM_GO_V1_PATH", "")?.set("SANGULUM_CC", "")?
+            .set("CLASSPATH", "/missing")?.set("JAVA_TOOL_OPTIONS", "-Xmissing")?.set("JDK_JAVAC_OPTIONS", "-missing")?
+        provide { std.sys.Env.Overlay(settings) } {
+            assert verify_target(project, "plugin", .Some("plugin"))?.failures().is_empty()
+            // The archive becomes a file of the project, as one from elsewhere would be.
+            sangulum_build.workspace.write(project, "lib/plugin.jar", std.sys.Fs.read("$home/outputs/plugin/build/plugin.jar")?)?
+            let manifest = std.sys.Fs.read_text("$project/BUILD.sangulum")?
+            manifest.push(r#"
+target app {
+    rule "java-program"
+    entry "src/main/java/app/Main.java"
+    inputs ["lib/plugin.jar", "src/main/java/app/Main.java", "src/main/java/app/Own.java", "src/main/resources/META-INF/services/java.lang.Runnable", "src/main/resources/app/text.txt",
+            test "src/test/java/app/MainTest.java", "src/test/java/app/Support.java", "src/test/resources/app/text.txt"]
+    outputs ["build/app.jar"]
+    needs [calc]
+}
+"#)
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+            let first = verify_target(project, "app", .Some("first"))?
+            assert first.failures().is_empty() && first.steps.len() == 3
+            assert java_output(home, "first")? == "own third plugin Größe 42\n"
+            assert step_of(first, "app:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+
+            // Another place gives the same bytes, and a helper of the tests is no input of the program.
+            let copy = temp.join("copy")?
+            std.sys.Fs.rename(project, copy)?
+            replace_text(copy, "src/test/java/app/Support.java", "\"test\"", "\"other\"")?
+            let failed = verify_target(copy, "app")?
+            assert failed.failures() == ["app:test"] && step_of(failed, "app:build")?.decision == .Reused
+            let shown = std.sys.Stdio.Capture.stderr_text()?
+            assert shown.contains("java.lang.AssertionError: test") && shown.contains("src/test/java/app/MainTest.java ended with status 1")
+            replace_text(copy, "src/test/java/app/Support.java", "\"other\"", "\"test\"")?
+            std.sys.Fs.remove_tree("$home/index")?
+            let again = verify_target(copy, "app")?
+            assert again.artifacts == first.artifacts && step_of(again, "app:build")?.decision == .Executed
+
+            for (name, path, from, to, output) in [
+                ("library", "calc/Calc.java", "2 * value", "3 * value", "own third plugin Größe 63\n"),
+                ("resource", "src/main/resources/app/text.txt", "Größe", "Text", "own third plugin Text 63\n"),
+            ] {
+                replace_text(copy, path, from, to)?
+                let edited = verify_target(copy, "app", .Some(name.clone()))?
+                assert edited.failures().is_empty() && step_of(edited, "app:build")?.reason == "inputs_changed" && java_output(home, name)? == output
+            }
+            replace_text(copy, "plugin/Plugin.java", "plugin \"", "new \"")?
+            assert verify_target(copy, "plugin", .Some("changed"))?.failures().is_empty()
+            sangulum_build.workspace.write(copy, "lib/plugin.jar", std.sys.Fs.read("$home/outputs/changed/build/plugin.jar")?)?
+            let edited = verify_target(copy, "app", .Some("archive"))?
+            assert step_of(edited, "app:build")?.reason == "inputs_changed" && java_output(home, "archive")? == "own third new Text 63\n"
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Java says what is wrong with a source, an entry, a test or an archive" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        copy_example("hello-java", project)?
+        sangulum_build.workspace.commit(project)?
+        let main = std.sys.Fs.read_text("$project/src/app/Main.java")?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "hello", .Some("first"))?.failures().is_empty()
+            assert java_output(home, "first", "build/hello.jar")? == "Hello, world!\n"
+
+            replace_text(project, "src/app/Main.java", "Greeting.of", "Greeting.off")?
+            let broken = verify_target(project, "hello")?
+            assert broken.failures() == ["hello:build", "hello:test"] && step_of(broken, "hello:test")?.tests == .Some(.None)
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("src/app/Main.java:5: error: cannot find symbol")
+            sangulum_build.workspace.write(project, "src/app/Main.java", main.replace("void main", "void start"))?
+            assert verify_target(project, "hello")?.failures() == ["hello:build", "hello:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: the class app.Main in src/app/Main.java has no `main` of its own that Java can start")
+            sangulum_build.workspace.write(project, "src/app/Main.java", main.replace("public final class Main", "class Start"))?
+            assert verify_target(project, "hello")?.failures() == ["hello:build", "hello:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: src/app/Main.java has no class Main, which must have the name of the file")
+            sangulum_build.workspace.write(project, "src/app/Main.java", main)?
+
+            // A test that ends the machine early or badly still has a status of its own.
+            for (body, status) in [("System.exit(3);", "3"), ("throw new IllegalStateException(\"late\");", "1"), ("Runtime.getRuntime().halt(134);", "134")] {
+                sangulum_build.workspace.write(project, "test/app/GreetingTest.java", "package app;\n\nclass GreetingTest { public static void main(String[] words) { $body } }\n")?
+                let failed = verify_target(project, "hello")?
+                assert failed.failures() == ["hello:test"] && step_of(failed, "hello:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 0, failed: 1, cached: 0 }))
+                assert std.sys.Stdio.Capture.stderr_text()?.contains("test/app/GreetingTest.java ended with status $status")
+            }
+
+            // Neither the compiler nor a test can read an undeclared file of the host.
+            sangulum_build.workspace.write(temp.path(), "secret.txt", "text")?
+            sangulum_build.workspace.write(project, "test/app/GreetingTest.java", "package app;\n\nclass GreetingTest { public static void main(String[] words) throws Exception { java.nio.file.Files.readString(java.nio.file.Path.of(\"${temp.join("secret.txt")?}\")); } }\n")?
+            assert verify_target(project, "hello")?.failures() == ["hello:test"] && std.sys.Stdio.Capture.stderr_text()?.contains("AccessDeniedException")
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Java starts no class of its own instead of the one from a source" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        copy_example("hello-java", project)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(temp.join("state")?)?) } {
+            // Java has a program with this name.
+            let main = "public final class Main { public static void main(String[] words) {} }\n"
+            sangulum_build.workspace.write(project, "src/app/Main.java", "package sun.security.tools.keytool;\n$main")?
+            assert verify_target(project, "hello")?.failures() == ["hello:build", "hello:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: the class sun.security.tools.keytool.Main in src/app/Main.java has no `main` of its own that Java can start")
+            sangulum_build.workspace.write(project, "src/app/Main.java", "package app;\n$main")?
+            // It loads no other class into a package of its own or one that starts with `java`. An application of JavaFX
+            // needs a JDK that has it.
+            for (package, name) in [("sun.security.tools.keytool", "GreetingTest"), ("java.example", "GreetingTest"), ("javafx.application", "GreetingTest extends Application")] {
+                sangulum_build.workspace.write(project, "test/app/GreetingTest.java", "package $package;\nclass Application { }\n${main.replace("Main", name)}")?
+                let refused = verify_target(project, "hello")?
+                assert refused.failures() == ["hello:test"] && step_of(refused, "hello:test")?.tests == .Some(.None)
+                assert std.sys.Stdio.Capture.stderr_text()?.contains("error: the class $package.GreetingTest in test/app/GreetingTest.java has no `main` of its own that Java can start")
+            }
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Java runs the class that the source of a test became, wherever the source lies" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let base = "class Base { public static void main(String[] words) { } }\n"
+        for (path, text) in [
+            ("BUILD.sangulum", "target checks {\n    rule \"java-test\"\n    inputs [\"Base.java\", \"demo.java\", test \"a/OneTest.java\", test \"b & c/OneTest.java\", test \"java.java\"]\n    needs []\n}\n"),
+            ("Base.java", base.clone()),
+            // Java could also start this source instead of the class `demo.java`.
+            ("demo.java", "class Source { public static void main(String[] words) { System.exit(1); } }\n"),
+            ("java.java", "package demo;\n\nclass java { public static void main(String[] words) { } }\n"),
+            ("a/OneTest.java", "/* package app; */ package other;\n\nclass OneTest { public static void main(String[] words) { System.exit(5); } }\n"),
+            ("b & c/OneTest.java", "class OneTest { static void main() { assert OneTest.class.getPackageName().isEmpty(); } }\n"),
+        ] { sangulum_build.workspace.write(project, path, text)? }
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(temp.join("state")?)?) } {
+            let both = verify_target(project, "checks")?
+            assert step_of(both, "checks:test")?.tests == .Some(.Some(Counters { executed: 3, passed: 2, failed: 1, cached: 0 }))
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("a/OneTest.java ended with status 5")
+            // Neither a class from another source nor a `main` from another class proves that the test ran. The same holds
+            // for a `main` that Java cannot start or that comes after another one.
+            let no_main = "error: the class other.OneTest in a/OneTest.java has no `main` of its own that Java can start"
+            for (helper, text, reason) in [
+                ("$base\nclass OneTest extends Base { }\n", "package app;\n\nclass Helper { }\n", "error: a/OneTest.java has no class OneTest, which must have the name of the file"),
+                (base.clone(), "package other;\n\nclass OneTest extends Parent { }\n\nclass Parent { public static void main(String[] words) { } }\n", no_main.clone()),
+                (base.clone(), "package other;\n\nclass OneTest extends Parent { static void main() { } }\n\nclass Parent { public static void main(String[] words) { } }\n", no_main.clone()),
+                (base.clone(), "package other;\n\nclass OneTest { OneTest(int number) { } void main() { } }\n", no_main.clone()),
+            ] {
+                sangulum_build.workspace.write(project, "Base.java", helper)?
+                sangulum_build.workspace.write(project, "a/OneTest.java", text)?
+                sangulum_build.workspace.write(project, "b & c/OneTest.java", "package last;\n\nclass OneTest { public static <T extends String> void main(T[] words) { } }\n")?
+                let refused = verify_target(project, "checks")?
+                assert refused.failures() == ["checks:test"] && step_of(refused, "checks:test")?.tests == .Some(.None)
+                assert std.sys.Stdio.Capture.stderr_text()?.contains(reason)
+            }
+            sangulum_build.workspace.write(project, "a/OneTest.java", "package other;\n\nclass OneTest { OneTest() { } void main() { } }\n")?
+            assert verify_target(project, "checks")?.failures().is_empty()
+            // An inner class can need an object of the class around it or a value from the code around it.
+            let place = "a/OneTest.java"
+            for (name, refused, accepted) in [
+                ("Outer$$OneTest", "class OneTest { void main() { } }", "static class OneTest { void main() { } }"),
+                ("Outer$$1OneTest", "static void make(int number) { class OneTest { void main() { assert number == 0; } } }", "static void make() { class OneTest { void main() { } } }"),
+            ] {
+                replace_text(project, "BUILD.sangulum", place, "a/$name.java")?
+                place = "a/$name.java"
+                sangulum_build.workspace.write(project, place, "package other;\n\nclass Outer { $refused }\n")?
+                assert verify_target(project, "checks")?.failures() == ["checks:test"]
+                assert std.sys.Stdio.Capture.stderr_text()?.contains("error: the class other.$name in $place has no `main` of its own that Java can start")
+                sangulum_build.workspace.write(project, place, "package other;\n\nclass Outer { $accepted }\n")?
+                assert verify_target(project, "checks")?.failures().is_empty()
+            }
+            sangulum_build.workspace.write(project, "test/resources/last/OneTest.class", "other")?
+            replace_text(project, "BUILD.sangulum", "test \"b", "\"test/resources/last/OneTest.class\", test \"b")?
+            assert verify_target(project, "checks")?.failures() == ["checks:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: test/resources/last/OneTest.class would take the place of a class from b & c/OneTest.java")
+        }
+    }
+}
+
+@timeout(ms: 80000)
+test "Java joins archives that fit together and refuses others" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-java")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let manifest = ""
+        for name in ["one", "two"] {
+            manifest.push("target $name {\n    rule \"java-library\"\n    inputs [\"$name/$name.java\", \"$name/resources/META-INF/MANIFEST.MF\", \"$name/resources/META-INF/SIG-$name.RSA\", \"$name/resources/META-INF/SIG-$name.properties\", \"$name/resources/META-INF/a\u{2028}b\", \"$name/resources/META-INF/services/fixtures/Provider.class\", \"$name/resources/MODULE-INFO.CLASS\", \"$name/resources/META-INF/MAN\u{130}FEST.MF\", \"$name/resources/META-INF/versions/9/$name.txt\", \"$name/resources/META-INF/versions/99/$name.txt\", \"$name/resources/shared.txt\"]\n    outputs [\"build/$name.jar\"]\n    needs []\n}\n\n")
+            for (path, text) in [
+                ("$name.java", "public class $name { }\n"), ("resources/shared.txt", "same\n"), ("resources/META-INF/versions/99/$name.txt", "newer\n"),
+                ("resources/META-INF/versions/9/$name.txt", "$name\n"),
+                // Only the first one belongs to a signature.
+                ("resources/META-INF/SIG-$name.RSA", "signature"), ("resources/META-INF/SIG-$name.properties", "$name\n"),
+                // Of these two the first one counts, and that is no description of a module.
+                ("resources/META-INF/a\u{2028}b", "$name\n"), ("resources/MODULE-INFO.CLASS", "same\n"),
+                // Only the letters of ASCII make a manifest.
+                ("resources/META-INF/MAN\u{130}FEST.MF", "same\n"),
+                // This is no list of services, although it lies below their directory.
+                ("resources/META-INF/services/fixtures/Provider.class", "same\n"),
+                ("resources/META-INF/MANIFEST.MF", "Class-Path: two%20copy.zip\n"),
+            ] { sangulum_build.workspace.write(project, "$name/$path", text)? }
+        }
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.write(project, "versions.txt", "Multi-Release: true\n")?
+        // A file like this one must not take the place of the class from the source.
+        sangulum_build.workspace.write(project, "resources/META-INF/versions/9/Main.class", "other")?
+        sangulum_build.workspace.write(project, "resources/META-INF/MANIFEST.MF", "Multi-Release: tr\n ue\n")?
+        sangulum_build.workspace.write(project, "MainTest.java", "class MainTest { static void main() throws Exception { Main.main(null); } }\n")?
+        sangulum_build.workspace.write(project, "Main.java", r#"public class Main {
+    public static void main(String[] words) throws Exception {
+        for (var name : new String[] {"shared.txt", "one.txt", "two.txt", "META-INF/SIG-one.properties", "META-INF/a\u2028b", "MODULE-INFO.CLASS", "META-INF/services/fixtures/Provider.class", "META-INF/MAN\u0130FEST.MF"}) System.out.print(new String(Main.class.getResourceAsStream(name).readAllBytes()).strip() + " ");
+        if (Main.class.getResource("META-INF/SIG-one.RSA") != null) throw new Exception("The signature is still there.");
+        if (Main.class.getResource("data/empty/") == null) throw new Exception("The directory is missing.");
+        System.out.println(new one().getClass().getName() + " " + new two().getClass().getName());
+    }
+}
+"#)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            for name in ["one", "two"] {
+                assert verify_target(project, name, .Some(name.clone()))?.failures().is_empty()
+                sangulum_build.workspace.write(project, "lib/$name.jar", std.sys.Fs.read("$home/outputs/$name/build/$name.jar")?)?
+                // Build itself writes no archive for several versions of Java.
+                let update = java_tool("jar")
+                for word in ["--update", "--file", "$project/lib/$name.jar", "--manifest", "$project/versions.txt"] { std.sys.arg(mut update, word) }
+                assert std.sys.Process.run(update)?.status == .Code(0)
+            }
+            // The compiler opens no archive that has a file with such a name, and a program can ask for an empty directory.
+            sangulum_build.workspace.write(temp.path(), "Add.java", r#"import java.nio.file.*;
+import java.util.zip.*;
+class Add {
+    public static void main(String[] words) throws Exception {
+        try (var from = new ZipFile(words[0]); var to = new ZipOutputStream(Files.newOutputStream(Path.of(words[1])))) {
+            for (var entry : from.stream().filter(entry -> words.length < 5 || !entry.getName().equals("META-INF/MANIFEST.MF")).toList()) { to.putNextEntry(new ZipEntry((entry.getName().endsWith(".class") ? words[3] : "") + entry.getName())); from.getInputStream(entry).transferTo(to); }
+            for (var name : words[2].split(" ")) { to.putNextEntry(new ZipEntry(name)); if (!name.endsWith("/")) to.write(words[0].getBytes()); }
+        }
+    }
+}
+"#)?
+            for (name, start) in [("more", ""), ("hidden", "/")] {
+                let add = java_tool("java")
+                for word in ["${temp.path()}/Add.java", "$project/lib/two.jar", "${temp.path()}/$name.jar", "./notice.txt data/empty/", start.clone()] { std.sys.arg(mut add, word) }
+                assert std.sys.Process.run(add)?.status == .Code(0)
+            }
+            std.sys.Fs.rename(temp.join("more.jar")?, "$project/lib/two.jar")?
+            manifest.push("target app {\n    rule \"java-program\"\n    entry \"Main.java\"\n    inputs [\"Main.java\", test \"MainTest.java\", \"lib/one.jar\", \"lib/two.jar\", \"resources/META-INF/MANIFEST.MF\", \"resources/META-INF/versions/9/Main.class\"]\n    outputs [\"build/app.jar\"]\n    needs []\n}\n")
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+            assert verify_target(project, "app", .Some("app"))?.failures().is_empty()
+            assert java_output(home, "app")? == "same one two one one same same same one two\n"
+
+            // Java finds no class behind `/`, so the compiler must not find it either.
+            std.sys.Fs.rename("$project/lib/two.jar", temp.join("more.jar")?)?
+            std.sys.Fs.rename(temp.join("hidden.jar")?, "$project/lib/two.jar")?
+            assert verify_target(project, "app")?.failures() == ["app:build", "app:test"]
+            std.sys.Fs.rename(temp.join("more.jar")?, "$project/lib/two.jar")?
+
+            // In an archive for one version of Java, files for others are like any other file. Only descriptions of a
+            // module mean nothing for the program, so they can differ.
+            for name in ["one", "two"] {
+                let add = java_tool("java")
+                for word in ["${temp.path()}/Add.java", "$project/lib/$name.jar", "${temp.path()}/$name.jar", "META-INF/versions/9/module-info.class META-INF/versions/$name.txt $name.txt", "", "plain"] { std.sys.arg(mut add, word) }
+                assert std.sys.Process.run(add)?.status == .Code(0)
+                std.sys.Fs.rename("$project/lib/$name.jar", temp.join("$name.old")?)?
+                std.sys.Fs.rename(temp.join("$name.jar")?, "$project/lib/$name.jar")?
+            }
+            assert verify_target(project, "app", .Some("plain"))?.failures().is_empty()
+            let list = java_tool("jar")
+            for word in ["--list", "--file", "$home/outputs/plain/build/app.jar"] { std.sys.arg(mut list, word) }
+            let names = std.text.lines(std.sys.Process.run(list)?.stdout)
+            for name in ["META-INF/versions/one.txt", "META-INF/versions/two.txt", "META-INF/versions/9/one.txt", "META-INF/versions/9/two.txt"] { assert names.contains(name) }
+            assert !names.contains("META-INF/versions/9/module-info.class")
+            assert java_output(home, "plain")? == "same $project/lib/one.jar $project/lib/two.jar one one same same same one two\n"
+            for name in ["one", "two"] { std.sys.Fs.rename(temp.join("$name.old")?, "$project/lib/$name.jar")? }
+
+            // The program would not have what the first archive refers to, so the compiler must not find it either.
+            std.sys.Fs.rename("$project/lib/two.jar", "$project/lib/two copy.zip")?
+            replace_text(project, "BUILD.sangulum", "\"lib/two.jar\"", "\"lib/two copy.zip\"")?
+            assert verify_target(project, "app")?.failures() == ["app:build", "app:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("class two")
+            replace_text(project, "BUILD.sangulum", "\"lib/two copy.zip\"", "\"lib/two.jar\"")?
+            std.sys.Fs.rename("$project/lib/two copy.zip", "$project/lib/two.jar")?
+
+            // The same rules hold for the resources of tests, which must not replace what they test.
+            sangulum_build.workspace.write(project, "MainTest.java", "class MainTest { static void main() throws Exception { assert new String(MainTest.class.getResourceAsStream(\"META-INF/services/x\").readAllBytes()).equals(\"a\\nb\") && new String(MainTest.class.getResourceAsStream(\"META-INF/MANIFEST.MF\").readAllBytes()).contains(\"Main-Class: Main\"); } }\n")?
+            let files = ""
+            for (path, text) in [("a", "a"), ("b", "b")] {
+                sangulum_build.workspace.write(project, "test/$path/resources/same.txt", "same")?
+                sangulum_build.workspace.write(project, "test/$path/resources/META-INF/services/x", text)?
+                files.push(", \"test/$path/resources/META-INF/services/x\", \"test/$path/resources/same.txt\"")
+            }
+            replace_text(project, "BUILD.sangulum", "test \"MainTest.java\"", "test \"MainTest.java\"$files")?
+            assert verify_target(project, "app")?.failures().is_empty()
+            sangulum_build.workspace.write(project, "second/resources/META-INF/Manifest.mf", "Sealed: true\n")?
+            replace_text(project, "BUILD.sangulum", files, ", \"second/resources/META-INF/Manifest.mf\"")?
+            assert verify_target(project, "app")?.failures() == ["app:build", "app:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: second/resources/META-INF/Manifest.mf and resources/META-INF/MANIFEST.MF have different files with the name META-INF/MANIFEST.MF")
+            replace_text(project, "BUILD.sangulum", ", \"second/resources/META-INF/Manifest.mf\"", files)?
+            for (name, owner) in [("two.class", "two"), ("one.class/data.txt", "one"), ("META-INF/services/fixtures/Provider.class", "one")] {
+                sangulum_build.workspace.write(project, "test/a/resources/$name", "other")?
+                replace_text(project, "BUILD.sangulum", files, ", \"test/a/resources/$name\"")?
+                assert verify_target(project, "app")?.failures() == ["app:test"]
+                assert std.sys.Stdio.Capture.stderr_text()?.contains("error: test/a/resources/$name would take the place of a class from lib/$owner.jar")
+                replace_text(project, "BUILD.sangulum", ", \"test/a/resources/$name\"", files)?
+            }
+            replace_text(project, "BUILD.sangulum", files, "")?
+
+            // Which of the two the program would see depends on their order, and nobody chose that.
+            sangulum_build.workspace.write(project, "two/resources/shared.txt", "other\n")?
+            assert verify_target(project, "two", .Some("changed"))?.failures().is_empty()
+            sangulum_build.workspace.write(project, "lib/two.jar", std.sys.Fs.read("$home/outputs/changed/build/two.jar")?)?
+            assert verify_target(project, "app")?.failures() == ["app:build", "app:test"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: lib/two.jar and lib/one.jar have different files with the name shared.txt")
+            // A library without an output finds out as well.
+            replace_text(project, "BUILD.sangulum", "two/two.java\"", "two/two.java\", \"lib/one.jar\"")?
+            replace_text(project, "BUILD.sangulum", "    outputs [\"build/two.jar\"]\n", "")?
+            assert verify_target(project, "two")?.failures() == ["two:build"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: lib/one.jar and two/resources/shared.txt have different files with the name shared.txt")
+            // So does one that gets the file from another library, before a program needs both.
+            replace_text(project, "BUILD.sangulum", ", \"lib/one.jar\", \"two/", ", \"two/")?
+            replace_text(project, "BUILD.sangulum", "\"two/resources/shared.txt\"]\n    needs []", "\"two/resources/shared.txt\"]\n    needs [one]")?
+            assert verify_target(project, "two")?.failures() == ["two:build"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("error: one/resources/shared.txt and two/resources/shared.txt have different files with the name shared.txt")
+        }
+    }
+}

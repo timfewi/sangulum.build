@@ -13,6 +13,8 @@ pub enum Rule {
     CppProgram
     /// Packages in a Go module.
     GoProgram
+    /// Java sources.
+    JavaProgram
     /// Crates of Cargo packages.
     RustProgram
 }
