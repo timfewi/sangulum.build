@@ -1,8 +1,7 @@
 target first {
     rule "blood-program"
     entry "example.first.main"
-    inputs ["package.blood", "package.lock", "src/first.blood"]
-    tests ["src/first.blood"]
+    inputs ["package.blood", "package.lock", test "src/first.blood"]
     outputs ["build/program"]
     needs []
 }
@@ -10,8 +9,7 @@ target first {
 target second {
     rule "blood-program"
     entry "example.second.main"
-    inputs ["package.blood", "package.lock", "src/second.blood"]
-    tests ["src/second.blood"]
+    inputs ["package.blood", "package.lock", test "src/second.blood"]
     outputs ["build/program"]
     needs []
 }

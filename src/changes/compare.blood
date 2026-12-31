@@ -47,7 +47,7 @@ pub struct Comparison {
 /// Where a value stands. Lines and columns count from 1.
 @derive(Eq, Show, std.Json)
 pub struct Place {
-    /// The manifest as the caller names it.
+    /// The manifest as the caller names it, or a list in its directory.
     pub file: str,
     pub field: str,
     pub line: u64,
@@ -61,10 +61,12 @@ pub enum FileRole {
     /// An input that is also selected as a test.
     Test
     Output
+    /// The file lists inputs of the target.
+    List
 }
 
 priv fn FileRole.word(role: FileRole) -> str {
-    match role { .Input => "input", .Test => "test", .Output => "output" }
+    match role { .Input => "input", .Test => "test", .Output => "output", .List => "list" }
 }
 
 @derive(Eq, Show, std.Json)
@@ -95,7 +97,7 @@ pub struct Ownership {
 
 /// Compares two manifests that could both be planned. A moved file is one removed and one added entry, because
 /// names alone do not prove a move.
-pub fn compare(before: str, after: str) -> Comparison fails { sangulum_build.Problem } {
+pub fn compare(before: sangulum_build.manifest.Files, after: sangulum_build.manifest.Files) -> Comparison fails { sangulum_build.Problem } {
     let old = read_side("old", before)?
     let new = read_side("new", after)?
     let targets: Vec<TargetChange> = []
@@ -116,25 +118,31 @@ pub fn compare(before: str, after: str) -> Comparison fails { sangulum_build.Pro
     Comparison { equal: targets.is_empty() && !is_change(excluded), targets, excluded, unselected_tests }
 }
 
-/// Which targets declare `path` in `source`, and where. `name` is the path of that manifest.
-pub fn find_owners(source: str, name: str, path: str) -> Ownership fails { sangulum_build.Problem } {
+/// Which targets declare `path`, and where. `name` is the path of the manifest itself.
+pub fn find_owners(files: sangulum_build.manifest.Files, name: str, path: str) -> Ownership fails { sangulum_build.Problem } {
     if sangulum_build.manifest.path_fault(path) is .Some(reason) {
         fail sangulum_build.problem("invalid_input", "path ${sangulum_build.language.quote(path)} $reason")
     }
-    read_plannable(source)?
-    let bytes = std.bytes.of_str(source)
-    let file = sangulum_build.manifest.read_source(bytes)?
+    read_plannable(files)?
+    let file = sangulum_build.manifest.expand(files)?
     let owners: Vec<Owner> = []
     for target in file.targets {
         let places: Vec<Place> = []
         let role: FileRole = .Input
-        for (field, items) in [("inputs", target.inputs.items.clone()), ("tests", target.tests.items.clone()), ("outputs", target.outputs.items.clone())] {
-            for item in items {
-                if item.value != path { continue }
-                places.push(place_of(bytes, name, field, item.start))
-                if field == "tests" { role = .Test }
-                if field == "outputs" { role = .Output }
-            }
+        for item in target.inputs.items {
+            if item.value != path { continue }
+            places.push(place_of(files, name, "inputs", item.start))
+            if item.mark == .Test { role = .Test }
+        }
+        for item in target.outputs.items {
+            if item.value != path { continue }
+            places.push(place_of(files, name, "outputs", item.start))
+            role = .Output
+        }
+        for item in target.lists {
+            if item.value != path { continue }
+            places.push(place_of(files, name, "inputs", item.start))
+            role = .List
         }
         if !places.is_empty() { owners.push(Owner { target: target.name.value.clone(), role, places }) }
     }
@@ -143,7 +151,7 @@ pub fn find_owners(source: str, name: str, path: str) -> Ownership fails { sangu
     if file.excluded is .Some(found) {
         for item in found.list.items {
             if item.value == path || std.path.is_under_in(.Posix, path, item.value) {
-                excluded.push(Cover { entry: item.value.clone(), place: place_of(bytes, name, "excluded", item.start) })
+                excluded.push(Cover { entry: item.value.clone(), place: place_of(files, name, "excluded", item.start) })
             }
         }
     }
@@ -185,22 +193,23 @@ priv fn push_place(mut out: str, place: Place) {
 }
 
 /// Reads one of two manifests. An error says which one it is about, because both have the same name.
-priv fn read_side(side: str, source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
-    read_plannable(source) catch {
+priv fn read_side(side: str, files: sangulum_build.manifest.Files) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    read_plannable(files) catch {
         sangulum_build.Problem { code, message } => fail sangulum_build.problem(code, "$side manifest: $message"),
     }
 }
 
 /// Accepts what `plan` accepts before it looks at files.
-priv fn read_plannable(source: str) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
-    let manifest = sangulum_build.manifest.parse(std.bytes.of_str(source))?
+priv fn read_plannable(files: sangulum_build.manifest.Files) -> sangulum_build.manifest.Manifest fails { sangulum_build.Problem } {
+    let manifest = sangulum_build.manifest.parse_files(files)?
     sangulum_build.graph.resolve(manifest.clone())?
     manifest
 }
 
-priv fn place_of(source: [u8], name: str, field: str, at: u64) -> Place {
-    let (line, column) = sangulum_build.language.position(source, at)
-    Place { file: name.clone(), field: field.clone(), line, column }
+priv fn place_of(files: sangulum_build.manifest.Files, name: str, field: str, at: u64) -> Place {
+    let (file, line, column) = files.place(at)
+    let file = if file == sangulum_build.manifest.FILE { name.clone() } else { std.path.join(std.path.parent(name) ?? "", file) }
+    Place { file, field: field.clone(), line, column }
 }
 
 /// One of the sides is there. Nothing if both declare the same.

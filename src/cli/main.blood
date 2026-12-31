@@ -78,6 +78,7 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
             let ids = actions.map { action => action.id.clone() }
             reply(request, ids) { w =>
                 w.field("target", request.operands[0])
+                w.field("manifests", manifests(graph.manifest))
                 w.field("actions", actions)
             }
         },
@@ -267,8 +268,9 @@ priv fn check_operands(request: Request, names: [str]) fails { Problem } {
 priv fn read_graph(request: Request) -> sangulum_build.graph.Graph
     needs { std.sys.Fs } fails { Problem } {
     expect_operands(request, ["TARGET"])?
-    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
-    sangulum_build.manifest.check_inputs(request.project, graph.manifest)?
+    let files = sangulum_build.manifest.read(std.path.join(request.project, sangulum_build.manifest.FILE))?
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse_files(files)?)?
+    sangulum_build.manifest.check_inputs(request.project, graph.manifest, files)?
     sangulum_build.undeclared.check(request.project, graph.manifest)?
     graph
 }
@@ -280,6 +282,17 @@ priv fn read_edit(request: Request) -> (sangulum_build.graph.Graph, Vec<str>, sa
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(request.project)?)?
     let selection = sangulum_build.affected.select(graph, paths)
     (graph, paths, selection)
+}
+
+/// The files that a plan comes from: the manifest and then its lists.
+priv fn manifests(m: sangulum_build.manifest.Manifest) -> Vec<str> {
+    let lists: Vec<str> = []
+    for target in m.targets { lists.append_cloned(target.lists) }
+    lists.sort()
+    lists.dedup()
+    let files: Vec<str> = [sangulum_build.manifest.FILE.clone()]
+    files.append_move(lists)
+    files
 }
 
 /// How text output names the paths about which the manifest says nothing.

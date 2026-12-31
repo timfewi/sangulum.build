@@ -1,5 +1,5 @@
-/// The one layout of `BUILD.sangulum`. Formatting keeps every comment, the order of targets and list entries
-/// and the place of `excluded` between the targets. It puts the fields into the order of `FIELDS`, so
+/// The one layout of `BUILD.sangulum` and of its lists. Formatting keeps every comment, the order of targets and
+/// entries and the place of `excluded` between the targets. It puts the fields into the order of `FIELDS`, so
 /// formatting a second time changes nothing.
 namespace sangulum_build.language
 
@@ -19,12 +19,11 @@ pub fn format(source: Source) -> str {
         out.push("target ${target.name.value} {\n")
         push_text(mut out, "rule", target.rule)
         if target.profile is .Some(profile) { push_text(mut out, "profile", profile) }
-        push_list(mut out, "native", target.native, INDENT) { item => std.json.encode(item) }
+        push_list(mut out, "native", target.native, INDENT) { item => std.json.encode(item.value) }
         if target.entry is .Some(entry) { push_text(mut out, "entry", entry) }
-        push_list(mut out, "inputs", target.inputs, INDENT) { item => std.json.encode(item) }
-        push_list(mut out, "tests", target.tests, INDENT) { item => std.json.encode(item) }
-        push_list(mut out, "outputs", target.outputs, INDENT) { item => std.json.encode(item) }
-        push_list(mut out, "needs", target.needs, INDENT) { item => item.clone() }
+        push_list(mut out, "inputs", target.inputs, INDENT) { item => input(item) }
+        push_list(mut out, "outputs", target.outputs, INDENT) { item => std.json.encode(item.value) }
+        push_list(mut out, "needs", target.needs, INDENT) { item => item.value.clone() }
         push_comments(mut out, target.trailing, INDENT)
         out.push("}\n")
     }
@@ -36,12 +35,29 @@ pub fn format(source: Source) -> str {
     out
 }
 
+/// Writes a list in the standard layout, one line for each entry.
+pub fn format_list(source: Listing) -> str {
+    let out = ""
+    for item in source.items {
+        push_comments(mut out, item.comments, "")
+        out.push("${if item.mark == .Test { "test" } else { "source" }} ${std.json.encode(item.value)}\n")
+    }
+    push_comments(mut out, source.trailing, "")
+    out
+}
+
+/// An input as `inputs` has it.
+priv fn input(item: Text) -> str {
+    let word = match item.mark { .Source => "", .Test => "test ", .List => "list " }
+    "$word${std.json.encode(item.value)}"
+}
+
 /// Writes `excluded` if exactly `above` targets stand above it.
 priv fn push_excluded(mut out: str, excluded: Option<Exclusion>, above: u64) {
     let .Some(found) = excluded else { return }
     if found.above != above { return }
     if !out.is_empty() { out.push("\n") }
-    push_list(mut out, "excluded", found.list, "") { item => std.json.encode(item) }
+    push_list(mut out, "excluded", found.list, "") { item => std.json.encode(item.value) }
 }
 
 priv fn push_comments(mut out: str, comments: Vec<str>, indent: str) {
@@ -54,10 +70,10 @@ priv fn push_text(mut out: str, field: str, text: Text) {
 }
 
 /// Writes a list on one line if it is short and nothing in it has a comment.
-priv fn push_list(mut out: str, field: str, list: List, indent: str, encode: (str) -> str) {
+priv fn push_list(mut out: str, field: str, list: List, indent: str, encode: (Text) -> str) {
     push_comments(mut out, list.comments, indent)
     if !list.present { return }
-    let items = list.items.map { item => encode(item.value) }
+    let items = list.items.map { item => encode(item) }
     let line = "$indent$field [${std.text.join(items, ", ")}]"
     let has_comment = !list.trailing.is_empty() || list.items.any { item => !item.comments.is_empty() }
     if !has_comment && line.len() <= MAX_LINE {

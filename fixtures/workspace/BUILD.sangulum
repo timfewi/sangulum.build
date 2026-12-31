@@ -14,9 +14,8 @@ target initials {
         // A library and its tests.
         "words/package.blood",
         "words/src/words.blood",
-        "words/src/words_tests.blood",
+        test "words/src/words_tests.blood",
     ]
-    tests ["words/src/words_tests.blood"]
     outputs ["build/initials"]
     needs []
 }

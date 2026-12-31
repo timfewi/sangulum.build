@@ -42,20 +42,15 @@ priv fn check_go_program(declared: sangulum_build.language.Declaration, target: 
         let reason = "list a non-test `.go` source of `${target.entry}` in `inputs`"
         fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
     }
-    for item in declared.tests.items {
+    for item in declared.inputs.items {
         let file = item.value
         let label = sangulum_build.language.quote(file)
-        if !go_source(file) || !file.ends_with("_test.go") || !go_entry(go_package(file)) {
-            fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label must be a `*_test.go` file in a local Go package")
+        if item.mark == .Test {
+            if go_source(file) && file.ends_with("_test.go") && go_entry(go_package(file)) { continue }
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "$label is marked as `test` but is not a `*_test.go` file in a local Go package")
         }
-        if !listed(target.inputs, file) {
-            fail sangulum_build.manifest.fault(declared, "tests", item.start, "$label is missing in `inputs`")
-        }
-    }
-    for item in declared.inputs.items {
-        if item.value.ends_with("_test.go") && !listed(target.tests, item.value) {
-            let reason = "list ${sangulum_build.language.quote(item.value)} in `tests` as well"
-            fail sangulum_build.manifest.fault(declared, "inputs", item.start, reason)
+        if go_source(file) && file.ends_with("_test.go") {
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "Go runs the tests in $label, so mark it as `test`")
         }
     }
 }

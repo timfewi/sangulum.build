@@ -39,10 +39,14 @@ pub struct Impact {
     pub diagnostic: str,
 }
 
-/// The graph of a manifest without anything that a claim does not use.
+/// The graph of a manifest without anything that a claim does not use. A list counts as an input of every target
+/// that names it, because an edit of the list can change the files of exactly these targets.
 pub fn reduce(manifest: sangulum_build.manifest.Manifest) -> Graph {
     Graph { targets: manifest.targets.map { target =>
-        Target { name: target.name.clone(), inputs: target.inputs.clone(), deps: target.deps.clone() }
+        let inputs = target.inputs.clone()
+        inputs.append_cloned(target.lists)
+        inputs.sort()
+        Target { name: target.name.clone(), inputs, deps: target.deps.clone() }
     } }
 }
 

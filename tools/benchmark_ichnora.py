@@ -54,9 +54,10 @@ def prepare(project, tests):
     if any(path.read_bytes() != expected for path, expected in modules.items()):
         raise RuntimeError("offline vendoring changed the committed Go module files")
     inputs = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file())
+    entries = [("test " if name in tests else "") + json.dumps(name) for name in inputs]
     (project / "BUILD.sangulum").write_text(
         'target ichnora {\n    rule "go-program"\n    native ["c", "sqlite3"]\n    entry "./cmd/ichnora"\n'
-        f"    inputs {json.dumps(inputs)}\n    tests {json.dumps(tests)}\n"
+        f"    inputs [{', '.join(entries)}]\n"
         '    outputs ["build/ichnora"]\n    needs []\n}\n'
     )
     # The Engine needs HEAD. Only the staged files, including uncommitted inputs,

@@ -1,0 +1,8 @@
+source "compare.blood"
+test "compare_tests.blood"
+source "edit.blood"
+test "edit_tests.blood"
+source "merge.blood"
+test "merge_tests.blood"
+source "policy.blood"
+test "policy_tests.blood"

@@ -3,6 +3,7 @@
 # for it, so it also works while Sangulum Build cannot build itself.
 set -euo pipefail
 
+unset CDPATH
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset SANGULUM_ENGINE
 
@@ -27,8 +28,10 @@ blood --frozen build sangulum_build.lang.main -o "$language"
 biome format biome.json examples benchmarks/diamond.json
 
 echo "== manifests"
-for manifest in BUILD.sangulum examples/hello-{blood,go,sqlite}/BUILD.sangulum fixtures/{diamond,libraries,workspace}/BUILD.sangulum; do
-    "$language" fmt < "$manifest" | cmp - "$manifest"
+tools/lists.sh > "$programs/lists"
+mapfile -d '' -t files < "$programs/lists"
+for file in BUILD.sangulum examples/hello-{blood,go,sqlite}/BUILD.sangulum fixtures/{diamond,libraries,workspace}/BUILD.sangulum "${files[@]}"; do
+    "$language" fmt < "$file" | cmp - "$file"
 done
 
 echo "== tests"
@@ -38,6 +41,7 @@ mapfile -t tests <<< "$files"
 (umask 077 && BLOOD_NO_VERDICT_CACHE=1 blood --frozen test "${tests[@]}")
 python3 -B tools/test_benchmark.py
 python3 -B tools/test_check_report.py
+python3 -B tools/test_lists.py
 SANGULUM_PROGRAMS=$programs python3 -B tools/test_evidence.py Plans
 python3 -B tools/benchmark.py summary > /dev/null
 

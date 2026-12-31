@@ -8,14 +8,16 @@ below start at the repository root.
 ```sh
 tool=build/sangulum-lang
 manifest=fixtures/diamond/BUILD.sangulum
-base=$("$tool" id < "$manifest")
-"$tool" add_dependency "$base" parser formatter examples/grant.json < "$manifest"
+base=$("$tool" id "$manifest")
+"$tool" add_dependency "$manifest" "$base" parser formatter examples/grant.json
 ```
 
-The host pins the original bytes with a BLAKE3 identifier and provides a
+The host pins the original bytes of the manifest and of every
+[file list](../cli.md#tests-and-file-lists) that it names with one BLAKE3 identifier and provides a
 separate, trusted [grant](../../examples/grant.json) for one edge. The caller must
 control the grant path and recheck the base before persisting a candidate. Never
-redirect output over the input. The command writes only to stdout and exits with 2
+redirect output over the input. The command prints the new manifest, as an edge changes no list. It
+writes only to stdout and exits with 2
 on refusal. A fault in the text of the manifest is reported with its line and column and,
 inside of a target or field, with their names.
 
@@ -36,24 +38,30 @@ Only `plan` and `verify` look at the files themselves and refuse
 
 ```sh
 "$tool" fmt < "$manifest"
-"$tool" graph < "$manifest"
+"$tool" fmt < src/planning/planning.files
+"$tool" graph "$manifest"
 ```
 
 `fmt` prints the standard layout. Fields follow the order of the
 [CLI reference](../cli.md#manifest). Targets, `excluded`, list entries and comments keep theirs.
-A list stands on one line if it fits into 100 bytes and has no comment, otherwise
-each entry has its own. `graph` prints names, inputs and dependencies as JSON.
+The entries of a field stand on one line if it fits into 100 bytes and has no comment, otherwise
+each has its own. `fmt` tells a file list by its first word and puts each entry on a line. It never
+looks at other files. `graph` prints names, inputs and dependencies as JSON. It counts a file list as an
+input of every target that names it, and so do all checks of a claim: an edit of a list affects these targets.
 
 ## Compare two manifests
 
 ```sh
-git show HEAD:BUILD.sangulum > "$old"
-"$tool" diff "$old" BUILD.sangulum
-"$tool" owners "$old" src/parser_tests.blood
+old=$(mktemp -d)
+git archive HEAD | tar -x -C "$old"
+"$tool" diff "$old/BUILD.sangulum" BUILD.sangulum
+"$tool" owners "$old/BUILD.sangulum" src/planning/graph_tests.blood
 ```
 
+A manifest is read with the file lists beside it, so an old version needs the old lists.
 `diff` shows which declarations differ and ignores layout, comments and the order of entries.
-It knows every field of a target and the list `excluded`.
+It knows every field of a target and `excluded`. A file that moves between the manifest and a list is
+no difference. `tests` stands for the inputs with the word `test`.
 
 ```text
 changed target compiler
@@ -67,8 +75,8 @@ A moved file is one removed and one added entry, because names alone do not prov
 last lines name inputs that look like a test but that no target selects, unless the old
 manifest had the same gap. Such a file never runs, which can be intended.
 
-`owners` names the targets that declare exactly this path, its role (`input`, `test` or `output`) and
-every place that has to change if the file moves. If an entry of `excluded`
+`owners` names the targets that declare exactly this path, its role (`input`, `test`, `output` or `list`) and
+every place that has to change if the file moves, in the manifest or in a list. If an entry of `excluded`
 covers the path, it names that entry. For a deleted file, ask the manifest from before the deletion.
 
 With `--json` as the last operand both print one JSON object with `schema_version` 1. `diff` exits with 0 if
@@ -84,7 +92,7 @@ looks at the files themselves, so only `plan` finds a missing or undeclared one.
 ```
 
 Replace the four manifest paths with the base, left, right and proposed
-merge respectively. The host supplies two protected obligations on stdin,
+merge respectively. Each is read with the file lists of its own directory. The host supplies two protected obligations on stdin,
 left first. Use complete exact changed paths. The checker cannot discover
 omissions in this input. Both commands exit 0 for proved, 1 for refuted
 and 2 for invalid or unknown. A malformed snapshot fails before replay.
@@ -94,16 +102,18 @@ edge absent from the base as added. No impact checks run on a cyclic graph.
 
 Each branch may add or remove dependencies. The merged edge set must keep
 base edges present on both sides and include every new edge. A cycle,
-conflicting rule declarations or two edits to the same file block the
-merge. Target membership changes, input ownership changes and unsupported
-rule edits are inconclusive. The checker evaluates both obligations on the
-base, respective branch and merged graph. The report lists additions on
-the merged witness and removals on the base witness. The fields
-`branch_added` and `branch_removed` give the same comparison between
-each branch and the base, even when the merged claim holds. Removing a dependency
-cannot hide a violation in the base. As with [Rattle](REFERENCES.md#rattle),
-ordering can invalidate an assumption. These checks cover declarations,
-not the timing of actual file reads.
+conflicting rule declarations or two edits to the same file block the merge.
+Target membership changes, input ownership changes and unsupported rule
+edits are inconclusive. It makes no difference whether an input stands in
+the manifest or in a list, but a claim about a list is inconclusive if the
+merge no longer names it. The checker evaluates both obligations on the
+base, respective branch and merged graph. The report lists additions on the
+merged witness and removals on the base witness. The fields `branch_added`
+and `branch_removed` give the same comparison between each branch and the
+base, even when the merged claim holds. Removing a dependency cannot hide a
+violation in the base. As with [Rattle](REFERENCES.md#rattle), ordering can
+invalidate an assumption. These checks cover declarations, not the timing of
+actual file reads.
 
 ## Review and execute a trusted plan
 

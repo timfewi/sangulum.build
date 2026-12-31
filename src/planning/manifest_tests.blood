@@ -4,8 +4,7 @@ namespace sangulum_build.manifest
 const VALID: str = r#"target app {
     rule "blood-program"
     entry "demo.app.main"
-    inputs ["package.blood", "package.lock", "src/app.blood"]
-    tests ["src/app.blood"]
+    inputs ["package.blood", "package.lock", test "src/app.blood"]
     outputs ["build/app"]
     needs [lib]
 }
@@ -13,12 +12,14 @@ const VALID: str = r#"target app {
 target lib {
     rule "blood-program"
     entry "demo.lib.main"
-    inputs ["package.blood", "package.lock", "src/lib.blood"]
-    tests ["src/lib.blood"]
+    inputs ["package.blood", "package.lock", test "src/lib.blood"]
     outputs ["build/lib"]
     needs []
 }
 "#
+
+/// Parses a manifest that names no list.
+fn parse(source: [u8]) -> Manifest fails { sangulum_build.Problem } { parse_files(alone(source))? }
 
 /// Writes `manifest` and the files that `VALID` declares below `project`.
 fn write_project(project: str, manifest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -78,16 +79,14 @@ test "declaration order does not matter" {
 target B {
     rule "blood-program"
     entry "b.main"
-    inputs ["b.blood", "c.blood", "package.blood", "package.lock", "é"]
-    tests ["b.blood", "c.blood"]
+    inputs [test "b.blood", test "c.blood", "package.blood", "package.lock", "é"]
     outputs ["out/B"]
     needs []
 }
 target a {
     rule "blood-program"
     entry "a.main"
-    inputs ["a-b", "a.blood", "a/b", "package.blood", "package.lock"]
-    tests ["a.blood"]
+    inputs ["a-b", test "a.blood", "a/b", "package.blood", "package.lock"]
     outputs ["out/a"]
     needs [B, a-1, b]
 }
@@ -97,14 +96,12 @@ target a {
 target a {
     needs [b, a-1, B]
     outputs ["out/a"]
-    tests ["a.blood"]
-    inputs ["package.lock", "a/b", "a.blood", "package.blood", "a-b"]
+    inputs ["package.lock", "a/b", test "a.blood", "package.blood", "a-b"]
     entry "a.main"
     rule "blood-program"
 }
 target B {
-    inputs ["é", "package.lock", "c.blood", "b.blood", "package.blood"]
-    tests ["c.blood", "b.blood"]
+    inputs ["é", "package.lock", test "c.blood", test "b.blood", "package.blood"]
     needs []
     rule "blood-program"
     outputs ["out/B"]
@@ -132,13 +129,13 @@ test "a fault has the line and column of its text" {
     assert_refused("\n// Only a note.\n", "1:1", "expected at least one target")
     assert_refused("{\"schema_version\": 1}", "1:1", "expected `target` or `excluded`, found `{`")
     assert_refused("target app {\r\n\trule 1", "2:7", "target `app`, field `rule`: expected a string in double quotes, found `1`")
-    assert_refused("$VALID\n}", "19:1", "expected `target` or `excluded`, found `}`")
-    let twice = VALID.replace("[\"src/app.blood\"]", "[\"src/app.blood\", \"src/app.blood\"]")
-    assert_refused(twice, "5:29", "target `app`, field `tests`: duplicate entry `src/app.blood`")
+    assert_refused("$VALID\n}", "17:1", "expected `target` or `excluded`, found `}`")
+    let twice = VALID.replace("test \"src/app.blood\"", "test \"src/app.blood\", \"src/app.blood\"")
+    assert_refused(twice, "4:68", "target `app`, field `inputs`: duplicate entry `src/app.blood`, which BUILD.sangulum:4:51 has already")
     let no_lock = "target `lib`, field `inputs`: `package.lock` is missing, Blood reads it for every target"
-    assert_refused(VALID.replace("\"package.lock\", \"src/lib.blood\"", "\"src/lib.blood\""), "13:12", no_lock)
-    assert_refused(VALID.replace("needs [lib]", "needs [é]"), "7:12", "target `app`, field `needs`: expected the name of a target, found `é`")
-    assert_refused(VALID.replace("\"build/app\"", "\"é日🙂\", 1"), "6:21", "target `app`, field `outputs`: expected a string in double quotes, found `1`")
+    assert_refused(VALID.replace("\"package.lock\", test \"src/lib.blood\"", "test \"src/lib.blood\""), "12:12", no_lock)
+    assert_refused(VALID.replace("needs [lib]", "needs [é]"), "6:12", "target `app`, field `needs`: expected the name of a target, found `é`")
+    assert_refused(VALID.replace("\"build/app\"", "\"é日🙂\", 1"), "5:21", "target `app`, field `outputs`: expected a string in double quotes, found `1`")
 }
 
 test "the text must be plain UTF-8" {
@@ -176,7 +173,7 @@ test "every language declares what it uses from C in the same field" {
     assert parse(VALID.replace(entry, "native [\"c\"] $entry"))?.targets[0].native == Native { c: true }
     for (list, reason) in [
         ("[\"C\"]", "unknown entry `C`, expected `c` or `sqlite3`"),
-        ("[\"c\", \"c\"]", "duplicate entry `c`"),
+        ("[\"c\", \"c\"]", "duplicate entry `c`, which BUILD.sangulum:3:13 has already"),
         ("[\"sqlite3\"]", "`sqlite3` is a C library, list `c` as well"),
         ("[\"c\", \"sqlite3\"]", "the rule `blood-program` cannot link `sqlite3`, because Blood leaves the library's directory out of the program"),
     ] {
@@ -209,8 +206,7 @@ test "paths are relative and have one spelling" {
         ("--dev/a.blood", "starts with `-`"),
     ]
     let lists: Vec<(str, str)> = [
-        ("inputs", "[\"package.blood\", \"package.lock\", \"src/app.blood\"]"),
-        ("tests", "[\"src/app.blood\"]"),
+        ("inputs", "[\"package.blood\", \"package.lock\", test \"src/app.blood\"]"),
         ("outputs", "[\"build/app\"]"),
     ]
     for list in lists {
@@ -230,36 +226,34 @@ test "paths are relative and have one spelling" {
 }
 
 test "a list has no duplicate entry" {
-    assert_values("inputs", "[\"package.blood\", \"package.lock\", \"src/app.blood\"]", [
-        ("[\"src/app.blood\", \"package.blood\", \"src/app.blood\"]", "duplicate entry `src/app.blood`"),
-        (r#"["src/app.blood", "src/\u0061pp.blood"]"#, "duplicate entry `src/app.blood`"),
+    assert_values("inputs", "[\"package.blood\", \"package.lock\", test \"src/app.blood\"]", [
+        ("[\"src/app.blood\", \"package.blood\", \"src/app.blood\"]", "duplicate entry `src/app.blood`, which BUILD.sangulum:4:13 has already"),
+        (r#"["src/app.blood", "src/\u0061pp.blood"]"#, "duplicate entry `src/app.blood`, which BUILD.sangulum:4:13 has already"),
+        ("[test \"src/app.blood\", test \"src/app.blood\"]", "duplicate entry `src/app.blood`, which BUILD.sangulum:4:18 has already"),
     ])
-    assert_values("tests", "[\"src/app.blood\"]", [("[\"src/app.blood\", \"src/app.blood\"]", "duplicate entry `src/app.blood`")])
-    assert_values("outputs", "[\"build/app\"]", [("[\"build/app\", \"build/app\"]", "duplicate entry `build/app`")])
-    assert_values("needs", "[lib]", [("[lib, lib]", "duplicate entry `lib`")])
+    assert_values("outputs", "[\"build/app\"]", [("[\"build/app\", \"build/app\"]", "duplicate entry `build/app`, which BUILD.sangulum:5:14 has already")])
+    assert_values("needs", "[lib]", [("[lib, lib]", "duplicate entry `lib`, which BUILD.sangulum:6:12 has already")])
 }
 
 /// Changes one declaration at a time, first of `app` and then of `lib`. The other one stays valid.
 test "an incomplete or conflicting declaration of any target is refused" {
     for name in ["app", "lib"] {
-        let inputs = "inputs [\"package.blood\", \"package.lock\", \"src/$name.blood\"]"
-        let tests = "tests [\"src/$name.blood\"]"
+        let own = "test \"src/$name.blood\""
+        let inputs = "inputs [\"package.blood\", \"package.lock\", $own]"
         let output = "outputs [\"build/$name\"]"
         let place = "target `$name`, field"
         let no_package = "$place `inputs`: `package.blood` is missing, Blood reads it for every target, unless you declare the `workspace.blood` of a workspace"
         let no_lock = "$place `inputs`: `package.lock` is missing, Blood reads it for every target"
-        assert_edit(inputs, "inputs [\"package.lock\", \"src/$name.blood\"]", no_package)
-        assert_edit(inputs, "inputs [\"sub/package.blood\", \"package.lock\", \"src/$name.blood\"]", no_package)
-        assert_edit(inputs, "inputs [\"package.blood\", \"src/$name.blood\"]", no_lock)
-        assert_edit(inputs, "inputs [\"package.blood\", \"sub/package.lock\", \"src/$name.blood\"]", no_lock)
+        assert_edit(inputs, "inputs [\"package.lock\", $own]", no_package)
+        assert_edit(inputs, "inputs [\"sub/package.blood\", \"package.lock\", $own]", no_package)
+        assert_edit(inputs, "inputs [\"package.blood\", $own]", no_lock)
+        assert_edit(inputs, "inputs [\"package.blood\", \"sub/package.lock\", $own]", no_lock)
 
-        let sources = "$inputs\n    $tests"
-        let metadata = "\"package.blood\", \"package.lock\""
         let no_tests = "describes a package and holds no tests"
-        assert_edit(sources, "inputs [\"package.blood\"] tests [\"package.blood\"]", no_lock)
-        for file in ["package.blood", "sub/package.blood", "workspace.blood", "sub/workspace.blood"] {
-            let more = if file == "package.blood" { metadata } else { "$metadata, \"$file\"" }
-            assert_edit(sources, "inputs [$more] tests [\"$file\"]", "$place `tests`: `$file` $no_tests")
+        assert_edit(inputs, "inputs [test \"package.blood\"]", no_lock)
+        assert_edit(inputs, "inputs [test \"package.blood\", \"package.lock\"]", "$place `inputs`: `package.blood` $no_tests")
+        for file in ["sub/package.blood", "workspace.blood", "sub/workspace.blood"] {
+            assert_edit(inputs, "inputs [\"package.blood\", \"package.lock\", test \"$file\"]", "$place `inputs`: `$file` $no_tests")
         }
 
         for path in ["BUILD.sangulum", "BUILD.sangulum/x"] {
@@ -278,26 +272,26 @@ test "the profile selects the build command and leaves the test command alone" {
         let message = "target `app`, field `profile`: unknown profile `$value`, expected `dev` or `release`"
         assert_edit("entry \"demo.app.main\"", "entry \"demo.app.main\" profile \"$value\"", message)
     }
-    let go = "target tool { rule \"go-program\" profile \"release\" entry \".\" inputs [\"go.mod\", \"main.go\", \"main_test.go\"] tests [\"main_test.go\"] outputs [\"build/tool\"] needs [] }"
+    let go = "target tool { rule \"go-program\" profile \"release\" entry \".\" inputs [\"go.mod\", \"main.go\", test \"main_test.go\"] outputs [\"build/tool\"] needs [] }"
     assert_refused(go, "1:41", "target `tool`, field `profile`: the rule `go-program` has no profiles, remove the field")
 }
 
 test "a workspace target declares its members instead of package files in the project directory" {
-    let package = "inputs [\"package.blood\", \"package.lock\", \"src/app.blood\"]"
-    let workspace = "inputs [\"workspace.blood\", \"src/app.blood\", \"lib/package.blood\"]"
+    let package = "inputs [\"package.blood\", \"package.lock\", test \"src/app.blood\"]"
+    let workspace = "inputs [\"workspace.blood\", test \"src/app.blood\", \"lib/package.blood\"]"
     let app = parse(VALID.replace(package, workspace))?.targets[0]
     assert sangulum_build.rules.in_workspace(app)
     assert !sangulum_build.rules.in_workspace(parse(VALID)?.targets[0])
     let no_member = "target `app`, field `inputs`: no `package.blood` of a member of `workspace.blood`, declare the files of every member"
-    assert_edit(package, "inputs [\"workspace.blood\", \"src/app.blood\"]", no_member)
-    assert_edit(package, "inputs [\"workspace.blood\", \"src/app.blood\", \"lib/my-package.blood\"]", no_member)
+    assert_edit(package, "inputs [\"workspace.blood\", test \"src/app.blood\"]", no_member)
+    assert_edit(package, "inputs [\"workspace.blood\", test \"src/app.blood\", \"lib/my-package.blood\"]", no_member)
     // Only the file in the project directory makes a workspace.
     let no_package = "target `app`, field `inputs`: `package.blood` is missing, Blood reads it for every target, unless you declare the `workspace.blood` of a workspace"
-    assert_edit(package, "inputs [\"sub/workspace.blood\", \"src/app.blood\", \"lib/package.blood\"]", no_package)
+    assert_edit(package, "inputs [\"sub/workspace.blood\", test \"src/app.blood\", \"lib/package.blood\"]", no_package)
 }
 
 test "paths that only share a prefix do not overlap" {
-    let sibling = VALID.replace("\"src/lib.blood\"]\n    tests", "\"src/lib.blood\", \"build/ab\"]\n    tests")
+    let sibling = VALID.replace("\"src/lib.blood\"]", "\"src/lib.blood\", \"build/ab\"]")
     assert parse(sibling.replace("build/app", "build/a"))?.targets[0].outputs == ["build/a"]
     assert parse(sibling)?.targets[1].inputs.contains("build/ab")
     assert parse(VALID.replace("build/app", "src/app"))?.targets[0].outputs == ["src/app"]
@@ -305,12 +299,15 @@ test "paths that only share a prefix do not overlap" {
     assert parse(VALID.replace("build/app", beside))?.targets[0].outputs == [beside]
 }
 
-test "tests are Blood files among the inputs" {
-    assert_values("tests", "[\"src/app.blood\"]", [
-        ("[\"src/lib.blood\"]", "`src/lib.blood` is missing in `inputs`"),
-        ("[\"src/app.blood\", \"src/more.blood\"]", "`src/more.blood` is missing in `inputs`"),
-        ("[\"package.lock\"]", "`package.lock` is not a `.blood` file"),
+test "a program and a test target select at least one Blood file" {
+    let missing = "write `test` before each file whose tests the target runs, at least one"
+    assert_values("inputs", "[\"package.blood\", \"package.lock\", test \"src/app.blood\"]", [
+        ("[\"package.blood\", test \"package.lock\", \"src/app.blood\"]", "`package.lock` is marked as `test` but is not a `.blood` file"),
+        ("[\"package.blood\", \"package.lock\", \"src/app.blood\"]", missing.clone()),
     ])
+    let suite = "target suite { rule \"blood-test\" inputs [\"package.blood\", \"package.lock\", \"src/app.blood\"] needs [] }"
+    assert_refused(suite, "1:41", "target `suite`, field `inputs`: $missing")
+    assert parse(suite.replace("blood-test", "blood-library"))?.targets[0].tests.is_empty()
 }
 
 test "a program has one output" {
@@ -345,7 +342,7 @@ test "excluded paths are plain, sorted and apart from every input" {
     ] {
         assert_refused("excluded [\"a\", \"$path\"]\n$VALID", "1:16", "field `excluded`: $reason")
     }
-    assert_refused("excluded [\"a\", \"a\"]\n$VALID", "1:16", "field `excluded`: duplicate entry `a`")
+    assert_refused("excluded [\"a\", \"a\"]\n$VALID", "1:16", "field `excluded`: duplicate entry `a`, which BUILD.sangulum:1:11 has already")
     assert_refused("excluded [\"a\"]", "1:1", "expected at least one target")
 }
 
@@ -374,8 +371,8 @@ test "load does not look at the declared files" {
         std.sys.write_text("/work/BUILD.sangulum", VALID)?
         let manifest = load("/work")?
         assert manifest == parse(VALID)?
-        let absent = "BUILD.sangulum: target `app`, field `inputs`: `package.blood` does not exist"
-        assert (try check_inputs("/work", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", absent))
+        let absent = "BUILD.sangulum:4:13: target `app`, field `inputs`: `package.blood` does not exist"
+        assert (try check_inputs("/work", manifest, read("/work/BUILD.sangulum")?)).err() == .Some(sangulum_build.problem("invalid_manifest", absent))
     }
 }
 
@@ -396,8 +393,8 @@ test "load does not open the declared files" {
         write_project("/work", VALID)?
         let manifest = load("/work")?
         assert manifest == parse(VALID)?
-        let denied = "BUILD.sangulum: target `app`, field `inputs`: `package.blood` cannot be opened: Permission denied"
-        assert (try check_inputs("/work", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", denied))
+        let denied = "BUILD.sangulum:4:13: target `app`, field `inputs`: `package.blood` cannot be opened: Permission denied"
+        assert (try check_inputs("/work", manifest, read("/work/BUILD.sangulum")?)).err() == .Some(sangulum_build.problem("invalid_manifest", denied))
     }
 }
 
@@ -467,9 +464,11 @@ test "load refuses a huge file" {
 
 /// What `check_inputs` says about the input `src/app.blood` of a project below `temp`.
 priv fn check_app(project: str) -> Option<str> needs { std.sys.Fs } fails { sangulum_build.Problem } {
-    let refusal = (try check_inputs(project, parse(VALID)?)).err()
+    let refusal = (try check_inputs(project, parse(VALID)?, alone(std.bytes.of_str(VALID)))).err()
     let .Some(problem) = refusal else { return .None }
-    .Some(problem.message.replace("BUILD.sangulum: target `app`, field `inputs`: `src/app.blood` ", ""))
+    let parts = problem.message.split(": target `app`, field `inputs`: `src/app.blood` ")
+    // Anything else stays visible, so that no test takes it for a success.
+    .Some(parts.get_cloned(1) ?? problem.message.clone())
 }
 
 const LINKED: str = "is or passes through a symbolic link, declare the real file"
@@ -478,11 +477,12 @@ const LINKED: str = "is or passes through a symbolic link, declare the real file
 priv fn assert_input(project: str, input: str, fault: str)
     needs { std.sys.Fs, std.test.Asserts } fails { sangulum_build.Problem } {
     for name in ["app", "lib"] {
-        let own = "\"src/$name.blood\"]\n    tests"
+        let own = "test \"src/$name.blood\"]"
         assert VALID.contains(own)
-        let manifest = parse(VALID.replace(own, "\"$input\", $own"))?
-        let message = "BUILD.sangulum: target `$name`, field `inputs`: `$input` $fault"
-        assert (try check_inputs(project, manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+        let source = VALID.replace(own, "\"$input\", $own")
+        let refusal = (try check_inputs(project, parse(source)?, alone(std.bytes.of_str(source)))).err()
+        assert refusal is .Some(problem) && problem.message.starts_with("BUILD.sangulum:")
+            && problem.message.ends_with(": target `$name`, field `inputs`: `$input` $fault")
     }
 }
 
@@ -522,7 +522,7 @@ test "a device is refused before it is opened" {
         let manifest = parse(VALID)?
         manifest.targets[0].inputs = ["null"]
         let message = "BUILD.sangulum: target `app`, field `inputs`: `null` is not a regular file"
-        assert (try check_inputs("/dev", manifest)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+        assert (try check_inputs("/dev", manifest, alone([]))).err() == .Some(sangulum_build.problem("invalid_manifest", message))
     }
 }
 
@@ -632,8 +632,9 @@ test "the project directory may be reached through symbolic links" {
 
 test "the diamond fixture is valid" {
     provide { std.sys.SystemFs } {
-        let manifest = load("fixtures/diamond")?
-        check_inputs("fixtures/diamond", manifest)?
+        let files = read("fixtures/diamond/BUILD.sangulum")?
+        let manifest = parse_files(files)?
+        check_inputs("fixtures/diamond", manifest, files)?
         let names: Vec<str> = []
         let deps: Vec<str> = []
         for target in manifest.targets {
@@ -649,7 +650,7 @@ test "the diamond fixture is valid" {
 /// `VALID` with more `inputs` for `lib` and with `excluded`.
 priv fn with_lists(inputs: Vec<str>, excluded: Vec<str>) -> str {
     let more = std.text.join(inputs.map { path => std.json.encode(path) }, ", ")
-    let source = VALID.replace("\"src/lib.blood\"]\n    tests", "\"src/lib.blood\", $more]\n    tests")
+    let source = VALID.replace("\"src/lib.blood\"]", "\"src/lib.blood\", $more]")
     "${source}excluded [${std.text.join(excluded.map { path => std.json.encode(path) }, ", ")}]"
 }
 

@@ -65,8 +65,7 @@ targets. This is its manifest without `formatter` and `compiler`, which look lik
 target core {
     rule "blood-program"
     entry "diamond.core.main"
-    inputs ["package.blood", "package.lock", "src/core.blood"]
-    tests ["src/core.blood"]
+    inputs ["package.blood", "package.lock", test "src/core.blood"]
     outputs ["build/core"]
     needs []
 }
@@ -74,8 +73,7 @@ target core {
 target parser {
     rule "blood-program"
     entry "diamond.parser.main"
-    inputs ["package.blood", "package.lock", "src/parser.blood"]
-    tests ["src/parser.blood"]
+    inputs ["package.blood", "package.lock", test "src/parser.blood"]
     outputs ["build/parser"]
     needs [core]
 }
@@ -89,8 +87,7 @@ A file holds one or more targets. Each field can appear at most once.
 | `profile` | Optional `dev` or `release` for a [Blood build](#profile) with an output. |
 | `native`  | Optional. What the target uses from C, `c` and `sqlite3`. See [native code](#native-code). |
 | `entry`   | A Blood main function or a local Go package. Omit for Blood libraries and standalone tests. |
-| `inputs`  | The target's own files, including package files and selected test sources. |
-| `tests`   | One or more inputs containing tests. Libraries may omit this field or use `[]`. |
+| `inputs`  | The target's own files, including package files. [`test`](#tests-and-file-lists) stands before a file whose tests the target runs. |
 | `outputs` | One executable for a program, one archive for a Go library, optional for a Blood library. Omit or use `[]` for tests. |
 | `needs`   | Direct dependencies, possibly `[]`. |
 
@@ -100,17 +97,57 @@ same entry twice. Beside the targets the file can hold one list of
 
 The manifest of [Sangulum Build itself](../BUILD.sangulum) is a larger example.
 
+### Tests and file lists
+
+An entry of `inputs` is one of these:
+
+| Entry | Meaning |
+| ----- | ------- |
+| `"src/queue.blood"` | A file that the commands of the target can read. |
+| `test "src/queue_tests.blood"` | The same, and the target runs its tests. A program and a test target need at least one. |
+| `list "src/queue.files"` | Every file that this list names. |
+
+A list is a file of its own, whose name ends with `.files`. It keeps the names of the sources
+beside the sources, so that a change in one directory touches neither the manifest nor the list of
+another directory. A list for a large target can look like this:
+
+```text
+// src/store/store.files
+source "store.blood"
+test "store_tests.blood"
+// Prepared answers for the tests.
+source "testdata/answers.json"
+```
+
+- Each entry has the word `source` or `test` before a path. **The path starts at the directory of
+  the list.** It must stay below it, so `../` is an error.
+- `source` before a file that looks like a test says that no test of this file runs. Go runs
+  every `*_test.go` file of a package and needs `test` there.
+- The word `list` works only in the manifest, so a list never includes another one. It can declare such a
+  file with `source` as plain data. There are no patterns. A list without an entry is an error.
+- Line breaks have no meaning, as in the manifest. `sangulum-lang fmt` puts each entry on a line of its own.
+- Several targets can name the same list. All targets together can have 250,000 inputs, whose
+  paths have at most 64 MiB. One target gets every file once: a file or list that it names twice
+  is an error, whose message has both places.
+- A list belongs to the manifest. The commands do not see it, unless it is an input as well. It
+  must exist and must not be a link. It cannot be an output or be excluded.
+
+`plan` gives the same actions whether a file stands in the manifest or in a list. The field
+`manifests` of `plan --json` names the manifest and all lists that were read for them.
+
 ### Syntax
 
 - `rule`, `profile` and `entry` take a string, `needs` a list of bare target names and the other
-  fields and `excluded` a list of strings. A string follows the rules of JSON.
+  fields and `excluded` a list of strings. Only in `inputs` a string can have a word before it. A
+  string follows the rules of JSON.
 - Entries of a list are separated by commas. A comma may follow the last one.
 - A comment starts with `//` and has a line of its own. It stands above a target, a
-  field, `excluded`, an entry of a list or a closing bracket. A comment behind code is an error,
+  field, `excluded`, an entry or a closing bracket. A comment behind code is an error,
   so it is always clear what a comment describes.
 - White space has no meaning. There are no variables, conditions, patterns or commands.
+- An entry of a file list ends without a comma. Comments work as in the manifest.
 
-`sangulum-lang fmt` reads a manifest on stdin and prints it in the standard layout. It
+`sangulum-lang fmt` reads a manifest or a file list on stdin and prints it in the standard layout. It
 keeps every comment and the order of targets and entries, see the
 [language guide](language/README.md).
 
@@ -164,8 +201,7 @@ target calc {
 
 target calc-tests {
     rule "go-test"
-    inputs ["go.mod", "calc/calc_test.go"]
-    tests ["calc/calc_test.go"]
+    inputs ["go.mod", test "calc/calc_test.go"]
     needs [calc]
 }
 ```
@@ -216,9 +252,8 @@ target initials {
         "letters/src/letters.blood",
         "words/package.blood",
         "words/src/words.blood",
-        "words/src/words_tests.blood",
+        test "words/src/words_tests.blood",
     ]
-    tests ["words/src/words_tests.blood"]
     outputs ["build/initials"]
     needs []
 }
@@ -227,7 +262,7 @@ target initials {
 - Declare the files of **every** member, also of those that the program does not use. Blood
   loads the whole workspace for each command and refuses it if a member is missing or
   has no sources. This applies to library and test targets too.
-- `tests` names files, not packages. `blood test words` in a checkout corresponds to all
+- `test` stands before files, not packages. `blood test words` in a checkout corresponds to all
   test files of `words`. They can come from several members.
 - Declare the `package.lock` beside `workspace.blood` if there is one. Blood reads it as soon
   as it exists. The lock of a member has no effect.
@@ -251,8 +286,7 @@ The [Go example](../examples/hello-go) declares a single main package.
 target hello {
     rule "go-program"
     entry "."
-    inputs ["go.mod", "main.go", "main_test.go"]
-    tests ["main_test.go"]
+    inputs ["go.mod", "main.go", test "main_test.go"]
     outputs ["build/hello"]
     needs []
 }
@@ -272,7 +306,7 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   The rule uses the local SDK with workspace discovery and module downloads
   disabled, and without C unless the target declares [`native`](#native-code).
   It cannot fetch missing dependencies.
-- List every owned `*_test.go` file in both `inputs` and `tests`. The build
+- List every owned `*_test.go` file with the word `test`. The build
   omits these files. The test action includes the selected target's test
   files and runs their package directories once each, sorted by path. Keep
   embedded resources separate from test sources.
@@ -320,8 +354,7 @@ target hello {
     rule "go-program"
     native ["c", "sqlite3"]
     entry "."
-    inputs ["go.mod", "include/name.h", "main.go", "main_test.go", "message.txt"]
-    tests ["main_test.go"]
+    inputs ["go.mod", "include/name.h", "main.go", test "main_test.go", "message.txt"]
     outputs ["build/hello"]
     needs []
 }
@@ -376,14 +409,15 @@ directory with the manifest and fail with `undeclared_source` if no target decla
 source file that counts by the rules below:
 
 ```text
-BUILD.sangulum: declare these sources or list them in `excluded`, no command sees them: `broken_test.go` (add to `inputs` and `tests` of `hello`)
+BUILD.sangulum: declare these sources or list them in `excluded`, no command sees them: `broken_test.go` (add as `test` to `inputs` of `hello`)
 ```
 
-The hint names the fields and every target that owns a source in the same directory, or
-else the rule of the targets that can take the file. A name like `*_test.go` or
+The hint names every target that owns a source in the same directory, or
+else the rule of the targets that can take the file. If a list lies in that directory or above it,
+the hint has the line for the nearest one. A name like `*_test.go` or
 `*_tests.blood` counts as a test. It is a guess that you should check. If no target can
 declare the file as it is, such as a link, the hint says what to do first. The message
-names at most 20 files. A Blood test that is in `inputs` but not in `tests` still does
+names at most 20 files. A Blood test that is in `inputs` without the word `test` does
 not run and is not reported.
 
 If no target should use a file, name it in `excluded` and say why. The list stands
@@ -431,22 +465,23 @@ excluded [
 A target name has 1 to 64 ASCII letters, digits, `.`, `_` or `-` and starts with a
 letter or digit.
 
-Paths are relative to the project directory and separate directories with `/`.
+Paths in the manifest are relative to the project directory, those in a
+[file list](#tests-and-file-lists) to the directory of the list. They separate directories with `/`.
 Absolute paths, `.` and `..`, empty parts as in `src//core.blood` or `src/`,
 backslashes, control characters and a leading `-` are errors.
 
-An output must not be the manifest or an input of any target. It also must not lie
+An output must not be the manifest, one of its lists or an input of any target. It also must not lie
 below one of them, nor be a directory that holds one. Whole names count: `build/a`
 and `build/ab` do not conflict.
 
 ### Files and links
 
-`BUILD.sangulum` and every input must be regular files that can be opened for
+`BUILD.sangulum`, its lists and every input must be regular files that can be opened for
 reading. A missing or unreadable file, a directory and a special file such as a
 device or a FIFO are mistakes. Build opens each input only to see that it can be
 read and does not wait for it.
 
-The manifest must not be a symbolic link, wherever the link leads. Neither may an
+The manifest must not be a symbolic link, wherever the link leads. Neither may a list, an
 input or a directory on its path below the project directory, because a link would
 hide which file is really read. Build reports the link and does not look at its
 destination. The project directory itself may be a link or be reached through links.
@@ -455,18 +490,20 @@ destination. The project directory itself may be a link or be reached through li
 
 The manifest is checked as a whole. One mistake in any target fails the request
 with the code `invalid_manifest`, even if it asks for another target. The message
-describes the first mistake found. A manifest of more than 1 MiB is a mistake too.
-A mistake in the text starts with its line and column, both counted from 1 in
-characters. Then follow the target, the field and the value. These are the messages
-for a missing comma, a misspelled field, an absolute path, an output over a source and
-an absent file:
+describes the first mistake found. A manifest that has more than 1 MiB together with its lists
+is a mistake too. A mistake in the text starts with its file, line and column, the last two
+counted from 1 in characters. Then follow the target, the field and the value. These are the messages
+for a missing comma, a misspelled field, an absolute path, an output over a source, an
+absent file, an absent list and a mistake in a list:
 
 ```text
-BUILD.sangulum:13:29: target `parser`, field `inputs`: expected `,` or `]`, found `"`
-BUILD.sangulum:13:5: target `parser`: unknown field `input`, allowed are rule, profile, entry, inputs, tests, outputs, needs
-BUILD.sangulum:13:46: target `parser`, field `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
-BUILD.sangulum:15:14: target `parser`, field `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
-BUILD.sangulum: target `parser`, field `inputs`: `src/parsr.blood` does not exist
+BUILD.sangulum:12:29: target `parser`, field `inputs`: expected `,` or `]`, found `"`
+BUILD.sangulum:12:5: target `parser`: unknown field `input`, allowed are rule, profile, native, entry, inputs, outputs, needs
+BUILD.sangulum:12:51: target `parser`, field `inputs`: path `/src/parser.blood` is absolute, write it relative to the project
+BUILD.sangulum:13:14: target `parser`, field `outputs`: `src/core.blood` overlaps the input `src/core.blood` of target `core`
+BUILD.sangulum:12:51: target `parser`, field `inputs`: `src/parsr.blood` does not exist
+BUILD.sangulum:12:29: target `parser`, field `inputs`: the list `src/parser.files` does not exist
+src/parser.files:2:1: expected `source` or `test`, found `"`
 ```
 
 A dependency on a target that does not exist, dependencies in a circle and
@@ -502,6 +539,7 @@ $ sangulum plan parser --project fixtures/diamond --json
   "operation": "plan",
   "ok": true,
   "target": "parser",
+  "manifests": ["BUILD.sangulum"],
   "actions": [
     {
       "id": "parser:build",
@@ -616,7 +654,10 @@ formatter
 parser
 ```
 
-With `--json` it prints one object. If no changed path touches a declared input, as in
+A changed [file list](#tests-and-file-lists) affects every target that names it, because Build
+does not know what it said before.
+
+With `--json` it prints one object. If no changed path touches a declared input or list, as in
 the second call, `targets` is empty and `reason` says so:
 
 ```console
@@ -629,7 +670,7 @@ $ sangulum affected --changed README.md --project fixtures/diamond --json
 | Field        | Meaning                                                                       |
 | ------------ | ----------------------------------------------------------------------------- |
 | `targets`    | The names of all affected targets.                                            |
-| `undeclared` | The changed paths that touch no input of any target, relative to the project. |
+| `undeclared` | The changed paths that touch no input or list of any target, relative to the project. |
 | `reason`     | `input_changed` if any target is affected, otherwise `no_declared_input`.     |
 
 Both lists are sorted bytewise and have no duplicates. The order, repetition and

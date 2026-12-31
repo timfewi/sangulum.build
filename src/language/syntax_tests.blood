@@ -4,8 +4,7 @@ namespace sangulum_build.language
 priv const VALID: str = r#"target app {
     rule "blood-program"
     entry "demo.app.main"
-    inputs ["package.blood", "src/app.blood"]
-    tests ["src/app.blood"]
+    inputs ["package.blood", test "src/app.blood"]
     outputs ["build/app"]
     needs [core, util]
 }
@@ -36,7 +35,8 @@ test "a target keeps its values in the order of the text" {
     assert app.rule.value == "blood-program"
     assert app.entry is .Some(entry) && entry.value == "demo.app.main"
     assert values(app.inputs) == ["package.blood", "src/app.blood"]
-    assert values(app.tests) == ["src/app.blood"]
+    assert app.inputs.items.map { item => item.mark } == [Mark.Source, .Test]
+    assert app.lists.is_empty()
     assert values(app.outputs) == ["build/app"]
     assert values(app.needs) == ["core", "util"]
 }
@@ -45,7 +45,7 @@ test "spans select the exact text of a value" {
     let app = parse(VALID)?.targets[0]
     assert VALID[app.name.start..app.name.end] == "app"
     assert VALID[app.rule.start..app.rule.end] == "\"blood-program\""
-    assert VALID[app.inputs.start..app.inputs.tail] == "[\"package.blood\", \"src/app.blood\""
+    assert VALID[app.inputs.start..app.inputs.tail] == "[\"package.blood\", test \"src/app.blood\""
     assert VALID[app.needs.items[1].start..app.needs.items[1].end] == "util"
     assert app.needs.tail == app.needs.items[1].end
     let alone = parse(VALID.replace("core, util", ""))?.targets[0]
@@ -53,7 +53,7 @@ test "spans select the exact text of a value" {
 }
 
 test "fields may have any order and any white space" {
-    let shuffled = "target app{needs[core,util,]\r\n\toutputs [\"build/app\" , ]entry\"demo.app.main\"rule \"blood-program\"tests [\"src/app.blood\"]\n\n\ninputs [\n\"package.blood\",\n\"src/app.blood\"\n]}"
+    let shuffled = "target app{needs[core,util,]\r\n\toutputs [\"build/app\" , ]entry\"demo.app.main\"rule \"blood-program\"\n\n\ninputs [\n\"package.blood\",\ntest\n\"src/app.blood\"\n]}"
     assert format(parse(shuffled)?) == VALID
 }
 
@@ -89,7 +89,7 @@ test "a program requires every core field once" {
 }
 
 test "unknown and misplaced words are refused" {
-    let allowed = "allowed are rule, profile, native, entry, inputs, tests, outputs, needs"
+    let allowed = "allowed are rule, profile, native, entry, inputs, outputs, needs"
     assert_edit("needs [", "deps [", "outputs [\"build/app\"]\n    ", "", "unknown field `deps`, $allowed")
     assert_fault("target a { Rule \"x\" }", "{ ", "", "unknown field `Rule`, $allowed")
     assert_fault("target a { \"rule\" }", "{ ", "", "expected a field or `}`, found `\"`")
@@ -118,6 +118,60 @@ test "lists are separated by commas" {
     assert_edit("[$named]\n}\n", "[core", "needs [core", "needs", "expected `,` or `]`, found the end of the file")
 }
 
+test "a word before an input says what it is" {
+    let own = "test \"src/app.blood\""
+    let source = VALID.replace(own, "$own, list \"src/ui/app.files\"")
+    let inputs = parse(source)?.targets[0].inputs
+    assert inputs.items.map { item => item.mark } == [Mark.Source, .Test, .List]
+    assert source[inputs.items[2].start..inputs.items[2].end] == "\"src/ui/app.files\""
+    assert format(parse(source)?) == source
+    assert_edit(own, "source \"src/app.blood\"", "[\"package.blood\", ", "inputs", "`inputs` has no word for a source, remove `source`")
+    assert_edit(own, "tests \"src/app.blood\"", "[\"package.blood\", ", "inputs", "expected a string, `test` or `list`, found `tests`")
+    assert_edit(own, "test src", "[\"package.blood\", test ", "inputs", "expected a string in double quotes, found `src`")
+    assert_edit("[\"build/app\"]", "[test \"build/app\"]", "outputs [", "outputs", "expected a string in double quotes, found `test`")
+    assert_edit("    outputs", "    tests [\"src/app.blood\"]\n    outputs", "$own]\n    ", "", "the field `tests` is gone, write `test` before the file in `inputs`")
+}
+
+/// A list with a comment at every place that allows one.
+priv const LIST: str = r#"// The queue.
+source "queue.blood"
+// Slow.
+
+// Runs alone.
+test "queue_tests.blood"
+source "helper/support_tests.blood"
+// The end.
+"#
+
+test "a list keeps its order and its comments" {
+    let listing = parse_list(LIST)?
+    assert listing.items.map { item => item.value.clone() } == ["queue.blood", "queue_tests.blood", "helper/support_tests.blood"]
+    assert listing.items.map { item => item.mark } == [Mark.Source, .Test, .Source]
+    assert format_list(listing) == LIST
+    assert format_list(parse_list(LIST.replace("\n", "\r\n"))?) == LIST
+    assert format_list(parse_list("source\"a\"test \"b\"\n\n source \"c\"")?) == "source \"a\"\ntest \"b\"\nsource \"c\"\n"
+    assert parse_list("")?.items.is_empty()
+}
+
+test "a list holds nothing but sources and tests" {
+    for (source, at, reason) in [
+        ("source \"a\"\nlist \"b.files\"", "source \"a\"\n".len(), "only `BUILD.sangulum` names lists, add this one to `inputs` there"),
+        ("\"a\"", 0, "expected `source` or `test`, found `\"`"),
+        ("target a {}", 0, "expected `source` or `test`, found `target`"),
+        ("source a", 7, "expected a string in double quotes, found `a`"),
+        ("source \"a\", source \"b\"", 10, "expected `source` or `test`, found `,`"),
+        ("source \"a\" // Behind.", 11, "a comment needs a line of its own, move it above what it describes"),
+    ] {
+        let .Some(fault) = (try parse_list(source)).err() else { assert false; return }
+        assert fault == Fault { target: "", field: "", at, reason: reason.clone() }
+    }
+}
+
+test "the first word tells a list from a manifest" {
+    for source in [LIST, "test \"a\"", "// Only.\n\nsource", "list \"a.files\""] { assert is_list(source) }
+    for source in ["", "// Only a note.", VALID, "excluded []", "sources \"a\"", "\"a\""] { assert !is_list(source) }
+}
+
 /// Comments at every place that allows one, with blank lines between them.
 priv const COMMENTED: str = r#"// The license.
 
@@ -134,11 +188,7 @@ target app {
     inputs [
         "package.blood",
         // The program.
-        "src/app.blood",
-    ]
-    tests [
-        "src/app.blood",
-        // Add more tests.
+        test "src/app.blood",
     ]
     // The output.
     outputs ["build/app"]
@@ -218,7 +268,7 @@ test "a long list has a line for each entry" {
     let quoted = files.map { file => "\"$file\"" }
     let line = "inputs [${std.text.join(quoted, ", ")}]"
     let long = "inputs [\n        ${std.text.join(quoted, ",\n        ")},\n    ]"
-    let before = "inputs [\"package.blood\", \"src/app.blood\"]"
+    let before = "inputs [\"package.blood\", test \"src/app.blood\"]"
     assert line.len() > 100
     let expected = VALID.replace(before, long)
     assert format(parse(VALID.replace(before, line))?) == expected

@@ -22,7 +22,9 @@ test "shared source changes rebuild both programs and test changes never rebuild
         let fixture = "fixtures/libraries"
         let manifest = sangulum_build.manifest.load(fixture)?
         for target in manifest.targets {
-            for file in target.inputs {
+            let files = target.inputs.clone()
+            files.append_cloned(target.lists)
+            for file in files {
                 sangulum_build.workspace.write(project, file, std.sys.Fs.read("$fixture/$file")?)?
             }
         }
@@ -78,8 +80,7 @@ test "a test target alone produces no build, output or empty publication" {
         }
         sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target suite {
     rule "blood-test"
-    inputs ["package.blood", "package.lock", "src/score.blood", "src/left.blood"]
-    tests ["src/left.blood"]
+    inputs ["package.blood", "package.lock", "src/score.blood", test "src/left.blood"]
     needs []
 }
 "#)?

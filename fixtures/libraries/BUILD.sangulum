@@ -1,15 +1,14 @@
 // Both programs consume the same Blood sources.
 target score {
     rule "blood-library"
-    inputs ["package.blood", "package.lock", "src/score.blood"]
+    inputs ["package.blood", "package.lock", list "src/score.files"]
     needs []
 }
 
 target left {
     rule "blood-program"
     entry "demo.left.main"
-    inputs ["package.blood", "package.lock", "src/left.blood"]
-    tests ["src/left.blood"]
+    inputs ["package.blood", "package.lock", test "src/left.blood"]
     outputs ["build/left"]
     needs [score]
 }
@@ -17,8 +16,7 @@ target left {
 target right {
     rule "blood-program"
     entry "demo.right.main"
-    inputs ["package.blood", "package.lock", "src/right.blood"]
-    tests ["src/right.blood"]
+    inputs ["package.blood", "package.lock", test "src/right.blood"]
     outputs ["build/right"]
     needs [score]
 }
@@ -34,15 +32,13 @@ target calc {
 
 target calc-tests {
     rule "go-test"
-    inputs ["go.mod", "calc/calc_test.go"]
-    tests ["calc/calc_test.go"]
+    inputs ["go.mod", list "calc/tests.files"]
     needs [calc]
 }
 
 // This check runs after both programs and the Go tests.
 target suite {
     rule "blood-test"
-    inputs ["package.blood", "package.lock", "src/contract_tests.blood"]
-    tests ["src/contract_tests.blood"]
+    inputs ["package.blood", "package.lock", test "src/contract_tests.blood"]
     needs [calc-tests, left, right]
 }

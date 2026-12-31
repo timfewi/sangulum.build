@@ -1,0 +1,3 @@
+source "format.blood"
+source "syntax.blood"
+test "syntax_tests.blood"

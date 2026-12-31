@@ -1,0 +1,6 @@
+source "fingerprint.blood"
+test "fingerprint_tests.blood"
+source "objects.blood"
+test "objects_tests.blood"
+source "reuse.blood"
+test "reuse_tests.blood"

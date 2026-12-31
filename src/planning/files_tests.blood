@@ -1,0 +1,261 @@
+namespace sangulum_build.manifest
+
+/// One target with a list of its own and one that both share.
+priv const ROOT: str = r#"target app {
+    rule "blood-program"
+    entry "demo.app.main"
+    inputs [
+        "package.blood",
+        "package.lock",
+        list "src/app/app.files",
+        list "src/shared.files",
+        "src/main.blood",
+    ]
+    outputs ["build/app"]
+    needs []
+}
+
+target lib {
+    rule "blood-library"
+    inputs ["package.blood", "package.lock", list "src/shared.files"]
+    needs []
+}
+"#
+
+priv const APP: str = "// The window.\nsource \"window.blood\"\ntest \"window_tests.blood\"\n"
+priv const SHARED: str = "source \"shared/text.blood\"\ntest \"shared/text_tests.blood\"\n"
+
+fn list_text(path: str, text: str) -> ListText { ListText { path: path.clone(), text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) } }
+
+priv fn bundle(root: str, app: str, shared: str) -> Files {
+    Files { root: alone(std.bytes.of_str(root)).root, lists: [list_text("src/app/app.files", app), list_text("src/shared.files", shared)] }
+}
+
+/// Requires that these texts are refused with this message.
+priv fn assert_files(files: Files, message: str) needs { std.test.Asserts } {
+    assert (try parse_files(files)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+}
+
+test "the entries of a list take its place with paths from its directory" {
+    let manifest = parse_files(bundle(ROOT, APP, SHARED))?
+    let app = manifest.targets[0]
+    assert app.inputs == ["package.blood", "package.lock", "src/app/window.blood", "src/app/window_tests.blood", "src/main.blood", "src/shared/text.blood", "src/shared/text_tests.blood"]
+    assert app.tests == ["src/app/window_tests.blood", "src/shared/text_tests.blood"]
+    assert app.lists == ["src/app/app.files", "src/shared.files"]
+    let lib = manifest.targets[1]
+    assert lib.inputs == ["package.blood", "package.lock", "src/shared/text.blood", "src/shared/text_tests.blood"]
+    assert lib.lists == ["src/shared.files"]
+    // Written into the manifest itself, the same files make the same targets.
+    let written = ROOT.replace("list \"src/app/app.files\"", "\"src/app/window.blood\", test \"src/app/window_tests.blood\"")
+        .replace("list \"src/shared.files\"", "\"src/shared/text.blood\", test \"src/shared/text_tests.blood\"")
+    let direct = parse(written)?
+    for i in 0..2 { direct.targets[i].lists = manifest.targets[i].lists.clone() }
+    assert direct == manifest
+}
+
+test "a list beside the manifest names files from the project" {
+    let root = "target lib { rule \"go-library\" entry \".\" inputs [list \"lib.files\"] outputs [\"build/lib.a\"] needs [] }"
+    let files = Files { root: alone(std.bytes.of_str(root)).root, lists: [list_text("lib.files", "source \"go.mod\" source \"lib.go\" test \"lib_test.go\"")] }
+    let lib = parse_files(files)?.targets[0]
+    assert lib.inputs == ["go.mod", "lib.go", "lib_test.go"] && lib.tests == ["lib_test.go"]
+}
+
+test "a fault stands in the file that has it" {
+    let place = "target `app`, field `inputs`:"
+    assert_files(bundle(ROOT, "source \"window.blood\"\nsource 1", SHARED), "src/app/app.files:2:8: expected a string in double quotes, found `1`")
+    assert_files(bundle(ROOT, APP, "list \"more.files\""), "src/shared.files:1:1: only `BUILD.sangulum` names lists, add this one to `inputs` there")
+    for text in ["", "// Later.\n"] {
+        assert_files(bundle(ROOT, APP, text), "src/shared.files:1:1: expected at least one `source` or `test`")
+    }
+    for (path, reason) in [
+        ("../main.blood", "contains `..` and could leave the project"),
+        ("/etc/passwd", "is absolute, write it relative to the project"),
+        ("a//b", "has an empty part, remove the extra `/`"),
+        ("", "is empty"),
+    ] {
+        assert_files(bundle(ROOT, "source \"$path\"", SHARED), "src/app/app.files:1:8: path `$path` $reason")
+    }
+    assert_files(bundle(ROOT, "test \"window.txt\"", SHARED), "src/app/app.files:1:6: $place `src/app/window.txt` is marked as `test` but is not a `.blood` file")
+    let invalid = bundle(ROOT, APP, SHARED)
+    invalid.lists[0].text = std.bytes.Bytes.from_vec(b"source \"\xff\"".to_vec())
+    assert_files(invalid, "src/app/app.files:1:9: the text is not valid UTF-8")
+}
+
+test "the comments of a list are not copied to its targets" {
+    let source = expand(bundle(ROOT, APP, "// Both.\n$SHARED"))?
+    for target in source.targets {
+        assert target.inputs.items.all { item => item.comments.is_empty() } && target.inputs.items.len() >= 4
+    }
+    // The list itself keeps them for the formatter.
+    assert read_listing("src/shared.files", std.bytes.of_str("// Both.\n$SHARED"))?.items[0].comments == ["// Both."]
+}
+
+test "a duplicate names both places" {
+    let place = "target `app`, field `inputs`:"
+    assert_files(bundle(ROOT.replace("\"src/main.blood\"", "\"src/app/window.blood\""), APP, SHARED),
+        "src/app/app.files:2:8: $place duplicate entry `src/app/window.blood`, which BUILD.sangulum:9:9 has already")
+    assert_files(bundle(ROOT, APP, "source \"app/window_tests.blood\""),
+        "src/shared.files:1:8: $place duplicate entry `src/app/window_tests.blood`, which src/app/app.files:3:6 has already")
+    assert_files(bundle(ROOT, "source \"a.blood\"\ntest \"a.blood\"", SHARED),
+        "src/app/app.files:2:6: duplicate entry `src/app/a.blood`, which src/app/app.files:1:8 has already")
+    assert_files(bundle(ROOT.replace("\"src/main.blood\"", "list \"src/shared.files\""), APP, SHARED),
+        "BUILD.sangulum:9:14: $place duplicate entry `src/shared.files`, which BUILD.sangulum:8:14 has already")
+    assert_files(bundle(ROOT.replace("\"src/main.blood\"", "\"src/shared.files\""), APP, SHARED),
+        "BUILD.sangulum:9:9: $place duplicate entry `src/shared.files`, which BUILD.sangulum:8:14 has already")
+    assert_files(bundle(ROOT, APP, "source \"shared.files\""),
+        "src/shared.files:1:8: $place duplicate entry `src/shared.files`, which BUILD.sangulum:8:14 has already")
+}
+
+test "a plan is the same with and without lists" {
+    let listed = parse_files(bundle(ROOT, APP, SHARED))?
+    let inline = ROOT.replace("list \"src/app/app.files\"", "\"src/app/window.blood\", test \"src/app/window_tests.blood\"")
+        .replace("list \"src/shared.files\"", "\"src/shared/text.blood\", test \"src/shared/text_tests.blood\"")
+    assert !inline.contains("list")
+    for name in ["app", "lib"] {
+        assert sangulum_build.graph.expand(sangulum_build.graph.resolve(listed.clone())?, name)? == sangulum_build.graph.expand(sangulum_build.graph.resolve(parse(inline)?)?, name)?
+    }
+}
+
+test "a path in a list has the limits of the path in the project" {
+    let files = bundle(ROOT, "source \"-helper.blood\"\n", SHARED)
+    assert parse_files(files)?.targets[0].inputs.contains("src/app/-helper.blood")
+    files.lists.push(list_text("top.files", "source \"-helper.blood\"\n"))
+    files.root = alone(std.bytes.of_str(ROOT.replace("src/app/app.files", "top.files"))).root
+    assert (try parse_files(files)).err() is .Some(problem) && problem.message.starts_with("top.files:1:8: path `-helper.blood` ")
+}
+
+test "a list is given once and has a size limit of its own" {
+    let files = bundle(ROOT, APP, SHARED)
+    files.lists.push(list_text("src/shared.files", "source \"other.blood\"\n"))
+    assert_files(files, "BUILD.sangulum:8:14: target `app`, field `inputs`: the list `src/shared.files` is given twice")
+    let room = 1_048_576 - SHARED.len()
+    assert read_listing("src/shared.files", std.bytes.of_str("$SHARED${std.text.repeat(" ", room)}"))?.items.len() == 2
+    let refusal = (try read_listing("src/shared.files", std.bytes.of_str("$SHARED${std.text.repeat("\n", room + 1)}"))).err()
+    assert refusal is .Some(problem) && problem.message == "src/shared.files:${room + 3}:1: a list has at most 1048576 bytes"
+}
+
+test "a missing list is a fault and never an empty one" {
+    let files = bundle(ROOT, APP, SHARED)
+    let _ = files.lists.pop()?
+    assert_files(files, "BUILD.sangulum:8:14: target `app`, field `inputs`: the list `src/shared.files` is missing")
+    assert (try parse(ROOT)).is_err()
+}
+
+test "no output takes the place of a list" {
+    for output in ["src/shared.files", "src/shared.files/x"] {
+        assert_files(bundle(ROOT.replace("build/app", output), APP, SHARED), "BUILD.sangulum:11:14: target `app`, field `outputs`: `$output` overlaps the list `src/shared.files` of the manifest")
+    }
+    assert_files(bundle("excluded [\"src/shared.files\"]\n$ROOT", APP, SHARED), "BUILD.sangulum:1:11: field `excluded`: `src/shared.files` overlaps the list `src/shared.files` of the manifest")
+}
+
+/// Writes the project of `ROOT` without the files that its lists name.
+priv fn write_lists(project: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$project/src/app")?
+    std.sys.write_text("$project/$FILE", ROOT)?
+    std.sys.write_text("$project/src/app/app.files", APP)?
+    std.sys.write_text("$project/src/shared.files", SHARED)?
+}
+
+test "a manifest is read with its lists" {
+    provide { std.sys.MemFs } {
+        write_lists("/work")?
+        let files = read("/work/BUILD.sangulum")?
+        assert std.text.from_utf8_lossy(files.root.view_of()) == ROOT
+        assert files.lists.map { list => (list.path.clone(), std.text.from_utf8_lossy(list.text.view_of())) } == [("src/app/app.files", APP), ("src/shared.files", SHARED)]
+        assert load("/work")? == parse_files(bundle(ROOT, APP, SHARED))?
+        let place = "BUILD.sangulum:8:14: target `app`, field `inputs`:"
+        std.sys.Fs.remove("/work/src/shared.files")?
+        assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", "$place the list `src/shared.files` does not exist"))
+        std.sys.Fs.make_dir_all("/work/src/shared.files")?
+        assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", "$place the list `src/shared.files` is a directory, list its files instead"))
+        for (path, reason) in [
+            ("../shared.files", "path `../shared.files` contains `..` and could leave the project"),
+            ("/src/shared.files", "path `/src/shared.files` is absolute, write it relative to the project"),
+            ("src/shared.txt", "the name of the list `src/shared.txt` must end with `.files`"),
+        ] {
+            std.sys.write_text("/work/BUILD.sangulum", ROOT.replace("src/shared.files", path))?
+            assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", "$place $reason"))
+        }
+    }
+}
+
+test "a missing file is reported where a list names it" {
+    provide { std.sys.MemFs } {
+        write_lists("/work")?
+        for path in ["package.blood", "package.lock", "src/main.blood", "src/app/window.blood"] { std.sys.write_text("/work/$path", "")? }
+        let message = "src/app/app.files:3:6: target `app`, field `inputs`: `src/app/window_tests.blood` does not exist"
+        assert (try check_inputs("/work", load("/work")?, read("/work/BUILD.sangulum")?)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+    }
+}
+
+test "many targets with a shared list stay below a limit" {
+    let entries = ""
+    for i in 0..2498 { entries.push("source \"$i\"\n") }
+    let target = "target tNUMBER {\n    rule \"blood-library\"\n    inputs [\"package.blood\", \"package.lock\", list \"all.files\"]\n    needs []\n}\n"
+    let root = ""
+    for i in 0..100 { root.push(target.replace("NUMBER", "$i")) }
+    let files = Files { root: alone(std.bytes.of_str(root)).root, lists: [list_text("all.files", entries)] }
+    assert expand(files)?.targets.len() == 100
+    let more = Files { root: alone(std.bytes.of_str("$root${target.replace("NUMBER", "100")}")).root, lists: files.lists.clone() }
+    // The first hundred targets have exactly 250,000.
+    let message = "BUILD.sangulum:503:13: target `t100`, field `inputs`: all targets together have more than 250000 inputs"
+    assert (try expand(more)).err().map { move problem => problem.message } == .Some(message)
+}
+
+test "a deep directory does not multiply the paths of a list without limit" {
+    let dir = "src/${std.text.repeat("d", 100_000)}"
+    let entries: Vec<str> = []
+    for i in 0..1000 { entries.push("source \"$i.blood\"") }
+    let files = bundle(ROOT.replace("src/shared.files", "$dir/shared.files"), APP, SHARED)
+    files.lists[1] = list_text("$dir/shared.files", std.text.join(entries, "\n"))
+    let message = "the paths of all inputs together have more than 67108864 bytes"
+    let refusal = (try parse_files(files)).err()
+    assert refusal is .Some(problem) && problem.message == "$dir/shared.files:671:8: $message"
+    // Below the limit once, but not for every target.
+    entries.truncate(300)
+    files.lists[1] = list_text("$dir/shared.files", std.text.join(entries, "\n"))
+    let shared = (try parse_files(files)).err()
+    assert shared is .Some(problem) && problem.message.ends_with(": target `lib`, field `inputs`: $message")
+}
+
+test "a Go test without its mark is found in the list that names it" {
+    let files = Files {
+        root: alone(std.bytes.of_str("target check {\n    rule \"go-test\"\n    inputs [\"go.mod\", list \"lib/lib.files\"]\n    needs []\n}\n")).root,
+        lists: [list_text("lib/lib.files", "source \"lib_test.go\"\n")],
+    }
+    assert_files(files, "lib/lib.files:1:8: target `check`, field `inputs`: Go runs the tests in `lib/lib_test.go`, so mark it as `test`")
+}
+
+test "a list is no link and lies below no link" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        write_lists(project)?
+        std.sys.Fs.rename("$project/src/app/app.files", "$project/real")?
+        std.sys.Fs.symlink("../../real", "$project/src/app/app.files")?
+        let message = "BUILD.sangulum:7:14: target `app`, field `inputs`: the list `src/app/app.files` is or passes through a symbolic link, declare the real file"
+        assert (try load(project)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+        std.sys.Fs.remove("$project/src/app/app.files")?
+        std.sys.Fs.rename("$project/real", "$project/src/app/app.files")?
+        load(project)?
+        std.sys.Fs.rename("$project/src/app", "$project/src/real")?
+        std.sys.Fs.symlink("real", "$project/src/app")?
+        assert (try load(project)).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+    }
+}
+
+test "the manifest and its lists share one size limit" {
+    provide { std.sys.MemFs } {
+        write_lists("/work")?
+        let room = 1_048_576 - ROOT.len() - APP.len() - SHARED.len()
+        std.sys.write_text("/work/src/shared.files", "$SHARED${std.text.repeat(" ", room)}")?
+        load("/work")?
+        std.sys.write_text("/work/src/shared.files", "$SHARED${std.text.repeat(" ", room + 1)}")?
+        let message = "BUILD.sangulum:8:14: target `app`, field `inputs`: with the list `src/shared.files` the manifest has more than 1048576 bytes"
+        assert (try load("/work")).err() == .Some(sangulum_build.problem("invalid_manifest", message))
+        // The same limit holds for texts that somebody else has read.
+        parse_files(bundle(ROOT, APP, "$SHARED${std.text.repeat(" ", room)}"))?
+        assert_files(bundle(ROOT, APP, "$SHARED${std.text.repeat(" ", room + 1)}"), message)
+    }
+}

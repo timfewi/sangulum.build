@@ -1,0 +1,2 @@
+source "lang.blood"
+test "lang_tests.blood"

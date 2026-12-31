@@ -34,7 +34,7 @@ test "verify checks the call, the manifest, the inputs, the sources, the target 
         for target in ["absent", "core"] {
             let undeclared = request(project, ["verify", target.clone()])?
             assert undeclared.status == 1 && undeclared.stdout == ""
-            assert undeclared.stderr.starts_with("error: undeclared_source: ") && undeclared.stderr.contains(": `src/new_tests.blood` (add to `inputs` and `tests` of ")
+            assert undeclared.stderr.starts_with("error: undeclared_source: ") && undeclared.stderr.contains(": `src/new_tests.blood` (add as `test` to `inputs` of ")
             assert !std.sys.Fs.exists(project.home)? && !std.sys.Fs.exists(project.log)?
         }
         std.sys.Fs.remove("${project.dir}/src/new_tests.blood")?

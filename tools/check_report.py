@@ -13,12 +13,14 @@ import sys
 from pathlib import Path
 
 TEST = ["blood", "--frozen", "test"]
+# The brace tells a test from an entry of a file list in the text of one.
+TITLE = re.compile(r'^\s*test\s*"(?:[^"\\\n]|\\.)*"\s*\{', re.MULTILINE)
 
 
 def inventory():
     """The number of tests in each file that must run without an Engine."""
     counts = {
-        str(path): len(re.findall(r'^\s*test\s*"', path.read_text(), re.MULTILINE))
+        str(path): len(TITLE.findall(path.read_text()))
         for path in sorted(Path("src").rglob("*.blood"))
         if not path.name.endswith("_engine_tests.blood")
     }

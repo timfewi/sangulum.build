@@ -1,19 +1,24 @@
-/// The grammar of `BUILD.sangulum`. `parse` turns source text into declarations and remembers where
-/// each value stands. It touches no files and does not judge the values: that is the job of `manifest`.
+/// The grammar of `BUILD.sangulum` and of the lists that it names. `parse` and `parse_list` turn source text into
+/// declarations and remember where each value stands. They touch no files and do not judge the values: that is
+/// the job of `manifest`.
 ///
 /// ```text
 /// file     = { target | excluded }
 /// target   = "target" name "{" { field } "}"
-/// field    = "rule" string | "profile" string | "native" strings | "entry" string | "inputs" strings | "tests" strings | "outputs" strings | "needs" names
+/// field    = "rule" string | "profile" string | "native" strings | "entry" string | "inputs" inputs | "outputs" strings | "needs" names
 /// excluded = "excluded" strings
+/// inputs   = "[" [ input { "," input } [ "," ] ] "]"
+/// input    = [ "test" | "list" ] string
 /// strings  = "[" [ string { "," string } [ "," ] ] "]"
 /// names    = "[" [ name { "," name } [ "," ] ] "]"
+///
+/// list     = { ( "source" | "test" ) string }
 /// ```
 ///
 /// A field appears at most once. Program, library and test declarations differ in
 /// which fields can be omitted. `excluded` appears at most once between targets.
 /// A string is a JSON string. A comment starts with `//` and has a line of its own above a target, a field,
-/// `excluded`, an entry of a list or a closing bracket.
+/// `excluded`, an entry or a closing bracket.
 namespace sangulum_build.language
 
 /// What is wrong with a source text and where.
@@ -26,11 +31,26 @@ pub struct Fault {
     /// The byte at which the offending text starts.
     pub at: u64,
     pub reason: str,
+    /// Where the other half of a contradiction starts, such as the first of two equal entries.
+    pub other: Option<u64> = .None,
+}
+
+/// What the word before an input says about it.
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    /// A file that a target needs. `inputs` has no word for it, a list calls it `source`.
+    Source
+    /// Such a file whose tests the target runs.
+    Test
+    /// A file that lists others beside and below it.
+    List
 }
 
 /// A string or a name and the lines above it.
 @derive(Eq, Show)
 pub struct Text {
+    /// Only an input can have another one.
+    pub mark: Mark = .Source,
     pub value: str,
     pub start: u64,
     pub end: u64,
@@ -78,7 +98,8 @@ pub struct Declaration {
     pub native: List,
     pub entry: Option<Text>,
     pub inputs: List,
-    pub tests: List,
+    /// The lists among the inputs, once their entries have taken their place there. The grammar never fills it.
+    pub lists: Vec<Text> = [],
     pub outputs: List,
     pub needs: List,
     /// The comments between the last field and the closing brace.
@@ -102,8 +123,16 @@ pub struct Source {
     pub trailing: Vec<str>,
 }
 
+/// A file of the project that lists inputs.
+@derive(Eq, Show)
+pub struct Listing {
+    pub items: Vec<Text>,
+    /// The comments at the end of the file.
+    pub trailing: Vec<str>,
+}
+
 /// The fields of a target in the order in which `format` writes them.
-const FIELDS: [str; 8] = ["rule", "profile", "native", "entry", "inputs", "tests", "outputs", "needs"]
+const FIELDS: [str; 7] = ["rule", "profile", "native", "entry", "inputs", "outputs", "needs"]
 
 /// The position in a source text and what surrounds it.
 priv struct Reader {
@@ -120,7 +149,6 @@ priv struct Draft {
     native: Option<List> = .None,
     entry: Option<Text> = .None,
     inputs: Option<List> = .None,
-    tests: Option<List> = .None,
     outputs: Option<List> = .None,
     needs: Option<List> = .None,
 }
@@ -142,12 +170,37 @@ pub fn parse(source: str) -> Source fails { Fault } {
             "excluded" => {
                 r.field = word.clone()
                 if excluded.is_some() { fail r.fault(start, "the field appears twice") }
-                excluded = .Some(Exclusion { list: r.list(comments, false)?, above: targets.len() })
+                excluded = .Some(Exclusion { list: r.list(comments, .Strings)?, above: targets.len() })
                 r.field = ""
             },
             _ => fail r.fault(start, "expected `target` or `excluded`, found ${r.describe(start)}"),
         }
     }
+}
+
+/// Reads a file that lists inputs, one after the other.
+pub fn parse_list(source: str) -> Listing fails { Fault } {
+    let r = Reader { source: source.clone() }
+    let items: Vec<Text> = []
+    loop {
+        let comments = r.comments()?
+        if r.is_at_end() { return Listing { items, trailing: without_gap(comments) } }
+        let (word, start) = r.word()
+        let mark: Mark = match word {
+            "source" => .Source,
+            "test" => .Test,
+            "list" => fail r.fault(start, "only `BUILD.sangulum` names lists, add this one to `inputs` there"),
+            _ => fail r.fault(start, "expected `source` or `test`, found ${r.describe(start)}"),
+        }
+        items.push(Text { mark, ..r.string(comments)? })
+    }
+}
+
+/// Whether `source` begins like a list and not like a manifest. A fault in either is left to its reader.
+pub fn is_list(source: str) -> bool {
+    let r = Reader { source: source.clone() }
+    if (try r.comments()).is_err() { return false }
+    r.word().0 is "source" | "test" | "list"
 }
 
 /// The line and column of the byte `at`. Both count from 1, and a column is one character.
@@ -184,6 +237,7 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     let (word, start) = r.word()
     if word.is_empty() { fail r.fault(start, "expected a field or `}`, found ${r.describe(start)}") }
     if word == "excluded" { fail r.fault(start, "`excluded` belongs to the whole file, move it out of the target") }
+    if word == "tests" { fail r.fault(start, "the field `tests` is gone, write `test` before the file in `inputs`") }
     if !FIELDS.to_vec().contains(word) {
         fail r.fault(start, "unknown field `$word`, allowed are ${std.text.join(FIELDS.to_vec(), ", ")}")
     }
@@ -194,7 +248,6 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
         "native" => draft.native.is_some(),
         "entry" => draft.entry.is_some(),
         "inputs" => draft.inputs.is_some(),
-        "tests" => draft.tests.is_some(),
         "outputs" => draft.outputs.is_some(),
         _ => draft.needs.is_some(),
     }
@@ -202,29 +255,27 @@ priv fn read_field(mut r: Reader, mut draft: Draft, move comments: Vec<str>) fai
     match word {
         "rule" => draft.rule = .Some(r.string(comments)?),
         "profile" => draft.profile = .Some(r.string(comments)?),
-        "native" => draft.native = .Some(r.list(comments, false)?),
+        "native" => draft.native = .Some(r.list(comments, .Strings)?),
         "entry" => draft.entry = .Some(r.string(comments)?),
-        "inputs" => draft.inputs = .Some(r.list(comments, false)?),
-        "tests" => draft.tests = .Some(r.list(comments, false)?),
-        "outputs" => draft.outputs = .Some(r.list(comments, false)?),
-        _ => draft.needs = .Some(r.list(comments, true)?),
+        "inputs" => draft.inputs = .Some(r.list(comments, .Inputs)?),
+        "outputs" => draft.outputs = .Some(r.list(comments, .Strings)?),
+        _ => draft.needs = .Some(r.list(comments, .Names)?),
     }
 }
 
 /// Requires that `draft` has every field that must be there.
 priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>) -> Declaration fails { Fault } {
-    let Draft { rule, profile, native, entry, inputs, tests, outputs, needs } = move draft
+    let Draft { rule, profile, native, entry, inputs, outputs, needs } = move draft
     let rule = rule ?? fail missing(r, name, "rule")
     let shape = role(rule.value)
     let source_library = rule.value == "blood-library"
     if entry.is_none() && shape != .Test && !source_library { fail missing(r, name, "entry") }
     let inputs = inputs ?? fail missing(r, name, "inputs")
-    if tests.is_none() && shape != .Library { fail missing(r, name, "tests") }
     if outputs.is_none() && shape != .Test && !source_library { fail missing(r, name, "outputs") }
     let omitted = List { present: false, items: [], comments: [], trailing: [], start: name.start, tail: name.end }
     Declaration {
         name: name.clone(), rule, profile, native: native ?? omitted.clone(), entry, inputs,
-        tests: tests ?? omitted.clone(), outputs: outputs ?? omitted.clone(),
+        outputs: outputs ?? omitted.clone(),
         needs: needs ?? fail missing(r, name, "needs"),
         trailing,
     }
@@ -339,8 +390,29 @@ priv fn Reader.string(mut r: Reader, comments: Vec<str>) -> Text fails { Fault }
     Text { value, start, end: r.at, comments: comments.clone() }
 }
 
-/// Reads a list of names or of strings.
-priv fn Reader.list(mut r: Reader, move comments: Vec<str>, of_names: bool) -> List fails { Fault } {
+/// What the entries of a list look like.
+@derive(Copy)
+priv enum Shape {
+    Names
+    Strings
+    /// Strings, each with a word before it if it is a test or a list.
+    Inputs
+}
+
+/// Reads one input of a target. Only a string can follow the word, so a wrong word is named by itself.
+priv fn Reader.input(mut r: Reader, comments: Vec<str>) -> Text fails { Fault } {
+    let (word, start) = r.word()
+    let mark: Mark = match word {
+        "" => .Source,
+        "test" => .Test,
+        "list" => .List,
+        "source" => fail r.fault(start, "`inputs` has no word for a source, remove `source`"),
+        _ => fail r.fault(start, "expected a string, `test` or `list`, found ${r.describe(start)}"),
+    }
+    Text { mark, ..r.string(comments)? }
+}
+
+priv fn Reader.list(mut r: Reader, move comments: Vec<str>, shape: Shape) -> List fails { Fault } {
     r.expect('[')?
     let start = r.at - 1
     let tail = r.at
@@ -353,7 +425,11 @@ priv fn Reader.list(mut r: Reader, move comments: Vec<str>, of_names: bool) -> L
             if !above.is_empty() && r.take(',') { fail r.fault(r.at - 1, "the comma belongs right behind its entry") }
             fail r.fault(r.at, "expected `,` or `]`, found ${r.describe(r.at)}")
         }
-        let item = if of_names { r.name(above)? } else { r.string(above)? }
+        let item = match shape {
+            .Names => r.name(above)?,
+            .Strings => r.string(above)?,
+            .Inputs => r.input(above)?,
+        }
         tail = item.end
         items.push(item)
         is_open = r.take(',')

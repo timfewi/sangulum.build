@@ -26,7 +26,7 @@ priv fn change(op: str, target: str, dependency: str) -> sangulum_build.proof.Ed
 }
 
 priv fn snapshots(base: str, left: str, right: str, merged: str) -> Snapshots {
-    Snapshots { base: base.clone(), left: left.clone(), right: right.clone(), merged: merged.clone() }
+    Snapshots { base: only(base), left: only(left), right: only(right), merged: only(merged) }
 }
 
 test "a merge without a change keeps every promise" {
@@ -97,6 +97,44 @@ priv fn assert_stopped(report: MergeReport, verdict: sangulum_build.proof.Verdic
     assert report == MergeReport { verdict, reason: reason.clone(), checks: [] }
 }
 
+/// The diamond, whose targets in `names` take the source of the formatter from a list.
+priv fn listed(names: Vec<str>) -> sangulum_build.manifest.Files needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let blocks: Vec<str> = []
+    for block in diamond([])?.split("\n\n") {
+        let is_listed = names.any { name => block.contains("target $name {") }
+        assert !is_listed || block.contains("test \"src/formatter.blood\"")
+        blocks.push(if is_listed { block.replace("test \"src/formatter.blood\"", "list \"src/extra.files\"") } else { block.clone() })
+    }
+    let files = only(std.text.join(blocks, "\n\n"))
+    if !names.is_empty() {
+        files.lists.push(sangulum_build.manifest.ListText {
+            path: "src/extra.files", text: std.bytes.Bytes.from_vec(std.bytes.of_str("test \"formatter.blood\"\n")),
+        })
+    }
+    files
+}
+
+test "a claim about a list ends with the last target that names it" {
+    provide { std.sys.SystemFs } {
+        let before = Snapshots { base: listed(["formatter"])?, left: listed(["formatter"])?, right: listed([])?, merged: listed([])? }
+        // The files of every target stay the same, so other claims hold.
+        let kept = merge(before, only_formatter(), no_edit())?
+        assert kept.verdict == .Proved && kept.checks.len() == 2
+        let promise = sangulum_build.proof.Obligation { changed: ["src/extra.files"], allowed_targets: ["formatter"] }
+        let gone = merge(before, promise, no_edit())?
+        assert gone.verdict == .Unknown && gone.checks[0].branch.verdict == .Proved
+        assert gone.checks[0].merged.diagnostic == "undeclared source 'src/extra.files'"
+    }
+}
+
+test "a merge can write the files of both sides with or without a list" {
+    provide { std.sys.SystemFs } {
+        let inlined = Snapshots { base: listed([])?, left: listed(["formatter"])?, right: listed([])?, merged: listed([])? }
+        let added = Snapshots { base: listed([])?, left: listed([])?, right: listed([])?, merged: listed(["formatter"])? }
+        for files in [inlined, added] { assert merge(files, only_formatter(), no_edit())?.verdict == .Proved }
+    }
+}
+
 test "a merge must have exactly the edges of both sides" {
     provide { std.sys.SystemFs } {
         let base = diamond([])?
@@ -127,7 +165,7 @@ test "a change that the replay does not model stops it" {
         assert_stopped(merge(snapshots(base, left, right, base), rule, no_edit())?, .Invalid, "conflicting rules on `parser`")
         assert_stopped(merge(snapshots(base, left, base, left), rule, no_edit())?, .Unknown, "unmodeled rule change on `parser`")
         assert_stopped(merge(snapshots(base, base, base, base), rule, rule)?, .Invalid, "both edits change `src/formatter.blood`")
-        let owned = base.replace("\"src/parser.blood\"]\n    tests", "\"src/parser.blood\", \"unused\"]\n    tests")
+        let owned = base.replace("\"src/parser.blood\"]", "\"src/parser.blood\", \"unused\"]")
         assert_stopped(merge(snapshots(owned, owned, base, base), rule, no_edit())?, .Unknown, "input ownership changed on `parser`")
         let renamed = base.replace("target compiler", "target tool")
         assert_stopped(merge(snapshots(base, renamed, base, base), rule, no_edit())?, .Unknown, "target membership changed near `compiler`")
@@ -138,8 +176,7 @@ test "rule replay refuses a library role, native or profile switch with identica
     let source = r#"target package {
     rule "go-program"
     entry "."
-    inputs ["go.mod", "main.go", "main_test.go"]
-    tests ["main_test.go"]
+    inputs ["go.mod", "main.go", test "main_test.go"]
     outputs ["build/result"]
     needs []
 }

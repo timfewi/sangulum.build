@@ -1,0 +1,5 @@
+source "blood.blood"
+source "go.blood"
+test "go_tests.blood"
+source "rules.blood"
+test "targets_tests.blood"

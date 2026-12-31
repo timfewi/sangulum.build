@@ -102,6 +102,10 @@ class Report(unittest.TestCase):
         self.assert_refused("a:test: expected", shift)
         self.assert_refused("b:test: expected", shift)
 
+    def test_an_entry_of_a_list_is_no_test(self):
+        text = 'test "says \\"hi\\"" {\n}\n    test "a_tests.blood",\ntest "b_tests.blood"\n'
+        self.assertEqual(len(check_report.TITLE.findall(text)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

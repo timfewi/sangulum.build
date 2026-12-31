@@ -44,6 +44,19 @@ test "a path that touches no input is undeclared" {
     assert_selected(["notes.md", "src/parser.blood", "src/scanner.blood"], ["parser"], ["compiler", "parser"], ["notes.md", "src/scanner.blood"])?
 }
 
+test "a changed list edits every target that names it" {
+    let root = "target app { rule \"blood-library\" inputs [\"package.blood\", \"package.lock\", list \"src/app.files\"] needs [lib] }\ntarget lib { rule \"blood-library\" inputs [\"package.blood\", \"package.lock\", list \"src/lib.files\"] needs [] }"
+    let files = sangulum_build.manifest.alone(std.bytes.of_str(root))
+    files.lists = [sangulum_build.manifest.list_text("src/app.files", "source \"app.blood\""), sangulum_build.manifest.list_text("src/lib.files", "source \"lib.blood\"")]
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse_files(files)?)?
+    let cases: Vec<(str, Vec<u64>, Vec<u64>)> = [("src/app.files", [0], [0]), ("src/lib.files", [1], [0, 1]), ("src", [0, 1], [0, 1])]
+    for (path, edited, affected) in cases {
+        let selection = select(graph, [path.clone()])
+        assert selection.edited.to_vec() == edited && selection.affected.to_vec() == affected && selection.undeclared.is_empty()
+    }
+    assert select(graph, ["src/other.files"]).undeclared == ["src/other.files"]
+}
+
 test "directories above an input and paths below it touch it" {
     let all: Vec<str> = ["compiler", "core", "formatter", "parser"]
     assert_selected(["src"], all, all, [])?
