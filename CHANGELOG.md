@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.17] - 2026-12-31
+
 ### Fixed
 
 - Tests in C, C++, Rust or a target with `native` can read `/proc`, also from a program that they start. Before, a
