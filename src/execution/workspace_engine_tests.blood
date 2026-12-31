@@ -326,7 +326,7 @@ test "a failed command is a result, an Engine error is a problem" {
         let project = temp.join("project")?
         write(project, "input", "content")?
         let home = temp.join("state")?
-        assert refusal(project, home, ["input"], []).starts_with("engine_unavailable: the Engine refused `prepare`: tool: git: fatal: not a git repository")
+        assert refusal(project, home, ["input"], []).starts_with("missing_commit: Git opens no repository for the project, ")
         assert list_runs(home)?.is_empty()
         commit(project)?
         let failures: Vec<(str, i64)> = [("exit 3", 3), ("kill -9 $$$$", 137), ("exec absent", 127)]
