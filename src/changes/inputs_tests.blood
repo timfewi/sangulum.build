@@ -1,0 +1,176 @@
+namespace sangulum_build.changes
+
+/// One target with a list of its own above another one, and a list that both targets share.
+priv const APP: str = r#"// Kept.
+target app {
+    rule "blood-program"
+    entry "demo.app.main"
+    inputs [
+        "package.blood",
+        "package.lock",
+        list "src/app.files",
+        list "src/shared/shared.files",
+        list "src/ui/ui.files",
+    ]
+    outputs ["build/app"]
+    needs []
+}
+
+target lib {
+    rule "blood-library"
+    inputs ["package.blood", "package.lock", list "src/shared/shared.files", test "lib_tests.blood"]
+    needs []
+}
+"#
+
+priv fn project() -> sangulum_build.manifest.Files {
+    sangulum_build.manifest.Files {
+        root: only(APP).root,
+        lists: [
+            sangulum_build.manifest.list_text("src/app.files", "// The start.\nsource \"main.blood\"\n// Waits.\ntest \"wait_tests.blood\"\n"),
+            sangulum_build.manifest.list_text("src/shared/shared.files", "source \"text.blood\"\n"),
+            sangulum_build.manifest.list_text("src/ui/ui.files", "source \"color.blood\"\nsource \"window.blood\"\n"),
+        ],
+    }
+}
+
+priv fn source(target: str, input: str) -> InputEdit { InputEdit { target: target.clone(), input: input.clone(), is_test: false } }
+
+priv fn tested(target: str, input: str) -> InputEdit { InputEdit { target: target.clone(), input: input.clone(), is_test: true } }
+
+/// An edit that names the right base and has a matching grant.
+priv fn add(files: sangulum_build.manifest.Files, edit: InputEdit) -> EditedFile fails { sangulum_build.Problem } {
+    add_input(files, identity(files), edit, edit)?
+}
+
+priv fn input_refusal(files: sangulum_build.manifest.Files, edit: InputEdit) -> sangulum_build.Problem {
+    (try add(files, edit)).err() ?? sangulum_build.problem("", "")
+}
+
+/// The files with the new text in its place.
+priv fn written(files: sangulum_build.manifest.Files, edited: EditedFile) -> sangulum_build.manifest.Files {
+    let result = files.clone()
+    if edited.file == sangulum_build.manifest.FILE { result.root = only(edited.text).root }
+    for list in mut result.lists {
+        if list.path == edited.file { list.text = sangulum_build.manifest.list_text("", edited.text).text }
+    }
+    result
+}
+
+test "an input goes into the nearest list that only its target names" {
+    let cases = [
+        (source("app", "src/ui/button.blood"), "src/ui/ui.files", "source \"button.blood\"\nsource \"color.blood\"\nsource \"window.blood\"\n"),
+        (tested("app", "src/ui/color_tests.blood"), "src/ui/ui.files", "source \"color.blood\"\ntest \"color_tests.blood\"\nsource \"window.blood\"\n"),
+        (source("app", "src/ui/zoom.blood"), "src/ui/ui.files", "source \"color.blood\"\nsource \"window.blood\"\nsource \"zoom.blood\"\n"),
+        // No list of the target is closer.
+        (tested("app", "src/net/dial_tests.blood"), "src/app.files", "// The start.\nsource \"main.blood\"\ntest \"net/dial_tests.blood\"\n// Waits.\ntest \"wait_tests.blood\"\n"),
+        // A comment above the first entry describes that entry.
+        (source("app", "src/early.blood"), "src/app.files", "// The start.\nsource \"main.blood\"\nsource \"early.blood\"\n// Waits.\ntest \"wait_tests.blood\"\n"),
+        // The closest list belongs to `lib` as well.
+        (source("app", "src/shared/tree.blood"), "src/app.files", "// The start.\nsource \"main.blood\"\nsource \"shared/tree.blood\"\n// Waits.\ntest \"wait_tests.blood\"\n"),
+    ]
+    for (edit, file, text) in cases {
+        let files = project()
+        let edited = add(files, edit)?
+        assert edited.changed && edited.file == file && edited.text == text
+        let result = written(files, edited)
+        assert identity(result) == edited.id
+        let target = read_manifest(result)?.targets[0]
+        assert target.inputs.contains(edit.input) && target.tests.contains(edit.input) == edit.is_test
+        // The same edit on the result changes nothing.
+        assert add(result, edit)? == EditedFile { changed: false, ..edited.clone() }
+    }
+}
+
+test "a list that another target reads as a file is not changed for it" {
+    let files = project()
+    files.root = only(APP.replace("test \"lib_tests.blood\"]", "test \"lib_tests.blood\", \"src/ui/ui.files\"]")).root
+    let edited = add(files, source("app", "src/ui/button.blood"))?
+    assert edited.file == "src/app.files" && edited.text.contains("source \"ui/button.blood\"\n")
+    files.root = only(std.text.from_utf8_lossy(files.root.view_of()).replace("\"src/ui/ui.files\"]", "\"src/ui/ui.files\", \"src/app.files\"]")).root
+    assert add(files, source("app", "src/ui/button.blood"))?.file == "BUILD.sangulum"
+}
+
+test "an input without a list goes into the manifest" {
+    let files = project()
+    let edited = add(files, source("app", "data/words.txt"))?
+    assert edited.file == "BUILD.sangulum"
+    assert edited.text == APP.replace("    inputs [\n", "    inputs [\n        \"data/words.txt\",\n")
+    // Entries for lists do not count for the order of files.
+    assert add(files, source("app", "z.txt"))?.text == APP.replace("        list \"src/app.files\",\n", "        \"z.txt\",\n        list \"src/app.files\",\n")
+    let test_input = add(files, tested("lib", "src/shared/text_tests.blood"))?
+    let line = "    inputs [\"package.blood\", \"package.lock\", list \"src/shared/shared.files\", test \"lib_tests.blood\"]\n"
+    let split = "    inputs [\n        \"package.blood\",\n        \"package.lock\",\n        list \"src/shared/shared.files\",\n        test \"lib_tests.blood\",\n        test \"src/shared/text_tests.blood\",\n    ]\n"
+    // The line would be too long for the standard layout.
+    assert test_input.file == "BUILD.sangulum" && test_input.text == APP.replace(line, split)
+}
+
+test "a manifest with its own layout keeps every other byte" {
+    provide { std.sys.SystemFs } {
+        let base = std.sys.Fs.read_text(DIAMOND)?
+        let before = "inputs [\"package.blood\", \"package.lock\", test \"src/parser.blood\"]"
+        assert base.contains(before)
+        let layouts = [
+            ("inputs [ \"package.blood\", \"package.lock\", test \"src/parser.blood\" ]", "inputs [ \"package.blood\", \"package.lock\", \"src/lexer.blood\", test \"src/parser.blood\" ]"),
+            ("inputs [\n  \"package.blood\", \"package.lock\"\n  , test \"src/parser.blood\"]", "inputs [\n  \"package.blood\", \"package.lock\", \"src/lexer.blood\"\n  , test \"src/parser.blood\"]"),
+            ("inputs [\r\n  \"package.blood\",\r\n  \"package.lock\",\r\n  // Reads.\r\n  test \"src/parser.blood\"\r\n]", "inputs [\r\n  \"package.blood\",\r\n  \"package.lock\",\r\n  \"src/lexer.blood\",\r\n  // Reads.\r\n  test \"src/parser.blood\"\r\n]"),
+        ]
+        for (old, new) in layouts {
+            assert add(only(base.replace(before, old)), source("parser", "src/lexer.blood"))?.text == base.replace(before, new)
+        }
+    }
+}
+
+test "a list keeps its line ends and a missing last one" {
+    let files = project()
+    files.lists[2] = sangulum_build.manifest.list_text("src/ui/ui.files", "source \"color.blood\"\r\nsource \"window.blood\"")
+    assert add(files, source("app", "src/ui/zoom.blood"))?.text == "source \"color.blood\"\r\nsource \"window.blood\"\r\nsource \"zoom.blood\""
+    assert add(files, source("app", "src/ui/button.blood"))?.text == "source \"button.blood\"\r\nsource \"color.blood\"\r\nsource \"window.blood\""
+    // An unsorted list stays unsorted, and the entry still follows the last one that sorts before it.
+    files.lists[2] = sangulum_build.manifest.list_text("src/ui/ui.files", "source \"window.blood\"\nsource \"color.blood\"\nsource \"zoom.blood\"\n")
+    assert add(files, source("app", "src/ui/mouse.blood"))?.text == "source \"window.blood\"\nsource \"color.blood\"\nsource \"mouse.blood\"\nsource \"zoom.blood\"\n"
+}
+
+test "a refused input says what to do" {
+    let files = project()
+    let edit = source("app", "src/ui/button.blood")
+    let stale = (try add_input(files, "0", edit, edit)).err()
+    assert stale is .Some(problem) && problem.code == "stale_base"
+    for grant in [source("lib", "src/ui/button.blood"), tested("app", "src/ui/button.blood"), source("app", "src/ui/other.blood")] {
+        let problem = (try add_input(files, identity(files), edit, grant)).err()
+        assert problem == .Some(sangulum_build.problem("not_granted", "the grant does not allow `src/ui/button.blood` as `source` of `app`"))
+    }
+    let conflict = "`app` has `src/main.blood` already as `source`, only a person should change that"
+    assert input_refusal(files, tested("app", "src/main.blood")) == sangulum_build.problem("input_conflict", conflict)
+    assert input_refusal(files, source("tool", "src/main.blood")).code == "unknown_target"
+    for path in ["../secret", "/etc/passwd", "src//main.blood", ""] { assert input_refusal(files, source("app", path)).code == "invalid_input" }
+    // An output of a target, and a directory above another input.
+    assert input_refusal(files, source("lib", "build/app")).code != ""
+    assert input_refusal(files, source("app", "src/ui")).code == "inexact_inputs"
+}
+
+test "the rules of a language apply to a new input" {
+    let go = only(r#"target tool {
+    rule "go-program"
+    entry "./cmd/tool"
+    inputs ["cmd/tool/main.go", test "cmd/tool/tool_test.go", "go.mod"]
+    outputs ["build/tool"]
+    needs []
+}
+"#)
+    let problem = input_refusal(go, source("tool", "cmd/tool/main_test.go"))
+    assert problem.code == "invalid_manifest" && problem.message.contains("mark it as `test`")
+    assert add(go, tested("tool", "cmd/tool/main_test.go"))?.text.contains("test \"cmd/tool/main_test.go\",")
+}
+
+test "a grant for an input allows one role" {
+    let grant = read_input_grant(std.bytes.of_str(r#"{ "op": "add_input", "target": "app", "role": "test", "input": "a_tests.blood" }"#))?
+    assert grant == tested("app", "a_tests.blood")
+    let faults = [
+        r#"{ "op": "add_dependency", "target": "app", "role": "test", "input": "a" }"#,
+        r#"{ "op": "add_input", "target": "app", "role": "list", "input": "a" }"#,
+        r#"{ "op": "add_input", "target": "app", "input": "a" }"#,
+        r#"{ "op": "add_input", "target": "app", "role": "test", "input": "a", "more": 1 }"#,
+    ]
+    for fault in faults { assert (try read_input_grant(std.bytes.of_str(fault))).is_err() }
+}

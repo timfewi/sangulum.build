@@ -45,7 +45,7 @@ target parser {
 ```
 
 The rest of this section is a proposal without an implementation. Today an edit
-is a call of `add_dependency`, and grants and obligations are JSON files. A coding
+is a call of `add_dependency` or `add_input`, and grants and obligations are JSON files. A coding
 agent could propose a single operation against a known base.
 
 ```text

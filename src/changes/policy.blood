@@ -15,6 +15,18 @@ pub fn read_grant(source: [u8]) -> sangulum_build.proof.Edit fails { sangulum_bu
     }
 }
 
+/// Reads the grant for one input.
+pub fn read_input_grant(source: [u8]) -> InputEdit fails { sangulum_build.Problem } {
+    let doc = read_json(source)?
+    let root = doc.root()
+    check_keys(root, ["op", "target", "role", "input"])?
+    let op = read_text(root, "op")?
+    if op != "add_input" { fail invalid("key `op`: expected `add_input`, found ${sangulum_build.language.quote(op)}") }
+    let role = read_text(root, "role")?
+    if !(role is "source" | "test") { fail invalid("key `role`: expected `source` or `test`, found ${sangulum_build.language.quote(role)}") }
+    InputEdit { target: read_text(root, "target")?, input: read_text(root, "input")?, is_test: role == "test" }
+}
+
 /// Reads one obligation.
 pub fn read_obligation(source: [u8]) -> sangulum_build.proof.Obligation fails { sangulum_build.Problem } {
     let doc = read_json(source)?

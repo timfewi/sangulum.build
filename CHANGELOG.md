@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- `sangulum-lang add_input` declares a new file for one target if a host grants it. It picks the file list or
+  the manifest that needs the entry and [prints the new text](docs/language/WORKFLOW.md#edit-a-manifest) as JSON.
+- `sangulum-lang merge` judges branches that add inputs. Before, the first new file made the
+  answer inconclusive.
+
 ## [0.0.5] - 2026-12-31
 
 ### Added

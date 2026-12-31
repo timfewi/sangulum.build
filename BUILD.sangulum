@@ -36,6 +36,7 @@ target sangulum-lang {
         list "src/proof/proof.files",
         "examples/diamond.json",
         "examples/grant.json",
+        "examples/grant_input.json",
         "examples/obligations.json",
         "examples/policy.json",
     ]

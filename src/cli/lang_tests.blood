@@ -158,3 +158,21 @@ test "a result that cannot be written is a fault" {
         provide { std.sys.Stdio.Full } { assert execute(["demo"]) == 2 }
     }
 }
+
+test "the command adds a granted input" {
+    provide { std.sys.SystemFs } {
+        let base = std.sys.Fs.read_text(MANIFEST)?
+        let identity = output(["id", MANIFEST], "", 0)?.trim().clone()
+        let path = "src/parser_tests.blood"
+        let grant = "examples/grant_input.json"
+        let args: Vec<str> = ["add_input", MANIFEST, identity.clone(), "parser", "test", path.clone(), grant.clone()]
+        let edited = std.json.decode<sangulum_build.changes.EditedFile>(output(args, "", 0)?)?
+        assert edited.schema_version == 1 && edited.operation == "add_input" && edited.changed
+        assert edited.file == "BUILD.sangulum"
+        assert edited.text == base.replace("test \"src/parser.blood\"]", "test \"src/parser.blood\", test \"$path\"]")
+        let not_granted = "not_granted: the grant does not allow `$path` as `source` of `parser`"
+        assert_refused(["add_input", MANIFEST, identity.clone(), "parser", "source", path.clone(), grant.clone()], "", not_granted)?
+        assert_refused(["add_input", MANIFEST, identity.clone(), "parser", "list", path.clone(), grant], "", "usage: ROLE must be `source` or `test`, found `list`")?
+        assert_refused(["add_input", MANIFEST, identity, "parser", "test", path, "examples/grant.json"], "", "invalid_policy: unknown key `dependency`, allowed are op, target, role, input")?
+    }
+}
