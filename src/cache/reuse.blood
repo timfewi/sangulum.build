@@ -97,34 +97,101 @@ priv fn standalone(text: str) -> bool {
     false
 }
 
-/// A quoted test input can contain an attribute or a native declaration.
-/// Only skip closed, single-line literals. Allow the built-in derivations,
-/// JSON field annotations and test timeouts used by ordinary packages.
-priv fn closed_source(text: str) -> bool {
-    for line in text.lines() {
-        if !line.contains("@") && !line.contains("extern") { continue }
-        if line.trim().starts_with("//") { continue }
-        let at: u64 = 0
-        while at < line.len() {
-            let byte = line.byte(at)
-            if byte == '"' || byte == '\'' {
-                let end = at + 1
-                while end < line.len() && line.byte(end) != byte {
-                    if line.byte(end) == '\\' { end += 1 }
-                    end += 1
-                }
-                if end < line.len() {
-                    at = end + 1
-                    continue
-                }
-            }
-            if byte == 'e' && line[at..].starts_with("extern") { return false }
-            if byte == '@' && !line[at..].starts_with("@derive(") && !line[at..].starts_with("@std.Json(")
-                && !line[at..].starts_with("@timeout(") { return false }
+/// Whether the code in `text` can only read the package itself. Allow the built-in derivations, JSON field
+/// annotations and test timeouts used by ordinary packages. Literals and comments may contain anything.
+priv fn closed_source(text: str) -> bool { skip_code(text, 0, 0).is_some() }
+
+/// How many strings can stand inside of each other. Ordinary code has a few.
+priv const MAX_LEVEL: u64 = 32
+
+/// Reads code from the byte `start` to the end of `text`. On a `level` above 0 it stands in a hole of a string and
+/// ends behind the brace that closes it. Nothing if the code has another attribute or a native declaration, or
+/// if a literal does not end.
+priv fn skip_code(text: str, start: u64, level: u64) -> Option<u64> {
+    if level > MAX_LEVEL { return .None }
+    let at = start
+    let depth: u64 = 0
+    let is_word = false
+    while at < text.len() {
+        let byte = text.byte(at)
+        let is_start = !is_word
+        is_word = std.text.is_ascii_alnum(byte) || byte == '_'
+        if byte == '"' {
+            at = skip_string(text, at, level)?
+        } else if byte == '\'' {
+            at = skip_character(text, at)?
+        } else if byte == '/' && text[at..].starts_with("//") {
+            // A hole has no comments.
+            if level > 0 { return .None }
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+        } else if byte == 'r' && is_start && raw_hashes(text, at + 1) is .Some(hashes) {
+            let ending = "\"${std.text.repeat("#", hashes)}"
+            let body = at + hashes + 2
+            at = body + (try text[body..].find(ending)).ok()? + ending.len()
+            is_word = false
+        } else {
+            if byte == '{' { depth += 1 }
+            if byte == '}' && depth > 0 {
+                depth -= 1
+            } else if byte == '}' && level > 0 { return .Some(at + 1) }
+            if byte == 'e' && is_start && text[at..].starts_with("extern") { return .None }
+            if byte == '@' && !text[at..].starts_with("@derive(") && !text[at..].starts_with("@std.Json(")
+                && !text[at..].starts_with("@timeout(") { return .None }
             at += 1
         }
     }
-    true
+    if level > 0 { .None } else { .Some(at) }
+}
+
+/// The number of `#` between the `r` of a raw string and its quote. Nothing if this is another word.
+priv fn raw_hashes(text: str, start: u64) -> Option<u64> {
+    let at = start
+    while at < text.len() && text.byte(at) == '#' { at += 1 }
+    if at < text.len() && text.byte(at) == '"' { .Some(at - start) } else { .None }
+}
+
+/// Reads a string or a block string. Only `${` starts code in it, `$$` stands for a dollar sign.
+priv fn skip_string(text: str, start: u64, level: u64) -> Option<u64> {
+    let quote = if text[start..].starts_with("\"\"\"") { "\"\"\"" } else { "\"" }
+    let at = start + quote.len()
+    while at < text.len() {
+        let byte = text.byte(at)
+        if byte == '"' && text[at..].starts_with(quote) { return .Some(at + quote.len()) }
+        if byte == '$' && text[at..].starts_with("$${") {
+            at = skip_code(text, at + 2, level + 1)?
+        } else {
+            at += if byte == '\\' || byte == '$' && text[at..].starts_with("$$$$") { 2 } else { 1 }
+        }
+    }
+    .None
+}
+
+/// Reads a character such as `'"'`, `'\''`, `'\x1b'`, `'\u{1f}'` or `'é'`. Its quote must follow at once.
+priv fn skip_character(text: str, start: u64) -> Option<u64> {
+    let at = start + 1
+    if at >= text.len() { return .None }
+    if text.byte(at) == '\\' {
+        let rest = text[at + 1..]
+        if rest.starts_with("x") {
+            if hex_digits(text, at + 2) < 2 { return .None }
+            at += 4
+        } else if rest.starts_with("u{") {
+            let digits = hex_digits(text, at + 3)
+            at += 3 + digits
+            if digits == 0 || at == text.len() || text.byte(at) != '}' { return .None }
+            at += 1
+        } else { at += 2 }
+    } else {
+        at += std.text.decode_char(text, at).len
+    }
+    if at < text.len() && text.byte(at) == '\'' { .Some(at + 1) } else { .None }
+}
+
+/// How many hexadecimal digits stand at `start`.
+priv fn hex_digits(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() && std.text.is_ascii_hexdigit(text.byte(at)) { at += 1 }
+    at - start
 }
 
 /// A module can share a filename with the workspace descriptor. Only

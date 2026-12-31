@@ -190,8 +190,6 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     }
     assert closed_source("@derive(std.Json)\n@std.Json(omit_empty)\n@timeout(ms: 100)\nlet sample = \"extern @embed(\\\"x\\\")\"")
     assert !closed_source("let s = \"data\"\n@embed(\"../other\")")
-    assert !closed_source("priv extern service Native {}")
-    assert !closed_source("@derive(std.Json) @unknown(x)")
     assert namespace_source("/// Notes\n\nnamespace tool.workspace")
     assert !namespace_source("// namespace tool\nWorkspace { members: [] }")
     for file in ["workspace.blood", "src/workspace.blood", "src/sub/package.blood", "src/helper.c", ".config/data"] {
@@ -199,5 +197,40 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
         changed.action.inputs.push(file.clone())
         changed.files.insert(file.clone(), std.bytes.Bytes.new())
         assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, changed.action, changed.files)
+    }
+}
+
+test "a literal hides no code that could read another file" {
+    // Each stands before a declaration on the same line and ends where Blood ends it.
+    let literals = [
+        r#"r"\""#, r#""\\""#, r#""\"""#, "r#\"\n\"#", r####"r##"a "# b"##"####, "\"\"\"\n one \"two\"\n \"\"\"", r#""$${ ""#, r#""""#, "'\"'", r"'\''", r"'\x1b'", r"'\u{1f600}'", "'é'",
+        r#""${ "}" }""#, r##""${ r"\" }""##, r#""${ { let q = '}'; "}" } }""#, "\"a\nb\"", "br // \"\n", r#"raw_r("r")"#,
+    ]
+    for literal in literals {
+        let source = "const S: str = $literal; "
+        assert closed_source("${source}const D: str = \"extern @embed(\"")
+        assert !closed_source("${source}@embed(\"../other\") const D: str = \"\"")
+        assert !closed_source("${source}extern service Native {}")
+    }
+    // Code in a hole of a string counts, whatever surrounds it.
+    assert !closed_source(r#"let s = "a $$ ${ x(@embed("../other")) }""#)
+    assert closed_source(r#"let s = "a $$ ${ x(embed("@other")) }""#)
+    assert closed_source("// \" isn't @code\nconst S: str = \"\"")
+    // A literal without an end says nothing about the code behind it.
+    for source in ["\"@", "r\"@", "'@", "\"\"\"@\"", r#""${ a@"#, "' extern '", "\"", "r#\"\"", "'a", r"'\n@bad()'", r"'\u{1f@}'", r"'\u{}'", r"'\x' '", r"'\x1' '", r"'\xg0'", r"'\", "\"$${ x // @embed(\"../other\")\n}\""] {
+        assert !closed_source(source)
+    }
+    let nested = "1"
+    for _ in 0..32 { nested = "\"$${$nested}\"" }
+    assert closed_source(nested) && !closed_source("\"$${$nested}\"")
+    assert !closed_source("@derive(std.Json) @unknown(x)")
+    assert closed_source("fn is_extern() {} // @")
+}
+
+test "Sangulum Build can reuse the builds of its own sources" {
+    provide { std.sys.SystemFs } {
+        for path in ["src/cache/reuse.blood", "src/cache/reuse_tests.blood", "src/language/syntax_tests.blood", "src/planning/manifest_tests.blood", "src/cli/main.blood"] {
+            assert closed_source(std.sys.Fs.read_text(path)?)
+        }
     }
 }

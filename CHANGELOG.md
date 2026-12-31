@@ -35,6 +35,8 @@ User-visible changes appear here, newest first. For older entries, see
 - Go assembly in a package without CGo is assembled again after a change to a header of
   another directory. Before, a target that uses C kept the old object.
 - `verify --stats` keeps its counters when an action and the cleanup of its workspace both fail.
+- Blood sources with an attribute or a native declaration behind a string or character on
+  the same line are no longer taken for closed, so `verify` builds them again.
 
 ## [0.0.2] - 2026-12-30
 
