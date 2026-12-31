@@ -32,6 +32,11 @@ format:
 check:
     @tools/check.sh
 
+# Build the package for users and verify the examples with it, as CI does.
+[group('Checks')]
+check-package:
+    @tools/check_package.sh
+
 # ── Optional Lean verification (nix develop .#proof) ────────────────────────────
 
 # Build the proof, axiom audit and independent JSON checker.

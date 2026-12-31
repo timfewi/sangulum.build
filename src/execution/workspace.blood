@@ -374,6 +374,19 @@ priv fn read_path(name: str) -> str needs { std.sys.Env } fails { sangulum_build
     path
 }
 
+/// `SANGULUM_BUILD_HOME`, else the place for the state of a program in the home directory of the user.
+priv fn state_directory() -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+    for (name, below) in [("SANGULUM_BUILD_HOME", ""), ("XDG_STATE_HOME", "sangulum-build"), ("HOME", ".local/state/sangulum-build")] {
+        let value = std.sys.Env.var_bytes(name) ?? continue
+        if value.is_empty() { continue }
+        // A relative path is invalid and to be ignored, as the XDG specification says.
+        if !below.is_empty() && value.view_of()[0] != 47 { continue }
+        let dir = read_path(name)?
+        return if below.is_empty() { dir } else { std.path.join(dir, below) }
+    }
+    fail usage("SANGULUM_BUILD_HOME is not set, and neither XDG_STATE_HOME nor HOME is an absolute path")
+}
+
 priv fn private_directory(path: str, writable: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     if (try std.sys.Fs.create_dir_mode(path, PRIVATE)) is .Err(error) && error.kind != .Exists { fail error }
     let entry = std.sys.Fs.lstat(path)?
@@ -387,7 +400,7 @@ priv fn private_directory(path: str, writable: bool = false) needs { std.sys.Fs 
 /// place in `project`, in the Git checkout around it and in the metadata of that checkout. None of
 /// them may lie under a state directory whose entries can be replaced or removed.
 priv fn find_root(project: str, blood: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
-    let path = read_path("SANGULUM_BUILD_HOME")?
+    let path = state_directory()?
     let root = std.sys.Fs.resolve(path) catch { error => fail unusable(error) }
     let places = find_protected(project) catch {
         std.sys.IoError { kind, path } => fail usage("cannot find the Git checkout of the project, see `$path`: ${std.text.show(kind)}"),

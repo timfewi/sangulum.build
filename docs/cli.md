@@ -3,7 +3,7 @@
 Run the examples from the repository root after [building the CLI](../README.md#getting-started).
 
 ```text
-Sangulum Build 0.0.11
+Sangulum Build 0.0.12
 Build and test exactly what a change affects.
 
 Usage
@@ -61,6 +61,45 @@ all other calls the following holds.
   accept `--json`.
 - Exit status is 0 for success, 2 for usage errors and 1 for other failures.
   An interrupted run returns 128 plus the signal number.
+
+## Installation
+
+The flake has three packages for Linux on x86-64-v3. Those for arm64 are defined as well, but no test
+builds them.
+
+| Package    | Contents                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| `default`  | `sangulum`, `sangulum-lang` and `sangulum-engine` with the tools and compilers for all languages      |
+| `programs` | The same three programs alone, which take tools and [variables](#verify) from their environment       |
+| `engine`   | `sangulum-engine` at the revision that this version was checked with                                  |
+
+```sh
+nix profile install github:timfewi/sangulum.build
+```
+
+This installs `default`. Append `#programs` for the small package instead. A profile can only have one of
+them, because their programs have the same names.
+
+In `default`, a variable that is set wins over the one of the package, so `SANGULUM_GO_V1_PATH` can name
+another Go. Tools on `PATH` come before those of the package.
+
+A flake of your own pins the version. Add the package to the development shell of a project, and
+everybody who works on it, person or agent, calls the same `sangulum`:
+
+```nix
+{
+  inputs.sangulum.url = "github:timfewi/sangulum.build";
+  outputs =
+    { nixpkgs, sangulum, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+    in
+    {
+      devShells.${system}.default = pkgs.mkShell { packages = [ sangulum.packages.${system}.default ]; };
+    };
+}
+```
 
 ## Engine
 
@@ -952,9 +991,9 @@ error: unknown_target: the manifest has no target `scanner`
 with at least one commit. Each command runs in a fresh Engine workspace containing
 its declared inputs, including local edits captured at the start of the run.
 
-The Engine uses Git and `tar` to prepare a workspace. Both must be on the
-`PATH` of the process that starts Sangulum Build. Always set `SANGULUM_BUILD_HOME`. Only the languages in the selected plan need their
-own tool settings. A Go-only request works without Blood and Clang.
+The [installed package](#installation) brings all tools. Otherwise the Engine needs Git, `tar`,
+coreutils and `find` on the `PATH` of the process that starts Sangulum Build, and each language in the
+selected plan needs its own tool settings. A Go-only request works without Blood and Clang.
 
 | Variable                      | Value                                                                                                    |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -967,10 +1006,12 @@ own tool settings. A Go-only request works without Blood and Clang.
 | `SANGULUM_CXX`                | For C++, absolute path to the C++ compiler driver                                                        |
 | `SANGULUM_SQLITE3_INCLUDE`    | For `sqlite3`, absolute directory containing `sqlite3.h`                                                 |
 | `SANGULUM_SQLITE3_LIB`        | For `sqlite3`, absolute directory containing `libsqlite3.so`                                             |
-| `SANGULUM_BUILD_HOME`         | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
+| `SANGULUM_BUILD_HOME`         | Absolute path of a private directory outside the project, its Git checkout and Git metadata. Without it, `sangulum-build` in `XDG_STATE_HOME`, else in `~/.local/state` |
 | `SANGULUM_BUILD_CPUS`         | Number of CPUs to plan for, from 1 to 1024. Without it, those the process may use, or 4 if unknown       |
 
-The [development shell](../flake.nix) sets all of them except the last two.
+The package `default` and the [development shell](../flake.nix) set the variables of all languages. In
+the package, `sangulum` finds the Engine beside itself, while the shell sets `SANGULUM_ENGINE`. Neither
+sets the last two.
 In a shell of your own, note that Blood takes the newest versioned linker it finds, such as
 `ld.lld-18` in `/usr/bin`. Clang from Nix cannot use that one, so put the matching
 `ld.lld-23` on `SANGULUM_BLOOD_V1_PATH`.

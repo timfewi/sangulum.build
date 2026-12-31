@@ -31,10 +31,10 @@ priv fn program() -> sangulum_build.help.Program {
                 sangulum_build.help.Command {
                     name: "verify", summary: "Run the plan: reuse equal builds, run every test", usage: "TARGET [OPTIONS]",
                     options: [
-                        TARGET, ("--keep-outputs NAME", "Keep the built programs below SANGULUM_BUILD_HOME/outputs/NAME"),
+                        TARGET, ("--keep-outputs NAME", "Keep the built programs in outputs/NAME of the state directory"),
                         ("--stats", "Also report reused work and commands"), PROJECT, JSON,
                     ],
-                    notes: "Needs the Engine and the toolchain of each language, which `nix develop` provides.",
+                    notes: "Needs the Engine and the compiler of each language, which the installed package and\n`nix develop` provide. The state goes to SANGULUM_BUILD_HOME, else to\nsangulum-build in XDG_STATE_HOME, else in ~/.local/state.",
                     example: "sangulum verify compiler --keep-outputs release",
                 },
             ]),

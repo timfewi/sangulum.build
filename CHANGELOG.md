@@ -5,6 +5,17 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.12] - 2026-12-31
+
+### Added
+
+- `nix profile install github:timfewi/sangulum.build` [installs](docs/cli.md#installation) all programs with the
+  compilers for every language. Nothing has to be set.
+
+### Changed
+
+- `SANGULUM_BUILD_HOME` is optional. The state goes to `sangulum-build` in `XDG_STATE_HOME` or `~/.local/state`.
+
 ## [0.0.11] - 2026-12-31
 
 ### Added
