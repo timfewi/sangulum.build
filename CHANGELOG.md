@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.4] - 2026-12-31
+
 ### Added
 
 - `sangulum-lang diff OLD NEW` shows which declarations differ between two manifests, without
