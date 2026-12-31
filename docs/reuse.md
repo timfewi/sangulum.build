@@ -11,6 +11,7 @@ this directory.
 | `incremental/` | The last successful [computation](#incremental-planning) of each project and target |
 | `index/`, `objects/` | The records and bytes of [finished builds](#build-reuse) |
 | `blood-cache/`, `ccache/`, `cgo-cache/`, `go-cache/` | Caches that the [compilers](#build-reuse) manage themselves |
+| `java-cache/` | The [compiled program of the Java rules](#compiled-java-rules) |
 | `rust-cache/` | [Compiled crates](#compiled-rust-crates) |
 | `jobs/` | Locks for [concurrent requests](#concurrent-requests) |
 | `outputs/` | Copies that [`--keep-outputs`](cli.md#keeping-executables) made for you |
@@ -195,6 +196,14 @@ platform and the closed environment. Build reads and verifies the object
 again before every hit. A missing or damaged entry causes a fresh build.
 Objects in `objects/` share a 1 GiB limit. Least recently used entries can
 be evicted between requests. Keep the entire state directory private.
+
+### Compiled Java rules
+
+A small Java program of Sangulum Build calls the compiler, writes the archives and starts the tests. Java would compile it
+again for each command, which takes longer than a small target. Build therefore keeps its classes in `java-cache/`,
+with an entry for each combination of this program, the tools, the environment and the platform. Build compares an entry
+with its hash before each use and replaces a damaged one. Nothing is kept if any tool could change or if the path of the
+state directory has a colon. You can delete `java-cache/` whenever no request is running.
 
 ### Compiled Rust crates
 

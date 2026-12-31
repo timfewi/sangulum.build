@@ -9,6 +9,9 @@ namespace sangulum_build.rules
 /// which class comes from which source and whether that class has a `main`. The machine writes no files next to its
 /// temporary directory and reads its random numbers where it may. The program ends before a better compiler and more
 /// threads for the memory would pay off.
+///
+/// Compiling this program takes longer than a small target. So it leaves its own classes in `SANGULUM_HELPERS` for the
+/// next command, as an archive with its digest beside it. The key stands for the tools and this script.
 pub const JAVA_SCRIPT: str = r##"set -eu
 work=$(mktemp -d)
 cat > "$work/Build.java" << 'END'
@@ -17,6 +20,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.security.*;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.jar.*;
@@ -81,6 +85,8 @@ class Build {
         for (var word : words) {
             if (word.equals("--")) lists.add(new ArrayList<>()); else lists.get(lists.size() - 1).add(word);
         }
+        var helper = System.getProperty("sangulum.helper", "");
+        if (!helper.isEmpty()) keep(Path.of(helper));
         var first = lists.get(0);
         int status;
         try {
@@ -90,6 +96,35 @@ class Build {
             status = 1;
         }
         System.exit(status);
+    }
+
+    /** Stores the classes of this program, which Java has just compiled in memory. Equal classes give equal bytes, so two
+     * commands can do this at the same time. If it fails, the next command compiles them again. */
+    static void keep(Path archive) {
+        try {
+            var classes = new TreeMap<String, Item>();
+            for (var type : Build.class.getNestMembers()) {
+                var name = type.getName() + ".class";
+                try (var stream = Build.class.getResourceAsStream(name)) {
+                    var bytes = stream.readAllBytes();
+                    classes.put(name, new Item(name, () -> bytes));
+                }
+            }
+            var part = Files.createTempFile(archive.getParent(), "new", null);
+            var sum = Path.of(part + ".sum");
+            try {
+                pack(part, Set.of(), classes, null, null, Deflater.NO_COMPRESSION);
+                var digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(part));
+                Files.writeString(sum, HexFormat.of().formatHex(digest) + "  -\n");
+                Files.move(sum, Path.of(archive + ".sum"), StandardCopyOption.ATOMIC_MOVE);
+                Files.move(part, archive, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(part);
+                Files.deleteIfExists(sum);
+            }
+        } catch (IOException | GeneralSecurityException problem) {
+            System.err.println("warning: cannot keep the compiled program of the rule: " + problem);
+        }
     }
 
     int run(String mode, String output, String entry) throws IOException, InterruptedException {
@@ -359,12 +394,24 @@ class Build {
     }
 }
 END
+helper=
+case $SANGULUM_HELPERS in
+    # Java takes a colon as the end of a path.
+    "" | *:*) ;;
+    *) helper=$SANGULUM_HELPERS/$SANGULUM_HELPERS_KEY.jar ;;
+esac
+unset SANGULUM_HELPERS SANGULUM_HELPERS_KEY
+if [ -f "$helper" ] && [ -f "$helper.sum" ] && found=$(sha256sum < "$helper") && kept=$(cat "$helper.sum") && [ "$found" = "$kept" ]; then
+    set -- -cp "$helper" Build "$work" "$@"
+else
+    set -- "-Dsangulum.helper=$helper" -cp "$work/none" "$work/Build.java" "$work" "$@"
+fi
 code=0
 java -XX:-UsePerfData "-XX:ActiveProcessorCount=$SANGULUM_JOBS" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
-    "-Djava.io.tmpdir=$TMPDIR" -Djava.security.egd=file:/dev/urandom -cp "$work/none" "$work/Build.java" "$work" "$@" < /dev/null >&2 || code=$?
+    "-Djava.io.tmpdir=$TMPDIR" -Djava.security.egd=file:/dev/urandom "$@" < /dev/null >&2 || code=$?
 [ ! -f "$work/report" ] || cat "$work/report"
 exit "$code"
 "##
 
 /// What the script starts. A machine without `javac` has no compiler as a library either.
-pub const JAVA_TOOLS: [str; 5] = ["cat", "java", "javac", "mktemp", "sh"]
+pub const JAVA_TOOLS: [str; 6] = ["cat", "java", "javac", "mktemp", "sh", "sha256sum"]

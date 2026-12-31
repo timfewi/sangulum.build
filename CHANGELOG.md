@@ -5,6 +5,14 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.23] - 2026-12-31
+
+### Changed
+
+- Java targets start their commands faster. Build compiles the
+  [program behind the Java rules](docs/reuse.md#compiled-java-rules) once and keeps it in the state directory, instead of
+  letting Java compile it for each command.
+
 ## [0.0.22] - 2026-12-31
 
 ### Changed

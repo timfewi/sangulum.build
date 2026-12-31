@@ -41,8 +41,10 @@ priv enum Source {
     CCache
     /// The private cache of the Rust rules for compiled crates, or nothing if any tool could change.
     CrateCache
-    /// Identifies the tools, the environment and the platform for that cache.
-    CrateKey
+    /// The private cache for the compiled program inside the Java rule, or nothing if any tool could change.
+    HelperCache
+    /// Identifies the tools, the environment and the platform for those caches.
+    ToolsKey
     /// The threads of one command, which depend on the machine.
     Workers
     /// The current fork. ccache can compare inputs across different forks.
@@ -123,12 +125,14 @@ priv const RUST_RECIPE: [(str, Source); 10] = [
 ]
 
 /// What the script of the Java rules needs. Java takes the encoding of file names from the last one.
-priv const JAVA_RECIPE: [(str, Source); 7] = [
+priv const JAVA_RECIPE: [(str, Source); 9] = [
     ("PATH", .ToolPath),
     ("HOME", .Home),
     ("TMPDIR", .Engine),
     ("XDG_CACHE_HOME", .Engine),
     ("SANGULUM_JOBS", .Workers),
+    ("SANGULUM_HELPERS", .HelperCache),
+    ("SANGULUM_HELPERS_KEY", .ToolsKey),
     ("SOURCE_DATE_EPOCH", .Fixed("1")),
     ("LC_ALL", .Fixed("C.UTF-8")),
 ]
@@ -163,7 +167,7 @@ priv fn c_variables(tools: Tools) -> Vec<(str, Source)> {
 priv fn rust_variables(tools: Tools) -> Vec<(str, Source)> {
     let values = RUST_RECIPE.to_vec()
     add_compiler(mut values, tools)
-    values.append_cloned([("SANGULUM_CRATES", .CrateCache), ("SANGULUM_CRATES_KEY", .CrateKey)])
+    values.append_cloned([("SANGULUM_CRATES", .CrateCache), ("SANGULUM_CRATES_KEY", .ToolsKey)])
     if tools.toolset.native.sqlite3 {
         values.push(("CFLAGS", .Fixed("-I${tools.sqlite_include}")))
         values.push(("SQLITE3_INCLUDE_DIR", .Fixed(tools.sqlite_include.clone())))
@@ -265,7 +269,7 @@ priv fn close_environment(tools: Tools, branch: sangulum_build.engine.Tree, root
     for (name, source) in variables(tools) {
         let value = find_value(name, source, tools, branch, root, inputs, hashes)?
         // A cache below the temporary directory does not exist yet, and the rule for that directory covers it.
-        let is_kept = (source is .BloodCache | .GoCache | .CCache | .CrateCache) && !value.is_empty() && !std.path.is_under_in(.Posix, value, temporary)
+        let is_kept = (source is .BloodCache | .GoCache | .CCache | .CrateCache | .HelperCache) && !value.is_empty() && !std.path.is_under_in(.Posix, value, temporary)
         if is_kept || source is .Engine { private.push(value.clone()) }
         words.push("$name=$value")
     }
@@ -298,7 +302,8 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
             private_cache(root, "ccache") ?? temporary
         },
         .CrateCache => if tools.identity.is_none() { "" } else { private_cache(root, "rust-cache") ?? "" },
-        .CrateKey => {
+        .HelperCache => if tools.identity.is_none() { "" } else { private_cache(root, "java-cache") ?? "" },
+        .ToolsKey => {
             let .Some(settings) = tools.identity else { return "" }
             component([component(settings.tools), component(settings.environment), component(settings.platform)])
         },
