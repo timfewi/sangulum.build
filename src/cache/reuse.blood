@@ -267,7 +267,7 @@ pub enum Admission {
     Started
     /// Another producer holds this build key. Try unrelated actions.
     Pending
-    /// Both command slots are occupied.
+    /// All command slots are occupied.
     Busy
 }
 
@@ -288,7 +288,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
                 keep_build(outputs, action, bytes.view_of())?
                 return .Hit { digest: digest.clone(), joined: false }
             }
-            let .Some(lock) = reserve(run, build_lock(value), wait && !more_ready)? else { return .Pending }
+            let .Some(lock) = reserve(run, [build_lock(value)], wait && !more_ready)? else { return .Pending }
             errdefer std.sys.Fs.close_quiet(move lock)
             // A producer can finish or die between our first lookup and the lock.
             let miss = match find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable") {
@@ -300,8 +300,10 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
                 },
                 .Miss(why) => why.clone(),
             }
-            let .Some(child) = launch(mut run, toolset, words, action.inputs, wait)? else {
+            let .Some(child) = launch(mut run, toolset, words, action.inputs, false)? else {
+                // A request with more slots may have a free one for this build, so do not keep its key while waiting.
                 std.sys.Fs.close_quiet(move lock)
+                if wait { std.sys.Clock.sleep(std.time.Duration { ns: JOB_POLL_NS }) }
                 return .Busy
             }
             jobs.push_linear(Job { at, reason: miss, child, key: .Some(value.clone()), lock: .Some(move lock) })

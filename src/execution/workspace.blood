@@ -37,6 +37,7 @@ pub linear struct Run {
     /// Source libraries check a source closure without producing a file.
     priv checks: Set<str>,
     priv forks: u64,
+    priv budget: Budget,
 }
 
 /// What a command left behind. A failed one has no outputs.
@@ -100,7 +101,8 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         for output in target.outputs { check_output(source, target.name, target.toolset(), output, target.role == .Library)? }
     }
     let tools: Map<sangulum_build.manifest.Toolset, Tools> = Map.new()
-    for toolset in selected.items_view() { tools.insert(toolset, find_tools(toolset)?) }
+    let budget = read_budget()?
+    for toolset in selected.items_view() { tools.insert(toolset, Tools { workers: budget.workers, ..find_tools(toolset)? }) }
     let files = capture(source, actions)?
     let hashes = file_digests(files)
     let runs = create_root(root)?
@@ -120,7 +122,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, toolsets, tools, store, files, hashes, base, checks, input_keys: Map.new(), forks: 0 }
+    Run { client, claim, toolsets, tools, store, files, hashes, base, checks, input_keys: Map.new(), forks: 0, budget }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -134,6 +136,9 @@ priv fn check_active(run: Run) needs { std.sys.Fs, std.sys.Signals }
 pub fn Run.toolset(run: Run, target: str) -> sangulum_build.manifest.Toolset fails { sangulum_build.Problem } {
     run.toolsets.get(target) catch { NotFound => fail invalid("unknown target `$target` in the plan") }
 }
+
+/// How many commands this request may run at the same time, unless other requests need the machine as well.
+pub fn Run.commands(run: Run) -> u64 { run.budget.commands }
 
 /// Keep a slot for the full lifetime of the branch. Only the coordinator
 /// owns the run, its input snapshot, the lease and the signal watcher.
@@ -152,7 +157,7 @@ priv fn stop_command(move command: Command) needs { std.sys.Process, std.sys.Fs 
 priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: Vec<str>, inputs: Vec<str>, wait: bool) -> Option<Command>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    let .Some(slot) = reserve(run, "slot-0", wait, .Some("slot-1"))? else { return .None }
+    let .Some(slot) = reserve(run, slots(run.budget), wait)? else { return .None }
     errdefer std.sys.Fs.close_quiet(move slot)
     run.forks += 1
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?

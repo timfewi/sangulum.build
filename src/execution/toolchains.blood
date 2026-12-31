@@ -12,6 +12,8 @@ priv struct Tools {
     sqlite_include: str = "",
     sqlite_lib: str = "",
     cached_compiler: str = "",
+    /// How many threads a command may use. No output depends on it.
+    workers: u64 = 2,
     /// What these tools consist of. Empty if any part could change.
     pins: Vec<str> = [],
     /// Both caches require pinned tools on a known platform.
@@ -34,6 +36,8 @@ priv enum Source {
     GoCache
     /// The private object cache for the C compiler.
     CCache
+    /// The threads of one command, which depend on the machine.
+    Workers
     /// The current fork. ccache can compare inputs across different forks.
     Workspace
     /// The flags for the C compiler, derived from the native recipe and staged bytes.
@@ -58,7 +62,7 @@ priv const BLOOD_RECIPE: [(str, Source); 17] = [
     ("XDG_CACHE_HOME", .Engine),
     ("SANGULUM_OUTPUT_DIR", .Engine),
     ("BLOOD_CPU", .Fixed("generic")),
-    ("BLOOD_JOBS", .Fixed("2")),
+    ("BLOOD_JOBS", .Workers),
     ("BLOOD_OFFLINE", .Fixed("1")),
     ("BLOOD_NO_VERDICT_CACHE", .Fixed("1")),
     ("SOURCE_DATE_EPOCH", .Fixed("1")),
@@ -79,7 +83,7 @@ priv const GO_RECIPE: [(str, Source); 13] = [
     ("GOTOOLCHAIN", .Fixed("local")),
     ("GOPROXY", .Fixed("off")),
     ("CGO_ENABLED", .Fixed("0")),
-    ("GOMAXPROCS", .Fixed("2")),
+    ("GOMAXPROCS", .Workers),
     ("SOURCE_DATE_EPOCH", .Fixed("1")),
     ("LC_ALL", .Fixed("C")),
 ]
@@ -188,6 +192,7 @@ priv fn find_value(name: str, source: Source, tools: Tools, branch: sangulum_bui
         },
         .Engine => branch.variable(name)?,
         .Workspace => branch.workspace.clone(),
+        .Workers => std.text.show(tools.workers),
         .BloodCache => {
             // The compiler opens each directory on the way to a shared cache. C code may not read those above it.
             if tools.identity.is_none() || tools.toolset.native.c { return branch.variable(name)? }

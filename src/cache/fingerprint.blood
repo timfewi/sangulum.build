@@ -58,6 +58,7 @@ priv fn declared_environment(tools: Tools) -> Vec<str> {
             .GoCache => fields.push("go_compilation_cache"),
             .CCache => fields.push("c_object_cache"),
             .Workspace => fields.push("staged_workspace"),
+            .Workers => fields.push("any_number_of_threads"),
             .NativeFlags => fields.append_cloned(["native_input_digest", NATIVE_CFLAGS]),
             .AssemblerFlags => fields.append_cloned(["native_input_digest", assembler_flags("")]),
             .Fixed(value) => fields.append_cloned(["literal", value.clone()]),

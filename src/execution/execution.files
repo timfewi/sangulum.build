@@ -1,4 +1,6 @@
 source "blood_report.blood"
+source "budget.blood"
+test "budget_tests.blood"
 source "engine.blood"
 test "engine_tests.blood"
 source "go_report.blood"
