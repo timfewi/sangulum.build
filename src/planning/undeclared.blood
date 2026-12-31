@@ -131,7 +131,7 @@ priv fn find(project: str, m: sangulum_build.manifest.Manifest) -> Vec<str> need
 priv fn inner_toolsets(place: Place, entries: Vec<std.sys.DirEntry>, in_workspace: bool) -> Vec<sangulum_build.manifest.Toolset> {
     place.toolsets.filter { tools =>
         in_workspace && tools.rule == .BloodProgram
-            || !has(entries, sangulum_build.manifest.FILE) && !has(entries, sangulum_build.rules.root_file(tools.rule))
+            || !has(entries, sangulum_build.manifest.FILE) && !(sangulum_build.rules.root_file(tools.rule) is .Some(file) && has(entries, file))
     }
 }
 

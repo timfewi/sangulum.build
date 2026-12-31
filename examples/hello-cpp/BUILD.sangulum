@@ -1,0 +1,7 @@
+target hello {
+    rule "cpp-program"
+    entry "src/main.cpp"
+    inputs ["src/greeting.cpp", "src/greeting.hpp", test "src/greeting_test.cpp", "src/main.cpp"]
+    outputs ["build/hello"]
+    needs []
+}

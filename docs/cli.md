@@ -83,12 +83,12 @@ A file holds one or more targets. Each field can appear at most once.
 
 | Field     | Value |
 | --------- | ----- |
-| `rule`    | A [language](#languages), `blood` or `go`, followed by `-program`, `-library` or `-test`. |
-| `profile` | Optional `dev` or `release` for a [Blood build](#profile) with an output. |
+| `rule`    | A [language](#languages), `blood`, `c`, `cpp` or `go`, followed by `-program`, `-library` or `-test`. |
+| `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go. |
 | `native`  | Optional. What the target uses from C, `c` and `sqlite3`. See [native code](#native-code). |
-| `entry`   | A Blood main function or a local Go package. Omit for Blood libraries and standalone tests. |
+| `entry`   | A Blood main function, the C or C++ source with `main` or a local Go package. Omit for standalone tests and for libraries, except in Go. |
 | `inputs`  | The target's own files, including package files. [`test`](#tests-and-file-lists) stands before a file whose tests the target runs. |
-| `outputs` | One executable for a program, one archive for a Go library, optional for a Blood library. Omit or use `[]` for tests. |
+| `outputs` | One executable for a program, one archive for a library, which only Go requires. Omit or use `[]` for tests. |
 | `needs`   | Direct dependencies, possibly `[]`. |
 
 The order of targets, fields and list entries has no meaning. No list may name the
@@ -157,17 +157,18 @@ The fields, the graph, the checks for undeclared sources, the isolation of comma
 proof of fresh tests and the reports are the same for every language. The languages differ
 in these points:
 
-| | Blood | Go |
-| --- | --- | --- |
-| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | `go.mod` |
-| `entry` of a program | A function such as `app.main` | A package such as `./cmd/app` |
-| Library without an output | Checks the sources | Not available |
-| `profile` | `dev` and `release` | Not available |
-| Several packages per project | [Workspaces](#blood-workspaces) | Packages of one module |
-| `native ["c"]` | Yes | Yes |
-| `native ["c", "sqlite3"]` | Not available | Yes |
-| [Reuse](#build-reuse) of builds | Single packages without C | Yes, also with C |
-| Compiler cache across requests | Blood's object cache, without C | Go's cache, and `ccache` for C |
+| | Blood | C and C++ | Go |
+| --- | --- | --- | --- |
+| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | None | `go.mod` |
+| `entry` of a program | A function such as `app.main` | A source such as `src/main.c` | A package such as `./cmd/app` |
+| One test | A `test` block | A source with its own `main` | A `Test` function or subtest |
+| Library without an output | Checks the sources | Compiles the sources | Not available |
+| `profile` | `dev` and `release` | `dev` and `release` | Not available |
+| Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module |
+| C sources | `native ["c"]` | Always | `native ["c"]` |
+| SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` |
+| [Reuse](#build-reuse) of builds | Single packages without C | Yes | Yes, also with C |
+| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C |
 
 ### Rule
 
@@ -217,7 +218,9 @@ sangulum verify calc-tests --project fixtures/libraries --json
   Build uses `blood --frozen build --dev --emit staticlib -o PATH`.
 - `go-library` selects a local, non-main package with
   `entry` and builds an archive using `-buildmode=archive`.
-- `blood-test` and `go-test` run just a test action. Each
+- `c-library` and `cpp-library` compile their sources and write an archive
+  if they declare an output.
+- The rules ending with `-test` run just a test action. Each
   declares its package or module files and the selected test sources.
   A test reads the sources of its ordinary dependencies. Depending on
   a standalone test waits for its verdict without importing its private files.
@@ -228,8 +231,8 @@ a separately usable result. Build does not inject it into a linker command.
 
 ### Profile
 
-`blood-program` and `blood-library` with an archive accept profiles. `profile "release"` replaces `--dev` with `--release`
-in the build command. Blood itself builds for release if it gets neither. The test
+Programs and archives in Blood, C and C++ accept profiles. `profile "release"` replaces `--dev` with `--release`
+in the build command of Blood, and `-O1` with `-O2 -DNDEBUG` in the one of C and C++. Blood itself builds for release if it gets neither. The test
 command stays the same. The profile is part of the command, so a build of one profile
 is never reused for the other.
 
@@ -318,6 +321,58 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   selected package. Skips, cached results and missing verdicts cannot prove
   success. The counts describe named runs, including subtests.
 
+### C and C++ programs
+
+The [C example](../examples/hello-c) has a library and a program that uses it. The
+[C++ example](../examples/hello-cpp) is a single program.
+
+```sangulum
+target greeting {
+    rule "c-library"
+    inputs ["include/greeting.h", "src/greeting.c"]
+    needs []
+}
+
+target hello {
+    rule "c-program"
+    entry "src/main.c"
+    inputs [test "src/greeting_test.c", "src/main.c"]
+    outputs ["build/hello"]
+    needs [greeting]
+}
+```
+
+- Programs and tests are compiled from the sources of the target and of the C and C++
+  libraries in `needs`, also of those that these libraries need. A library compiles only its
+  own sources. With `outputs` it puts them into an archive, otherwise it only checks them.
+- Programs and tests in `needs` only have to succeed. A `cpp-*` target can contain and use C.
+  A `c-*` target cannot link a `cpp-library`.
+- `entry` is the source with `main`. The tests of the target leave it out.
+- Each source marked `test` becomes a program of its own with a `main`, linked with all
+  other sources. The test passes if it ends with status 0. It starts in the
+  project directory. What it prints goes to the diagnostics.
+- `#include` finds headers beside the source, below the project directory and below every
+  directory called `include` that holds an input of the target or its libraries. Declare
+  every header. A target that needs only headers lists them itself, for example through a
+  shared [file list](#tests-and-file-lists).
+- C is compiled as C17 and C++ as C++20, with `-O1` or in a [release](#profile) with
+  `-O2 -DNDEBUG`. Programs link the math library and, with `native ["sqlite3"]`, SQLite.
+  There are no other options.
+
+A plan names the commands of both languages `sangulum-c`, followed by the rule, what to do, the
+output, the options, the sources and the tests.
+
+```sh
+sangulum-c c-program program build/hello -O1 -I. -Iinclude -- src/greeting.c src/main.c --
+sangulum-c c-program test '' -O1 -I. -Iinclude -- src/greeting.c -- src/greeting_test.c
+```
+
+The name stands for a [fixed shell script](../src/rules/c.blood) that `verify` passes to `sh`. It compiles
+the sources side by side. If one of them fails, it still compiles the others, prints all errors and
+stops. Otherwise it links and runs the tests one after the other. The compilers are the ones in
+`SANGULUM_CC` and `SANGULUM_CXX`. Clang and GCC work.
+The rules for [native code](#native-code) apply to C and C++ as well.
+
 ### Native code
 
 `native` lists what a target uses from C. It works with programs, libraries and tests.
@@ -328,14 +383,17 @@ Everything else about the rule of the language still applies.
 | `c` | The target may compile C. Undeclared C sources and headers are reported. Its outputs may not be named like the C files below. |
 | `sqlite3` | Also links the SQLite library of the system. It needs `c`. |
 
+Targets in C and C++ always work as with `c` and do not list it.
+
 If all tools and libraries lie on immutable Nix store paths, the compiler and the tests of
 such a target cannot [read other files of the host](#build-reuse). With any other path
 their reads are not restricted, and no build is reused.
 
-The endings of C files are the same for every language: `.c`, `.cc`, `.cpp`, `.cxx`, `.m`, `.h`, `.hh`,
-`.hpp`, `.hxx`, `.f`, `.F`, `.for`, `.f90`, `.s`, `.S` and `.sx`. A file with one of them that
-no target declares is reported. No part of an output path of a target with `c` may
-have one of them, `.syso`, `.swig`, `.swigcxx`, `.gch`, `.pch`, `.o`, `.a`, `.so` or a
+In Blood and Go the endings of C files are `.c`, `.cc`, `.cpp`, `.cxx`, `.m`, `.h`, `.hh`,
+`.hpp`, `.hxx`, `.f`, `.F`, `.for`, `.f90`, `.s`, `.S` and `.sx`. A target in C knows `.c` and `.h`, one in
+C++ also `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp` and `.hxx`. A file with one of these endings that
+no target declares is reported. No part of an output path of any target with C may
+have one of the endings of the first list, `.syso`, `.swig`, `.swigcxx`, `.gch`, `.pch`, `.o`, `.a`, `.so` or a
 version of it such as `.so.1.2`. Only the archive of a library ends with `.a`. The list is
 closed. Build does not look for other files that C code includes.
 
@@ -468,7 +526,8 @@ letter or digit.
 Paths in the manifest are relative to the project directory, those in a
 [file list](#tests-and-file-lists) to the directory of the list. They separate directories with `/`.
 Absolute paths, `.` and `..`, empty parts as in `src//core.blood` or `src/`,
-backslashes, control characters and a leading `-` are errors.
+backslashes, control characters and a leading `-` are errors. In C and C++ targets, sources and
+outputs cannot start with `@` either, because the compiler reads its options from such a file.
 
 An output must not be the manifest, one of its lists or an input of any target. It also must not lie
 below one of them, nor be a directory that holds one. Whole names count: `build/a`
@@ -835,8 +894,9 @@ own tool settings. A Go-only request works without Blood and Clang.
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
-| `SANGULUM_C_V1_PATH`          | For `native`, further directories with the compiler tools and util-linux `setpriv`                       |
-| `SANGULUM_CC`                 | For Go with `c`, absolute path to the C compiler driver                                                  |
+| `SANGULUM_C_V1_PATH`          | For C, C++ and `native`, directories with `sh`, `env`, `ar`, coreutils and util-linux `setpriv`          |
+| `SANGULUM_CC`                 | For C, C++ and Go with `c`, absolute path to the C compiler driver                                       |
+| `SANGULUM_CXX`                | For C++, absolute path to the C++ compiler driver                                                        |
 | `SANGULUM_SQLITE3_INCLUDE`    | For `sqlite3`, absolute directory containing `sqlite3.h`                                                 |
 | `SANGULUM_SQLITE3_LIB`        | For `sqlite3`, absolute directory containing `libsqlite3.so`                                             |
 | `SANGULUM_BUILD_HOME`         | Private directory outside the project, its Git checkout and Git metadata, given as an absolute path      |
@@ -981,26 +1041,32 @@ from `go-cache/` and the object budget. An input digest in `CGO_CFLAGS` and in
 the `-asmflags` of `GOFLAGS` also invalidates native compilation and Go assembly when a header
 outside a package or a linked archive changes. The standard library stays cached.
 
-The Nix shell includes a `sangulum-cc` driver that invokes `ccache` with
+A target in C or C++ is eligible if the shell, `env`, `ar`, the compilers and SQLite lie in the
+immutable Nix store. Its key covers every staged path and byte, all these tools and the exact command. An
+edit of a test leaves the program as it is.
+
+The Nix shell includes the drivers `sangulum-cc` and `sangulum-cxx` that invoke `ccache` with
 the selected compiler. Its private `ccache/` directory holds up to 512 MiB
-of C objects across workspaces. Preprocessing runs before each lookup so
-changes in included files affect the result. Without the driver, Go invokes
+of C and C++ objects across workspaces, so an edit of one source compiles only that one again. Preprocessing runs before each lookup so
+changes in included files affect the result. Without the drivers, commands start
 the selected compiler directly. An unavailable private cache falls back to
 the fork's temporary directory. Unverified toolchains get fresh builds and
 temporary compiler state.
 
 On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
-before any command of a target with `native` runs, in every language. The compiler and
+before any command of a target with `native` or in C or C++ runs. The compiler and
 tests can read the staged workspace, the Nix store, their private temporary and cache
 directories, `/dev/null` and `/dev/urandom`. Blood can also read its own mount table.
 The content of a header elsewhere on the host cannot reach a build. A kernel that
 refuses the restriction makes the command fail, and without `setpriv` it does not start.
 
-The restriction judges where a file really lies and only covers its content. C code that names
-an absolute path of the host can still ask whether it exists, for example with
-`__has_include`, and can read it if it is a link into the Nix store. Build does not notice a
-change there and may reuse the result. Declare such files and include them by a relative path.
-Use trusted projects only. Other effects such as writes and network access are not restricted.
+The restriction judges where a file really lies and only covers its content. A compiler still notices
+whether a file of the host exists, and can read it if it is a link into the Nix store. If a source names an
+absolute path or a macro in `#include`, or anything but a plain relative path in `__has_include` or
+`__has_embed`, or if it uses `#embed`, its commands always run again and use no shared cache. Build searches the
+text for the usual spellings and does not run the preprocessor, so this helps but is no guarantee. Declare
+such files and include them by a relative path to get reuse back. Use trusted projects only. Other effects
+such as writes and network access are not restricted.
 
 The `index/` directory keeps the latest record per build ID. A matching
 record covers captured paths and bytes, dependency outputs, tools, arguments,

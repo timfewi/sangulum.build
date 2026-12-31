@@ -268,7 +268,7 @@ priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>
     let Draft { rule, profile, native, entry, inputs, outputs, needs } = move draft
     let rule = rule ?? fail missing(r, name, "rule")
     let shape = role(rule.value)
-    let source_library = rule.value == "blood-library"
+    let source_library = rule.value is "blood-library" | "c-library" | "cpp-library"
     if entry.is_none() && shape != .Test && !source_library { fail missing(r, name, "entry") }
     let inputs = inputs ?? fail missing(r, name, "inputs")
     if outputs.is_none() && shape != .Test && !source_library { fail missing(r, name, "outputs") }

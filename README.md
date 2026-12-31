@@ -35,6 +35,8 @@ Every language uses the same fields, checks and reports, and one manifest can mi
 | Language | Rules | [C sources](docs/cli.md#native-code) | [SQLite](docs/cli.md#native-code) | Example |
 | --- | --- | --- | --- | --- |
 | [Blood](https://github.com/anomalyco/blood) | `blood-program`, `blood-library`, `blood-test` | `native ["c"]` | No | [hello-blood](examples/hello-blood) |
+| [C](docs/cli.md#c-and-c-programs) | `c-program`, `c-library`, `c-test` | Always | `native ["sqlite3"]` | [hello-c](examples/hello-c) |
+| [C++](docs/cli.md#c-and-c-programs) | `cpp-program`, `cpp-library`, `cpp-test` | Always | `native ["sqlite3"]` | [hello-cpp](examples/hello-cpp) |
 | [Go](docs/cli.md#go-programs) | `go-program`, `go-library`, `go-test` | `native ["c"]` | `native ["c", "sqlite3"]` | [hello-go](examples/hello-go) |
 
 The CLI reference lists the remaining [differences](docs/cli.md#languages).

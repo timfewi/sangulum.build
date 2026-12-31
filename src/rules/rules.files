@@ -1,4 +1,6 @@
 source "blood.blood"
+source "c.blood"
+test "c_tests.blood"
 source "go.blood"
 test "go_tests.blood"
 source "rules.blood"

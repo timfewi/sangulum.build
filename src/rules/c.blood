@@ -1,0 +1,208 @@
+/// C and C++ programs, archives and standalone tests. The compilers know neither packages nor tests, so a target
+/// compiles the sources that it lists together with those of the libraries that it needs, and a test is a source
+/// with a `main` of its own.
+namespace sangulum_build.rules
+
+/// Stands for the script in a plan. Its text would hide the few words in which two commands differ.
+priv const C_PROGRAM: str = "sangulum-c"
+
+/// Compiles every source on its own, up to `SANGULUM_JOBS` at a time, and prints what the compilers say in the order
+/// of the sources. The arguments are a mode, the output, flags, `--`, sources, `--` and tests. For each test that
+/// ran it writes one line to the standard output. What the test itself prints goes to the standard error.
+pub const C_SCRIPT: str = r#"set -euf
+IFS='
+'
+mode=$1 output=$2 flags= objects= running= started=0 shown=0 failed=0
+shift 2
+while [ "$1" != -- ]; do flags=$flags$IFS$1; shift; done
+shift
+work=$(mktemp -d)
+case $0 in cpp-*) linker=$CXX ;; *) linker=$CC ;; esac
+
+start() {
+    started=$((started + 1))
+    "$@" > "$work/$started.log" 2>&1 &
+    running=$running$IFS$!
+    [ $((started % SANGULUM_JOBS)) -ne 0 ] || settle
+}
+settle() {
+    for process in $running; do wait "$process" || failed=1; done
+    running=
+}
+finish() {
+    settle
+    while [ "$shown" -lt "$started" ]; do shown=$((shown + 1)); cat "$work/$shown.log" >&2; done
+    [ "$failed" -eq 0 ] || exit 1
+}
+compile() {
+    object=$work/$((started + 1)).o
+    case $1 in
+        *.c) start "$CC" -std=c17 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
+        *) start "$CXX" -std=c++20 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
+    esac
+}
+link() { start "$linker" -o "$@" $objects ${LDFLAGS-} -lm; }
+
+while [ "$1" != -- ]; do compile "$1"; objects=$objects$IFS$object; shift; done
+shift
+sources=$started
+for test; do compile "$test"; done
+finish
+case $mode in
+    archive) mkdir -p "$(dirname "$output")"; ar rcsD "$output" $objects ;;
+    program) mkdir -p "$(dirname "$output")"; link "$output"; finish ;;
+    test)
+        at=$sources
+        for test; do at=$((at + 1)); link "$work/$at" "$work/$at.o"; done
+        finish
+        at=$sources
+        for test; do
+            at=$((at + 1)) code=0
+            "$work/$at" < /dev/null >&2 || code=$?
+            printf 'sangulum-test %s %s\n' "$code" "$test"
+            [ "$code" -eq 0 ] || failed=1
+        done
+        exit "$failed" ;;
+esac
+"#
+
+/// What the script starts apart from the compilers.
+pub const C_TOOLS: [str; 6] = ["ar", "cat", "dirname", "mkdir", "mktemp", "sh"]
+
+/// Whether `rule` compiles the file `path` on its own. C++ targets can have C sources as well.
+priv fn is_unit(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    path.ends_with(".c") || rule == .CppProgram && is_cpp_unit(path)
+}
+
+priv fn is_cpp_unit(path: str) -> bool { path.ends_with(".cc") || path.ends_with(".cpp") || path.ends_with(".cxx") }
+
+/// Sources and headers. Other files that a source includes have no common name.
+priv fn c_source(rule: sangulum_build.manifest.Rule, path: str) -> bool {
+    is_unit(rule, path) || path.ends_with(".h")
+        || rule == .CppProgram && (path.ends_with(".hh") || path.ends_with(".hpp") || path.ends_with(".hxx"))
+}
+
+/// `src/score_test.c` or `src/score_tests.cpp`.
+priv fn is_c_test_name(path: str) -> bool {
+    let file = std.path.file_name(path) ?? ""
+    is_unit(.CppProgram, file) && (file.contains("_test.") || file.contains("_tests."))
+}
+
+priv fn check_c_program(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    for item in declared.inputs.items {
+        let label = sangulum_build.language.quote(item.value)
+        if target.rule == .CProgram && is_cpp_unit(item.value) {
+            let successor = name(.CppProgram, target.role)
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "$label is a C++ source, use the rule `$successor`")
+        }
+        if is_unit(target.rule, item.value) { check_c_name(declared, "inputs", item)? }
+        if item.mark == .Test && !is_unit(target.rule, item.value) {
+            fail sangulum_build.manifest.fault(declared, "inputs", item.start, "$label is marked as `test` but is not ${units_of(target.rule)}")
+        }
+    }
+    for item in declared.outputs.items { check_c_name(declared, "outputs", item)? }
+    if declared.entry is .Some(entry) {
+        if is_unit(target.rule, target.entry) && listed(target.inputs, target.entry) && !listed(target.tests, target.entry) { return }
+        let reason = "expected the source with `main` from `inputs`, ${units_of(target.rule)} without `test`, found ${sangulum_build.language.quote(target.entry)}"
+        fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
+    }
+    if target.role == .Library && own_units(target).is_empty() {
+        let reason = "list ${units_of(target.rule)} for the library, a target that only needs headers lists them itself"
+        fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, reason)
+    }
+}
+
+/// The tools take such an argument for the name of a file with more arguments, even as the value of `-o`.
+priv fn check_c_name(declared: sangulum_build.language.Declaration, field: str, item: sangulum_build.language.Text)
+    fails { sangulum_build.language.Fault } {
+    if !item.value.starts_with("@") { return }
+    let label = sangulum_build.language.quote(item.value)
+    fail sangulum_build.manifest.fault(declared, field, item.start, "rename $label, a C compiler reads its options from a file after `@`")
+}
+
+priv fn units_of(rule: sangulum_build.manifest.Rule) -> str {
+    if rule == .CppProgram { "a `.cc`, `.cpp`, `.cxx` or `.c` file" } else { "a `.c` file" }
+}
+
+/// Everything that `target` compiles for others.
+priv fn own_units(target: sangulum_build.manifest.Target) -> Vec<str> {
+    target.inputs.filter { path => is_unit(target.rule, path) && !listed(target.tests, path) }
+}
+
+/// The files of the target and its libraries. A command does not read the tests that it does not run, nor what
+/// belongs to a program or test in `needs`.
+priv fn c_reads(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, libraries: Vec<sangulum_build.manifest.Target>) -> Set<str> {
+    let read: Set<str> = Set.new()
+    for library in libraries {
+        for path in library.inputs { if !listed(library.tests, path) { let _ = read.insert(path.clone()) } }
+    }
+    for path in target.inputs { let _ = read.insert(path.clone()) }
+    if kind == .Build { for path in target.tests { let _ = read.remove(path) } }
+    read
+}
+
+/// The directories for `#include`: the project and each directory `include` with a file that the command reads.
+priv fn include_flags(read: Set<str>) -> Vec<str> {
+    let dirs: Set<str> = Set.new()
+    for path in read.items_view() {
+        let parts = path.split("/")
+        for at in 1..parts.len() {
+            if parts[at - 1] == "include" { let _ = dirs.insert(std.text.join(parts.slice(0, at), "/")) }
+        }
+    }
+    let flags = dirs.items_view().to_vec().map { dir => "-I$dir" }
+    flags.push("-I.")
+    flags.sort()
+    flags
+}
+
+/// The `files` that a command reads. An edit of the others leaves its result as it is.
+priv fn c_inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>, libraries: Vec<sangulum_build.manifest.Target>) -> Vec<str> {
+    let read = c_reads(target, kind, libraries)
+    files.filter { path => read.contains(path) }
+}
+
+priv fn c_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, libraries: Vec<sangulum_build.manifest.Target>) -> Vec<str> {
+    let mode = if kind == .Test { "test" } else if target.role == .Program { "program" } else if target.outputs.is_empty() { "check" } else { "archive" }
+    let words: Vec<str> = [C_PROGRAM, name(target.rule, target.role), mode.clone(), if kind == .Build { target.outputs.get_cloned(0) ?? "" } else { "" }]
+    words.append_cloned(if kind == .Build && target.profile == .Release { ["-O2", "-DNDEBUG"].to_vec() } else { ["-O1"].to_vec() })
+    words.append_move(include_flags(c_reads(target, kind, libraries)))
+    words.push("--")
+    let units: Set<str> = Set.new()
+    for path in own_units(target) { let _ = units.insert(path.clone()) }
+    // An archive holds the sources of its own target only. Each library has an archive or a check of its own.
+    if mode is "program" | "test" {
+        for library in libraries {
+            for path in own_units(library) { let _ = units.insert(path.clone()) }
+        }
+    }
+    // Each test has a `main` of its own, even if a library lists the same files.
+    let sources = units.items_view().to_vec().filter { path =>
+        !listed(target.tests, path) && (kind == .Build || path != target.entry)
+    }
+    sources.sort()
+    words.append_move(sources)
+    words.push("--")
+    if kind == .Test { words.append_cloned(target.tests) }
+    words
+}
+
+/// Whether `command` is one of a plan for C or C++.
+pub fn is_c_command(command: Vec<str>) -> bool { !command.is_empty() && command[0] == C_PROGRAM }
+
+/// What really runs for a `command` of a plan.
+pub fn c_words(command: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = ["sh", "-c", C_SCRIPT]
+    words.append_cloned(command.slice(1, command.len()))
+    words
+}
+
+/// The tests that a command for C or C++ runs.
+pub fn c_tests(command: Vec<str>) -> Vec<str> {
+    let rest = command.clone()
+    rest.reverse()
+    let tests = rest.slice(0, rest.find_index { word => word == "--" } ?? 0)
+    tests.reverse()
+    tests
+}

@@ -1,0 +1,13 @@
+target greeting {
+    rule "c-library"
+    inputs ["include/greeting.h", "src/greeting.c"]
+    needs []
+}
+
+target hello {
+    rule "c-program"
+    entry "src/main.c"
+    inputs [test "src/greeting_test.c", "src/main.c"]
+    outputs ["build/hello"]
+    needs [greeting]
+}

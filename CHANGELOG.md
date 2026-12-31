@@ -5,6 +5,11 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- [C and C++](docs/cli.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
+  Libraries, fresh tests, profiles, SQLite and reuse work as in the other languages.
+
 ## [0.0.8] - 2026-12-31
 
 ### Changed
@@ -119,47 +124,3 @@ User-visible changes appear here, newest first. For older entries, see
 - The `sangulum-build` CLI and its self-build target are now `sangulum`.
   The development shell runs the Build CLI by name and selects the Engine
   through `SANGULUM_ENGINE`.
-
-## [0.0.1] - 2026-12-30
-
-### Added
-
-- Sangulum Build builds and tests itself. `just build` requires that two
-  generations of its programs are the same bytes.
-- `sangulum-lang` formats `BUILD.sangulum`, applies granted edits and checks
-  impact claims and merge obligations. Manifests can have comments.
-- `nix develop` provides the Sangulum Engine for `verify`.
-- `verify TARGET --keep-outputs NAME` keeps independent, writable
-  executables after a successful verification.
-- Concurrent `verify` requests can share eligible builds. A request that
-  picks up a verified result after a miss reports `joined`.
-- `verify` can reuse eligible local builds. Reports explain each build
-  decision. Tests still run on every request.
-- Define Blood targets and their dependencies in `BUILD.sangulum`.
-  Run `plan` to inspect build and test commands before executing them.
-- Use `affected` to list targets touched by an edit and `explain` to trace
-  the shortest dependency path to a particular target.
-- Check the Engine with `engine` and run `verify` in separate workspaces.
-  Reports include skipped actions, failures and hashes of successful builds.
-- Request versioned JSON with `--json` on all five commands.
-
-### Changed
-
-- The manifest is now `BUILD.sangulum`. To migrate `sangulum-build.json`, write
-  each target as in the [reference](docs/cli.md#manifest) and rename `deps` to
-  `needs`. Messages about the manifest start with its line and column.
-- `language/` is part of the package. `just build` builds both programs.
-- `sangulum-lang` without an operation prints its usage and exits with 2. Run
-  `sangulum-lang demo` for the example.
-- The package and the supported build cache recipe now use Blood 0.0.26.
-
-### Removed
-
-- The JSON manifest and the operations `lower` and `to-source`.
-
-### Fixed
-
-- `verify` now rejects state inside separate or shared Git directories
-  even when their paths contain surrounding whitespace or `gitdir: ` text.
-- `verify` now reports `cleanup_failed` when successful checks leave a
-  workspace behind. A failed check keeps its error code and action report.

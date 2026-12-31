@@ -7,6 +7,10 @@ namespace sangulum_build.manifest
 pub enum Rule {
     /// Blood packages and workspaces.
     BloodProgram
+    /// C sources.
+    CProgram
+    /// C++ sources, also together with C sources.
+    CppProgram
     /// Packages in a Go module.
     GoProgram
 }
@@ -208,7 +212,7 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
         inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
         tests: sorted_values(declared.inputs.items.filter { item => item.mark == .Test }),
         lists: sorted_values(declared.lists),
-        outputs: read_paths(declared.name.value, "outputs", declared.outputs, role == .Test || role == .Library && rule == .BloodProgram)?,
+        outputs: read_paths(declared.name.value, "outputs", declared.outputs, role == .Test || role == .Library && sangulum_build.rules.checks_library(rule))?,
         deps: read_list(declared.name.value, "needs", declared.needs)?,
     }
     for need in declared.needs.items {
