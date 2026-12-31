@@ -256,7 +256,7 @@ in these points:
 | Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module | Any number of libraries | Cargo workspaces |
 | C sources | `native ["c"]` | Always | `native ["c"]` | Not available | Always, through a build script |
 | SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | Not available | `native ["sqlite3"]` |
-| [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C | Yes | Yes |
+| [Reuse](reuse.md#build-reuse) of builds | Single packages, also with C | Yes | Yes, also with C | Yes | Yes |
 | Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | None | [Compiled crates](reuse.md#compiled-rust-crates), and `ccache` for C |
 
 ## Libraries and standalone tests

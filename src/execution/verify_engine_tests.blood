@@ -277,7 +277,7 @@ fi
 exec "$REAL_ENGINE" "$@"
 "#
 
-test "a warm compiler plan reuses dependencies until a parser edit or a failing test" {
+test "a warm compiler plan reuses dependencies until a parser edit or a failing test and after taking the edit back" {
     provide { sangulum_build.workspace.Machine } {
         if !pinned_tools() { return }
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
@@ -300,6 +300,7 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
             let tests = "--frozen test --json src/compiler.blood\n--frozen test --json src/core.blood\n--frozen test --json src/parser.blood\n"
             check_calls(project.log, tests.lines())?
             std.sys.write_text(project.log, "")?
+            let original = std.sys.Fs.read_text("${project.dir}/src/parser.blood")?
             sangulum_build.workspace.write(project.dir, "src/parser.blood", "edited\n")?
             let edited = run(project.dir, graph.manifest.targets, actions)?
             assert summarize(edited) == [
@@ -319,6 +320,13 @@ test "a warm compiler plan reuses dependencies until a parser edit or a failing 
             let failed = run(project.dir, graph.manifest.targets, actions)?
             assert failed.failures() == ["parser:test"]
             assert summarize(failed)[5] == "compiler:build skipped need_failed -"
+            check_calls(project.log, tests.lines())?
+            // Taking the edit back finds the first builds again.
+            std.sys.write_text(project.log, "")?
+            std.sys.Fs.remove("${project.path}/blood.fail")?
+            sangulum_build.workspace.write(project.dir, "src/parser.blood", original)?
+            let restored = run(project.dir, graph.manifest.targets, actions)?
+            assert summarize(restored) == summarize(warm) && restored.artifacts == cold.artifacts
             check_calls(project.log, tests.lines())?
         }
     }

@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.24] - 2026-12-31
+
+### Changed
+
+- Builds are [reused](docs/reuse.md#build-reuse) if they match any record in the state directory and not only the latest
+  one of the target. So an edit that you take back or a branch that you return to does not build again what was built before.
+
 ## [0.0.23] - 2026-12-31
 
 ### Changed
