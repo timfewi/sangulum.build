@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.15] - 2026-12-31
+
 ### Changed
 
 - The package and the development shell have Sangulum Engine 0.1.10. `sangulum engine prepare --recipe blood-v1
