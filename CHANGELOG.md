@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.3] - 2026-12-31
+
 ### Added
 
 - `verify` runs up to two independent actions concurrently within the shared
