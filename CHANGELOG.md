@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.25] - 2026-12-31
+
 ### Changed
 
 - Unchanged tests in C, C++ and Java run again [without a compiler](docs/reuse.md#compiled-tests), as those in the other
