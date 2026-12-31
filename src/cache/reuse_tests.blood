@@ -134,11 +134,14 @@ test "reuse declines unknown package inputs and native or generated dependencies
     assert !closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, item.files)
 }
 
-test "only declared pure Go sources and module files support Go cache reuse" {
+test "Go without C supports reuse unless an input can read other files or needs another linker" {
     assert closed_go_inputs(["go.mod", "main.go", "main_test.go"])
     assert closed_go_inputs(["go.mod", "go.sum", "vendor/modules.txt", "vendor/example.org/lib/lib.go", "cmd/app/main.go"])
     assert !closed_go_inputs(["main.go"])
-    for extra in ["go.work", "other/go.mod", "native.s", "native.h", "other.syso", "data.txt"] {
+    for extra in ["vendor/example.org/lib/LICENSE", "message.txt", "lib/score.c", "lib/score.h", "src/core.blood", "default.pgo"] {
+        assert closed_go_inputs(["go.mod", "main.go", extra.clone()])
+    }
+    for extra in ["native.s", "lib/native.S", "native.sx", "other.syso", "api.swig", "api.swigcxx"] {
         assert !closed_go_inputs(["go.mod", "main.go", extra.clone()])
     }
 }
@@ -192,7 +195,16 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     assert !closed_source("let s = \"data\"\n@embed(\"../other\")")
     assert namespace_source("/// Notes\n\nnamespace tool.workspace")
     assert !namespace_source("// namespace tool\nWorkspace { members: [] }")
-    for file in ["workspace.blood", "src/workspace.blood", "src/sub/package.blood", "src/helper.c", ".config/data"] {
+    for file in ["go.mod", "main.go", "score.h", "src/helper.c", "src/helper.cpp"] {
+        let mixed = item.clone()
+        mixed.action.inputs.push(file.clone())
+        mixed.files.insert(file.clone(), std.bytes.Bytes.new())
+        assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, mixed.action, mixed.files)
+        // With C the compiler reads C sources itself. Then they are no longer foreign.
+        let native = sangulum_build.manifest.Toolset { rule: .BloodProgram, native: sangulum_build.manifest.Native { c: true } }
+        assert closed_inputs(native, mixed.action, mixed.files) == (file is "go.mod" | "main.go")
+    }
+    for file in ["workspace.blood", "src/workspace.blood", "src/sub/package.blood", "src/data.txt", "blood-lint.json", "Makefile", "_notes.go", "src/_notes.go", "go.work", ".config/data", ".config/main.go"] {
         let changed = item.clone()
         changed.action.inputs.push(file.clone())
         changed.files.insert(file.clone(), std.bytes.Bytes.new())

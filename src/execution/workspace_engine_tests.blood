@@ -164,7 +164,7 @@ test "both real self-build actions have closed inputs including staged fixtures"
             let builds: Vec<str> = []
             for action in actions {
                 if action.kind != .Build { continue }
-                assert closed_blood_inputs(action, run.files)
+                assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, action, run.files)
                 builds.push(action.target.clone())
             }
             assert builds == ["sangulum", "sangulum-lang"]

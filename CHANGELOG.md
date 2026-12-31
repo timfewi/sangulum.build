@@ -5,6 +5,11 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- Go programs with embedded data and other files that are no sources are reused, also with vendored
+  licenses. Blood and Go targets are reused even if they need a target in another language.
+
 ## [0.0.9] - 2026-12-31
 
 ### Added
