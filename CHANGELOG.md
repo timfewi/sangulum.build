@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.5] - 2026-12-31
+
 ### Added
 
 - `list "src/queue.files"` in `inputs` stands for every file that a [file list](docs/cli.md#tests-and-file-lists)
