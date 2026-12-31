@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.8] - 2026-12-31
+
 ### Changed
 
 - Commands use the whole machine. Two of them with two threads each ran at a time, now it is one for every
