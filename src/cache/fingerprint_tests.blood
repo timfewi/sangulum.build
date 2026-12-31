@@ -61,6 +61,12 @@ test "fingerprints tell a release build from a development build" {
     changed(item, "arguments")
 }
 
+test "a source check has a fingerprint that no build with an output shares" {
+    let item = example()
+    item.action.outputs.clear()
+    changed(item, "arguments")
+}
+
 test "fingerprints do not cover a workspace, so it is always built" {
     let item = example()
     item.action.inputs = ["lib/package.blood", "lib/src/lib.blood", "workspace.blood"]

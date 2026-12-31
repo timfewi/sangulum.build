@@ -1,10 +1,12 @@
 namespace sangulum_build.verify
 
-priv fn check_suite(report: Report) needs { std.test.Asserts } {
+/// The check of the source library has no output, but it is reused for the same reasons as a build.
+priv fn check_suite(report: Report, check: Decision, reason: str) needs { std.test.Asserts } {
     assert report.failures().is_empty()
     assert report.artifacts.map { a => a.path.clone() } == ["build/calc.a", "build/left", "build/right"]
     assert report.steps.len() == 8
-    assert report.steps[4].decision == .Executed && report.steps[4].reason == "source_check"
+    assert report.steps[4].action.id == "score:build" && report.steps[4].action.outputs.is_empty()
+    assert report.steps[4].decision == check && report.steps[4].reason == reason
     for at in [1u64, 2, 3, 7] {
         let step = report.steps[at]
         assert step.decision == .Executed && step.reason == "tests_always_run" && step.action.outputs.is_empty()
@@ -33,15 +35,15 @@ test "shared source changes rebuild both programs and test changes never rebuild
         provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
             let cold = verify_target(project, "suite", .Some("cold"))?
             assert std.sys.Stdio.Capture.stderr_text()? == ""
-            check_suite(cold)
+            check_suite(cold, .Executed, "not_indexed")
             let test_file = "calc/calc_test.go"
             let tests = std.sys.Fs.read_text("$project/$test_file")?
             sangulum_build.workspace.write(project, test_file, "$tests\n")?
             let warm = verify_target(project, "suite", .Some("warm"))?
-            check_suite(warm)
+            check_suite(warm, .Reused, "cache_hit")
             assert warm.artifacts == cold.artifacts
             assert warm.stats.changes.invalidated == ["calc-tests:test"] && warm.stats.changes.reused.len() == 7
-            assert warm.stats.build_hits == 3 && warm.stats.commands == 5
+            assert warm.stats.build_hits == 4 && warm.stats.build_misses == 0 && warm.stats.commands == 4
             for i in [0u64, 5, 6] {
                 assert cold.steps[i].decision == .Executed && warm.steps[i].decision == .Reused
             }
@@ -53,7 +55,7 @@ test "shared source changes rebuild both programs and test changes never rebuild
             let lib = "src/score.blood"
             sangulum_build.workspace.write(project, lib, std.sys.Fs.read_text("$project/$lib")?.replace("42", "43"))?
             let edited = verify_target(project, "suite", .Some("edited"))?
-            check_suite(edited)
+            check_suite(edited, .Executed, "inputs_changed")
             assert edited.steps[0].decision == .Reused
             assert edited.stats.changes.reused == ["calc:build", "calc-tests:test"]
             assert edited.stats.changes.invalidated == ["left:test", "right:test", "score:build", "left:build", "right:build", "suite:test"]
@@ -64,6 +66,19 @@ test "shared source changes rebuild both programs and test changes never rebuild
             let failed = verify_target(project, "suite", .Some("failed"))?
             assert failed.failures() == ["calc-tests:test"] && failed.steps[7].decision == .Skipped
             assert failed.steps[0].decision == .Reused && !std.sys.Fs.exists("$home/outputs/failed")?
+
+            // A check that fails leaves no record, and one that nobody can read counts as missing.
+            let source = std.sys.Fs.read_text("$project/$lib")?
+            sangulum_build.workspace.write(project, lib, "$source\npub fn broken() -> u64 { absent }\n")?
+            for _ in 0..2 {
+                let broken = verify_target(project, "score")?
+                assert broken.failures() == ["score:build"] && broken.steps[0].decision == .Failed
+            }
+            sangulum_build.workspace.write(project, lib, source)?
+            assert verify_target(project, "score")?.steps[0].decision == .Reused
+            std.sys.Fs.remove_tree("$home/objects")?
+            assert verify_target(project, "score")?.steps[0].reason == "object_unavailable"
+            assert verify_target(project, "score")?.steps[0].decision == .Reused
             assert sangulum_build.workspace.list_runs(home)?.is_empty()
         }
     }

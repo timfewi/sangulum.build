@@ -6,6 +6,7 @@ namespace sangulum_build.workspace
 /// One replaceable record per build ID. Sharing a state root across projects or
 /// editing an action can displace an old record. Only a full fingerprint match
 /// permits reuse. The check binds the output digest to both the slot and the key.
+/// A build without an output stores the digest of nothing.
 @derive(std.Json)
 priv struct Record {
     fingerprint: Fingerprint,
@@ -330,7 +331,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
     check_active(run)?
     let toolset = run.toolset(action.target)?
     let wait = jobs.is_empty_linear()
-    let reason = if action.kind == .Test { "tests_always_run" } else if action.outputs.is_empty() { "source_check" } else { "unverified_recipe" }
+    let reason = if action.kind == .Test { "tests_always_run" } else { "unverified_recipe" }
     if fingerprint(run, action, completed) is .Some(value) {
         if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) {
             if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {
@@ -373,7 +374,8 @@ pub fn Run.collect(run: Run, mut job: Job, action: sangulum_build.graph.Action, 
     let .Some(outcome) = poll_command(run, mut job.child, action.outputs, timeout_ns)? else { return .None }
     if outcome.exit_code == 0 && job.key is .Some(value) {
         check_active(run)?
-        if !(remember(run.store, action.id, value, outcome.outputs[0].view_of()) ?? false) { job.reason = "not_stored" }
+        let bytes: [u8] = if action.outputs.is_empty() { [] } else { outcome.outputs[0].view_of() }
+        if !(remember(run.store, action.id, value, bytes) ?? false) { job.reason = "not_stored" }
     }
     .Some(outcome)
 }

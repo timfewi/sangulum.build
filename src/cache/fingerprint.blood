@@ -186,12 +186,13 @@ priv fn input_identity(paths: Vec<str>, hashes: Map<str, str>) -> Option<str> {
 }
 
 /// `action` comes from graph.expand, with unique sorted inputs and needs. Each
-/// artifact contributes its verified digest. Tests and source checks gate
-/// execution. Library sources already contribute to the transitive inputs.
+/// artifact contributes its verified digest. Tests and source checks among the needs gate
+/// execution. Library sources already contribute to the transitive inputs. A source check has
+/// a fingerprint like any other build, because its result depends on nothing else either.
 priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
     completed: Map<str, sangulum_build.verify.Artifact>, settings: Recipe, checks: Set<str> = Set.new(),
     prepared: Option<str> = .None) -> Option<Fingerprint> {
-    if action.kind != .Build || action.outputs.len() != 1 || action.command.is_empty() { return .None }
+    if action.kind != .Build || action.outputs.len() > 1 || action.command.is_empty() { return .None }
     let is_expected = match settings.toolset.rule {
         .BloodProgram => action.inputs.contains("package.blood") && action.inputs.contains("package.lock"),
         .CProgram | .CppProgram | .JavaProgram | .RustProgram => true,
@@ -207,7 +208,7 @@ priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
         if !id.ends_with(":build") || output.path.is_empty() || !valid_digest(output.sha256) { return .None }
         dependencies.append_cloned([id.clone(), output.path.clone(), output.sha256.clone()])
     }
-    let arguments = [action.id.clone(), action.outputs[0].clone()].to_vec()
+    let arguments = [action.id.clone(), action.outputs.get_cloned(0) ?? ""].to_vec()
     arguments.append_cloned(action.command)
     .Some(Fingerprint {
         version: 1,

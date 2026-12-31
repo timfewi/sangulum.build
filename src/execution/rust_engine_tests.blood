@@ -107,6 +107,9 @@ fn answers() { assert_eq!((answer(), env!("SETTING")), (42, "declared")); }
             sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("libanswer.so", "libanswer.a"))?
             assert verify_target(project, "answer")?.failures() == ["answer:build"]
             assert std.sys.Stdio.Capture.stderr_text()?.contains("error: Cargo wrote no .a file for src/lib.rs, set crate-type in Cargo.toml or name another output")
+            // Without an output Cargo only checks the crate.
+            sangulum_build.workspace.write(project, "BUILD.sangulum", manifest.replace("    outputs [\"build/libanswer.so\"]\n", ""))?
+            for decision in [Decision.Executed, Decision.Reused] { assert step_of(verify_target(project, "answer")?, "answer:build")?.decision == decision }
             sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
 
             // Whether a file of the host exists is no secret. Then nothing is reused, so the answer is always the current one.

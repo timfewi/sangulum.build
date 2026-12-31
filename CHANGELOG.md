@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.20] - 2026-12-31
+
+### Changed
+
+- `verify` reuses the passed check of a [library without an output](docs/reuse.md#build-reuse) like any other build,
+  and it counts in `build_hits` and `build_misses`. The reason `source_check` is gone.
+
 ## [0.0.19] - 2026-12-31
 
 ### Changed

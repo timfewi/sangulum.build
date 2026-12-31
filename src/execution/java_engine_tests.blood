@@ -71,6 +71,8 @@ target app {
             sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
             let first = verify_target(project, "app", .Some("first"))?
             assert first.failures().is_empty() && first.steps.len() == 3
+            // The library passed its check for the plugin already.
+            assert step_of(first, "calc:build")?.decision == .Reused
             assert java_output(home, "first")? == "own third plugin Größe 42\n"
             assert step_of(first, "app:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
 
