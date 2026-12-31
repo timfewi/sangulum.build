@@ -122,11 +122,23 @@ priv const RUST_RECIPE: [(str, Source); 10] = [
     ("LC_ALL", .Fixed("C")),
 ]
 
+/// What the script of the Java rules needs. Java takes the encoding of file names from the last one.
+priv const JAVA_RECIPE: [(str, Source); 7] = [
+    ("PATH", .ToolPath),
+    ("HOME", .Home),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("SANGULUM_JOBS", .Workers),
+    ("SOURCE_DATE_EPOCH", .Fixed("1")),
+    ("LC_ALL", .Fixed("C.UTF-8")),
+]
+
 priv fn variables(tools: Tools) -> Vec<(str, Source)> {
     match tools.toolset.rule {
         .BloodProgram => BLOOD_RECIPE.to_vec(),
         .CProgram | .CppProgram => c_variables(tools),
         .GoProgram => if tools.toolset.native.c { native_go_variables(tools) } else { GO_RECIPE.to_vec() },
+        .JavaProgram => JAVA_RECIPE.to_vec(),
         .RustProgram => rust_variables(tools),
     }
 }
@@ -190,6 +202,9 @@ priv fn native_go_variables(tools: Tools) -> Vec<(str, Source)> {
     values
 }
 
+/// Whether the commands of `toolset` use a shell, the programs of Unix and the guard, which come with the C toolchain.
+priv fn needs_unix_tools(toolset: sangulum_build.manifest.Toolset) -> bool { toolset.native.c || sangulum_build.rules.script(toolset.rule).is_some() }
+
 /// The tools must come from the caller, because an environment without them builds something else.
 /// C comes with a search path of its own, which follows the one of the language.
 priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
@@ -198,14 +213,16 @@ priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { st
         .BloodProgram => "SANGULUM_BLOOD_V1_PATH",
         .CProgram | .CppProgram => "SANGULUM_C_V1_PATH",
         .GoProgram => "SANGULUM_GO_V1_PATH",
+        .JavaProgram => "SANGULUM_JAVA_V1_PATH",
         .RustProgram => "SANGULUM_RUST_V1_PATH",
     }
     let path = read_search_path(name)?
-    if native.c && name != "SANGULUM_C_V1_PATH" { path = "$path:${read_search_path("SANGULUM_C_V1_PATH")?}" }
+    if needs_unix_tools(toolset) && name != "SANGULUM_C_V1_PATH" { path = "$path:${read_search_path("SANGULUM_C_V1_PATH")?}" }
     let compiler = match toolset.rule {
         .BloodProgram => read_path("BLOOD_CC")?,
         .CProgram | .CppProgram | .RustProgram => native_compiler()?,
         .GoProgram => if native.c { native_compiler()? } else { "" },
+        .JavaProgram => "",
     }
     let entries = path.split(":")
     for entry in entries {

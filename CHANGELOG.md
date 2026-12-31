@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- Java has the same rules as the other languages: `java-program`, `java-library` and `java-test`
+  [build and test Java sources](docs/manifest.md#java-programs) with resources and archives. A program is one `.jar`
+  file that `java -jar` starts, and builds are reused. The package and the development shell include OpenJDK 25. With
+  a JDK of your own, set `SANGULUM_JAVA_V1_PATH`.
+
 ## [0.0.17] - 2026-12-31
 
 ### Fixed

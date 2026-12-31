@@ -68,6 +68,12 @@ test "Blood with C checks native sources too and observes the package boundaries
     assert find_in(native, ["api.swig", "data.syso", "sub/package.blood", "sub/more.c", ".old/a.c"])?.is_empty()
 }
 
+test "Java sources must be declared, but not what Maven and Gradle write" {
+    let java = "target app {\n    rule \"java-program\"\n    entry \"src/Main.java\"\n    inputs [\"src/Main.java\", test \"src/MainTest.java\"]\n    outputs [\"app.jar\"]\n    needs []\n}\n"
+    assert find_in(java, ["src/build/Tool.java", "src/target/Tool.java", "src/test/Tool.java"])? == ["src/build/Tool.java", "src/target/Tool.java", "src/test/Tool.java"]
+    assert find_in(java, ["build/generated/A.java", "app/target/A.java", ".gradle/A.java", "lib/a.jar", "main.go"])?.is_empty()
+}
+
 test "Rust sources must be declared, also in a package that the workspace could have forgotten" {
     let rust = r#"target app {
     rule "rust-program"

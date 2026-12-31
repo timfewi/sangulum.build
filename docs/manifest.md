@@ -30,10 +30,10 @@ A file holds one or more targets. Each field can appear at most once.
 
 | Field     | Value |
 | --------- | ----- |
-| `rule`    | A [language](#languages), `blood`, `c`, `cpp`, `go` or `rust`, followed by `-program`, `-library` or `-test`. See [rules](#rules). |
-| `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go. |
+| `rule`    | A [language](#languages), `blood`, `c`, `cpp`, `go`, `java` or `rust`, followed by `-program`, `-library` or `-test`. See [rules](#rules). |
+| `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go and Java. |
 | `native`  | Optional. What the target uses from C, `c` and `sqlite3`. See [native code](#native-code). |
-| `entry`   | A Blood main function, the C or C++ source with `main`, a local Go package or the root source of a Rust crate. Omit for standalone tests and for libraries, except in Go and Rust. |
+| `entry`   | A Blood main function, the C or C++ source with `main`, a local Go package, the source of a Java main class or the root source of a Rust crate. Omit for standalone tests and for libraries, except in Go and Rust. |
 | `inputs`  | The target's own files, including package files. [`test`](#tests-and-file-lists) stands before a file whose tests the target runs. |
 | `outputs` | One executable for a program, one archive for a library, which only Go requires. A Rust library can also be a shared one. Omit or use `[]` for tests. |
 | `needs`   | Direct dependencies, possibly `[]`. |
@@ -135,7 +135,7 @@ excluded ["store_manual_test.go", "tools"]
 - An entry is a file or a directory with everything below it, including files that are
   added later. It must not be an input, lie below one or hold one. It need not exist,
   so that it can name generated files.
-- Blood rules check `.blood` files, Go rules `.go` files and Rust rules `.rs` files. Except in Rust, targets with
+- Blood rules check `.blood` files, Go rules `.go` files, Java rules `.java` files and Rust rules `.rs` files. Except in Rust, targets with
   [`native ["c"]`](#native-code) also check what Go's build package hands to a C compiler:
   C (`.c`, `.h`), C++ (`.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`), Objective-C (`.m`), Fortran
   (`.f`, `.F`, `.for`, `.f90`) and assembly (`.s`, `.S`, `.sx`). Only Go then checks `.syso`,
@@ -144,7 +144,7 @@ excluded ["store_manual_test.go", "tools"]
   data explicitly, as the search cannot infer them from their names.
 - Hidden directories are skipped. For Go this also holds for names that start with `.`
   or `_` and for directories called `testdata` or `vendor`, for Rust for directories called
-  `target` or `vendor`.
+  `target` or `vendor`, and for Java for directories called `target` or `build` that do not lie below `src`.
 - A directory with its own `BUILD.sangulum` is another project and is skipped. One with
   its own `go.mod` or `package.blood` is skipped for that language, even if a target
   declares files in it. A `Cargo.toml` ends no search, because its package could be a forgotten
@@ -246,18 +246,18 @@ The fields, the graph, the checks for undeclared sources, the isolation of comma
 proof of fresh tests and the reports are the same for every language. The languages differ
 in these points:
 
-| | Blood | C and C++ | Go | Rust |
-| --- | --- | --- | --- | --- |
-| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | None | `go.mod` | `Cargo.toml` and `Cargo.lock` |
-| `entry` of a program | A function such as `app.main` | A source such as `src/main.c` | A package such as `./cmd/app` | A source such as `src/main.rs` |
-| One test | A `test` block | A source with its own `main` | A `Test` function or subtest | A `#[test]` function |
-| Library without an output | Checks the sources | Compiles the sources | Not available | Checks the sources |
-| `profile` | `dev` and `release` | `dev` and `release` | Not available | `dev` and `release` |
-| Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module | Cargo workspaces |
-| C sources | `native ["c"]` | Always | `native ["c"]` | Always, through a build script |
-| SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | `native ["sqlite3"]` |
-| [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C | Yes |
-| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | [Compiled crates](reuse.md#compiled-rust-crates), and `ccache` for C |
+| | Blood | C and C++ | Go | Java | Rust |
+| --- | --- | --- | --- | --- | --- |
+| Files that every target declares | `package.blood` and `package.lock`, or `workspace.blood` | None | `go.mod` | None | `Cargo.toml` and `Cargo.lock` |
+| `entry` of a program | A function such as `app.main` | A source such as `src/main.c` | A package such as `./cmd/app` | A source such as `src/app/Main.java` | A source such as `src/main.rs` |
+| One test | A `test` block | A source with its own `main` | A `Test` function or subtest | A source with its own `main` | A `#[test]` function |
+| Library without an output | Checks the sources | Compiles the sources | Not available | Compiles the sources | Checks the sources |
+| `profile` | `dev` and `release` | `dev` and `release` | Not available | Not available | `dev` and `release` |
+| Several packages per project | [Workspaces](#blood-workspaces) | Any number of libraries | Packages of one module | Any number of libraries | Cargo workspaces |
+| C sources | `native ["c"]` | Always | `native ["c"]` | Not available | Always, through a build script |
+| SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | Not available | `native ["sqlite3"]` |
+| [Reuse](reuse.md#build-reuse) of builds | Single packages without C | Yes | Yes, also with C | Yes | Yes |
+| Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | None | [Compiled crates](reuse.md#compiled-rust-crates), and `ccache` for C |
 
 ## Libraries and standalone tests
 
@@ -293,6 +293,7 @@ sangulum verify calc-tests --project fixtures/libraries --json
   `entry` and builds an archive using `-buildmode=archive`.
 - `c-library` and `cpp-library` compile their sources and write an archive
   if they declare an output.
+- `java-library` compiles its sources and packs them with its resources if it declares an output.
 - `rust-library` runs `cargo check` for the crate in `entry` without an output. Otherwise the ending
   of the output, `.rlib`, `.a` or `.so`, selects a file that Cargo builds for it.
 - The rules ending with `-test` run just a test action. Each
@@ -322,7 +323,7 @@ Everything else about the rule of the language still applies.
 | `c` | The target may compile C. Undeclared C sources and headers are reported. Its outputs may not be named like the C files below. |
 | `sqlite3` | Also links the SQLite library of the system. It needs `c`. |
 
-Targets in C, C++ and Rust always work as with `c` and do not list it. Rust needs a C compiler to link.
+Java targets cannot use the field. Targets in C, C++ and Rust always work as with `c` and do not list it. Rust needs a C compiler to link.
 
 If all tools and libraries lie on immutable Nix store paths, the compiler and the tests of
 such a target cannot [read other files of the host](reuse.md#build-reuse). With any other path
@@ -526,6 +527,79 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   runs and verdicts, including subtests. At least one test must run per
   selected package. Skips, cached results and missing verdicts cannot prove
   success. The counts describe named runs, including subtests.
+
+## Java programs
+
+The [Java example](../examples/hello-java) is a program with a resource and a test:
+
+```sangulum
+target hello {
+    rule "java-program"
+    entry "src/app/Main.java"
+    inputs [
+        "src/app/Greeting.java",
+        "src/app/Main.java",
+        "src/resources/app/greeting.txt",
+        test "test/app/GreetingTest.java",
+    ]
+    outputs ["build/hello.jar"]
+    needs []
+}
+```
+
+- `entry` is the source of the class with `main`. The output is an archive that `java -jar` starts, so its name ends
+  with `.jar`. It holds everything that the program needs apart from Java itself, also the content of all libraries.
+- Programs and tests are compiled from the sources of the target and of the Java libraries in `needs`, also of those
+  that these libraries need. So are libraries, but with `outputs` a library puts only its own classes and resources
+  into the `.jar` file. Without it, it only checks the sources. A library has at least one source of its own that is
+  not for tests.
+- Each source marked `test` has a `main` of its own, which runs in the project directory with `assert` turned on. The
+  test passes if Java ends with status 0. An exception that leaves `main` fails it, but one that only ends another
+  thread does not, so a test has to pass such a failure on. What it prints goes to the diagnostics. Tests need a
+  [state directory](cli.md#verify) without `:` in its path, because Java would split the path there.
+- A file below a directory `test` or `tests` belongs to the tests alone. The program and other targets do not get it,
+  and an edit of it builds nothing again. What follows after a directory `main` or `java` is a package, whose name can
+  be `test` as well.
+- A target cannot mark a file as `test` that is a source of a library which it needs. `plan` names both of them.
+- A resource is a declared file below a directory `resources`, and the rest of its path is its name for
+  `getResource`. Files ending with `.java` or `.jar` are sources and archives there as well.
+- The resources of the tests stand before the program on the class path, so one of them can replace a resource of the
+  program with the same name. It cannot replace a class of the program or lie below a directory with the name of one.
+  A name of one test resource cannot be the directory of another one.
+- Nothing is downloaded. Copy the archives that the target uses into the project and list the `.jar` files. Those of a
+  library reach every target that needs it.
+- Classes and resources from different places, such as two archives or a library and the target, can only have the same
+  name if they have the same content. The same goes for the resources of the tests among themselves. If one archive has
+  several files with the same name, the one that Java finds counts.
+- Files directly in `META-INF/services` are joined. Of other files in `META-INF` that are no classes the first one stays,
+  and the manifests, signatures and module descriptions of archives are left out. So the `Class-Path` of an archive has
+  no effect, not even for the compiler or a test. Of an archive with `Multi-Release: true`, the output has the files for
+  the version of the tools.
+- Sources are UTF-8 and compiled for the Java version of the tools, which is 17 or later, with debug information and
+  without annotation processors. There are no other options and no [profiles](#profile). Everything is on the class
+  path. Name a `module-info.java` in [`excluded`](#excluded-files).
+- The class of `entry` and of a test has the name of its file and a `main` of its own that Java starts. An inherited one
+  does not count. With Java 25 or later it can also be one that is not `static` or has no parameter. An `Application` of
+  JavaFX needs a JDK that includes JavaFX.
+- One `META-INF/MANIFEST.MF` among the resources of the target is where the manifest of its archive starts from. Two that
+  differ are refused. `Main-Class` always names the class of `entry`, and `Multi-Release` is left out.
+
+A test framework that a program can start needs no support of its own. List its archives and a test whose `main` starts it
+and ends with its status. Build then counts this one test.
+
+A plan names the commands `sangulum-java`, followed by the rule, what to do, the output and the source of the main
+class. Then follow the sources of the target, those of its libraries, the resources of the target, those of its
+libraries, archives, resources for tests and tests.
+
+```sh
+sangulum-java java-program program build/hello.jar src/app/Main.java -- src/app/Greeting.java src/app/Main.java -- -- src/resources/app/greeting.txt -- -- -- --
+sangulum-java java-program test '' src/app/Main.java -- src/app/Greeting.java src/app/Main.java -- -- src/resources/app/greeting.txt -- -- -- -- test/app/GreetingTest.java
+```
+
+The name stands for a [fixed script](../src/rules/java_script.blood) that `verify` passes to `sh`. It starts a program
+in Java, which calls the compiler of the JDK. Every file in an archive has the same date, so equal inputs give equal
+bytes. The compiler and the tests cannot [read other files of the host](reuse.md#build-reuse) if all tools lie in the
+Nix store.
 
 ## Rust programs
 

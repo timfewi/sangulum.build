@@ -238,7 +238,7 @@ priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.A
     let evidence = if is_test {
         match rule {
             .BloodProgram => blood_evidence(outcome),
-            .CProgram | .CppProgram => c_evidence(action, outcome),
+            .CProgram | .CppProgram | .JavaProgram => program_evidence(action, outcome),
             .GoProgram => go_evidence(action, outcome),
             .RustProgram => rust_evidence(action, outcome),
         }

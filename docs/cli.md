@@ -491,8 +491,9 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
+| `SANGULUM_JAVA_V1_PATH`       | Colon-separated absolute directories for `java` and `javac` of a JDK, version 17 or later                |
 | `SANGULUM_RUST_V1_PATH`       | Like this for `cargo` and `rustc`, not the ones of `rustup`, and for `find`, `xargs`, `grep` and `sed`   |
-| `SANGULUM_C_V1_PATH`          | For C, C++, Rust and `native`, directories with `sh`, `env`, `ar`, coreutils and util-linux `setpriv`    |
+| `SANGULUM_C_V1_PATH`          | For C, C++, Java, Rust and `native`, directories with `sh`, `env`, `ar`, coreutils and `setpriv`         |
 | `SANGULUM_CC`                 | For C, C++, Rust and Go with `c`, absolute path to the C compiler driver                                 |
 | `SANGULUM_CXX`                | For C++, absolute path to the C++ compiler driver                                                        |
 | `SANGULUM_SQLITE3_INCLUDE`    | For `sqlite3`, absolute directory containing `sqlite3.h`                                                 |

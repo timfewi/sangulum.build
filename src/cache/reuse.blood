@@ -240,12 +240,13 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
     })
 }
 
-/// C has no closed set of names, whether Go uses it or a target is written in it, and Cargo runs code of the project.
+/// C has no closed set of names, whether Go uses it or a target is written in it, Cargo runs code of the project, and a
+/// Java archive can name others.
 /// Their reads are restricted instead. What such code still learns about the host is up to `asks_host`.
 priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     match toolset.rule {
         .BloodProgram => closed_blood_inputs(toolset, action, files),
-        .CProgram | .CppProgram | .RustProgram => true,
+        .CProgram | .CppProgram | .JavaProgram | .RustProgram => true,
         .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
     }
 }

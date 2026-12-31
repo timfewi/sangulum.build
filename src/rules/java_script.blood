@@ -1,0 +1,370 @@
+namespace sangulum_build.rules
+
+/// Compiles all sources at once and packs what belongs to the output. The arguments are a mode, the output and the source
+/// of the main class, then six lists, each after `--`: the sources of the target, those of its libraries, resources,
+/// archives, resources for tests and tests. For each test that ran it writes one line to the standard output. What the
+/// test itself prints goes to the standard error.
+///
+/// The work is done by a program in Java that uses the compiler of the JDK as a library. Only the compiler knows for sure
+/// which class comes from which source and whether that class has a `main`. The machine writes no files next to its
+/// temporary directory and reads its random numbers where it may. The program ends before a better compiler and more
+/// threads for the memory would pay off.
+pub const JAVA_SCRIPT: str = r##"set -eu
+work=$(mktemp -d)
+cat > "$work/Build.java" << 'END'
+import com.sun.source.util.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.jar.*;
+import java.util.regex.Pattern;
+import java.util.stream.*;
+import java.util.zip.*;
+import javax.lang.model.element.*;
+import javax.lang.model.type.*;
+import javax.lang.model.util.*;
+import javax.tools.*;
+
+class Build {
+    interface Content { byte[] read() throws IOException; }
+
+    /** A file for the output and what to call its origin in a message. */
+    record Item(String origin, Content content) { }
+
+    static class Refused extends RuntimeException {
+        Refused(String reason) { super(reason); }
+    }
+
+    static final String MANIFEST = "META-INF/MANIFEST.MF";
+    /** Only for the letters of ASCII, like Java itself. */
+    static final Pattern MANIFESTS = Pattern.compile("(?i:META-INF/MANIFEST\\.MF)"), ODD = Pattern.compile("(^|/)\\.\\.?(/|$)|^/|//");
+    static final String SERVICES = "META-INF/services/";
+    /** What an archive has of its own and what would no longer be true in another one. */
+    static final Pattern DROPPED = Pattern.compile("(?i:META-INF/(MANIFEST\\.MF|INDEX\\.LIST|SIG-([^/.]*|[^/]*\\.[A-Z0-9]{1,3})|[^/]*\\.(SF|DSA|RSA|EC)))|(META-INF/versions/[0-9]+/)?module-info\\.class");
+
+    final Path classes, extras, joined, program, report;
+    /** The files from all archives one after another, so that only one archive is open at a time. */
+    final RandomAccessFile spool;
+    final List<String> own, other, resources, otherResources, archives, testResources, tests;
+    /** The names of the classes from each source, and for those with a `main` of their own whether it is static. */
+    final Map<Path, Set<String>> compiled = new HashMap<>();
+    final Map<String, Boolean> startable = new HashMap<>();
+    /** What the archives hold together, and what the output or the tests get. */
+    final SortedMap<String, Item> archived = new TreeMap<>(), items = new TreeMap<>();
+    /** The directories of the archives. A program can ask for one, also if it is empty. */
+    final SortedSet<String> directories = new TreeSet<>();
+    /** From the compiler, with the type `String[]`. */
+    Types types;
+    TypeMirror words;
+
+    Build(Path work, List<List<String>> lists) throws IOException {
+        classes = Files.createDirectory(work.resolve("classes"));
+        extras = Files.createDirectory(work.resolve("extras"));
+        joined = work.resolve("archives.jar");
+        program = work.resolve("program.jar");
+        report = work.resolve("report");
+        spool = new RandomAccessFile(work.resolve("spool").toFile(), "rw");
+        own = lists.get(1);
+        other = lists.get(2);
+        resources = lists.get(3);
+        otherResources = lists.get(4);
+        archives = lists.get(5);
+        testResources = lists.get(6);
+        tests = lists.get(7);
+    }
+
+    public static void main(String[] words) throws IOException, InterruptedException {
+        var lists = new ArrayList<List<String>>(List.of(new ArrayList<>()));
+        for (var word : words) {
+            if (word.equals("--")) lists.add(new ArrayList<>()); else lists.get(lists.size() - 1).add(word);
+        }
+        var first = lists.get(0);
+        int status;
+        try {
+            status = new Build(Path.of(first.get(0)), lists).run(first.get(1), first.get(2), first.get(3));
+        } catch (Refused refused) {
+            System.err.println("error: " + refused.getMessage());
+            status = 1;
+        }
+        System.exit(status);
+    }
+
+    int run(String mode, String output, String entry) throws IOException, InterruptedException {
+        for (var archive : archives) merge(archive);
+        // The compiler gets nothing that the output lacks, such as a file that an archive refers to with `Class-Path`.
+        // It opens no archive that has `.` or `..` in a path, and it finds a class behind `/`, which Java does not.
+        var readable = new TreeMap<>(archived);
+        readable.keySet().removeIf(name -> ODD.matcher(name).find());
+        pack(joined, Set.of(), readable, null, null, Deflater.NO_COMPRESSION);
+        if (!compile(Stream.of(own, other, tests).flatMap(List::stream).toList())) return 1;
+        addCompiled(own);
+        addCompiled(tests);
+        for (var file : resources) add(items, resourceName(file), new Item(file, () -> Files.readAllBytes(Path.of(file))));
+        var main = entry.isEmpty() ? null : startedClass(entry);
+        var manifest = items.remove(MANIFEST);
+        // The archive of a library has only what is its own, but everything has to fit together all the same.
+        var kept = new TreeMap<>(items);
+        addCompiled(other);
+        for (var file : otherResources) {
+            var name = resourceName(file);
+            if (!name.equals(MANIFEST)) add(items, name, new Item(file, () -> Files.readAllBytes(Path.of(file))));
+        }
+        for (var item : archived.entrySet()) add(items, item.getKey(), item.getValue());
+        switch (mode) {
+            case "program" -> pack(Path.of(output), directories, items, manifest, main, Deflater.DEFAULT_COMPRESSION);
+            case "library" -> pack(Path.of(output), Set.of(), kept, manifest, null, Deflater.DEFAULT_COMPRESSION);
+            case "test" -> { return test(manifest, main); }
+        }
+        return 0;
+    }
+
+    void addCompiled(List<String> sources) throws IOException {
+        for (var source : sources) {
+            for (var name : compiled.getOrDefault(key(source), Set.of())) {
+                var file = name.replace('.', '/') + ".class";
+                add(items, file, new Item(source, () -> Files.readAllBytes(classes.resolve(file))));
+            }
+        }
+    }
+
+    /** Tells which class comes from which source, because neither a name nor a directory does. */
+    boolean compile(List<String> sources) throws IOException {
+        if (sources.isEmpty()) return true;
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        try (var files = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            files.setLocationFromPaths(StandardLocation.CLASS_PATH, List.of(joined));
+            files.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
+            files.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(classes));
+            var recorder = new ForwardingJavaFileManager<JavaFileManager>(files) {
+                @Override
+                public JavaFileObject getJavaFileForOutput(Location location, String name, JavaFileObject.Kind kind, FileObject source) throws IOException {
+                    compiled.computeIfAbsent(Path.of(source.toUri()), path -> new TreeSet<>()).add(name);
+                    return super.getJavaFileForOutput(location, name, kind, source);
+                }
+            };
+            var options = List.of("-g", "-proc:none", "-implicit:none");
+            var objects = files.getJavaFileObjects(sources.toArray(String[]::new));
+            var task = (JavacTask) compiler.getTask(new PrintWriter(System.err, true), recorder, null, options, null, objects);
+            var elements = task.getElements();
+            types = task.getTypes();
+            task.addTaskListener(new TaskListener() {
+                @Override public void finished(TaskEvent event) {
+                    var type = event.getTypeElement();
+                    // The compiler answers questions about types only after it has read all sources.
+                    if (type != null && words == null) words = types.getArrayType(elements.getTypeElement("java.lang.String").asType());
+                    if (event.getKind() == TaskEvent.Kind.GENERATE && type != null) {
+                        startedMain(type, elements.getAllMembers(type)).ifPresent(method ->
+                            startable.put(elements.getBinaryName(type).toString(), method.getModifiers().contains(Modifier.STATIC)));
+                    }
+                }
+            });
+            return task.call();
+        }
+    }
+
+    /** The `main` of this class that Java starts. One that takes words goes first, even if it is inherited. */
+    Optional<ExecutableElement> startedMain(TypeElement type, List<? extends Element> members) {
+        var mains = ElementFilter.methodsIn(members).stream().filter(this::isMain).toList();
+        var takesWords = mains.stream().anyMatch(method -> !method.getParameters().isEmpty());
+        return mains.stream().filter(method -> method.getEnclosingElement().equals(type) && method.getParameters().isEmpty() != takesWords).findAny();
+    }
+
+    /** Whether Java starts this class and can create the object for a `main` that is not static. From a package of the JDK
+     * it only takes classes of its own. Only the class file tells what a constructor needs from the code around its class.
+     * This runs no code of the class. */
+    boolean canStart(String name, boolean isStatic) throws IOException {
+        var parent = name.substring(0, Math.max(0, name.lastIndexOf('.')));
+        if (ModuleLayer.boot().modules().stream().anyMatch(module -> module.getPackages().contains(parent))) return false;
+        var places = new URL[] {classes.toUri().toURL(), joined.toUri().toURL()};
+        try (var loader = new URLClassLoader(places, ClassLoader.getPlatformClassLoader())) {
+            var type = Class.forName(name, false, loader);
+            // Java starts an application of JavaFX in another way, for which the JDK itself needs JavaFX.
+            for (Class<?> above = type; above != null; above = above.getSuperclass()) {
+                if (above.getName().equals("javafx.application.Application") && ModuleLayer.boot().findModule("javafx.graphics").isEmpty()) return false;
+            }
+            return isStatic || (type.getModifiers() & java.lang.reflect.Modifier.ABSTRACT) == 0
+                && (type.getDeclaredConstructor().getModifiers() & java.lang.reflect.Modifier.PRIVATE) == 0;
+        } catch (ReflectiveOperationException | LinkageError | SecurityException problem) {
+            return false;
+        }
+    }
+
+    /** Java 25 also starts a `main` that is not public, not static or without a parameter. */
+    boolean isMain(ExecutableElement method) {
+        if (!method.getSimpleName().contentEquals("main") || method.getReturnType().getKind() != TypeKind.VOID) return false;
+        var parameters = method.getParameters();
+        var modifiers = method.getModifiers();
+        // Java looks at the class file, which knows no type parameters.
+        var takesWords = parameters.size() == 1 && types.isSameType(types.erasure(parameters.get(0).asType()), words);
+        if (Runtime.version().feature() < 25) return takesWords && modifiers.contains(Modifier.PUBLIC) && modifiers.contains(Modifier.STATIC);
+        return (takesWords || parameters.isEmpty()) && !modifiers.contains(Modifier.PRIVATE);
+    }
+
+    static Path key(String source) { return Path.of(source).toAbsolutePath(); }
+
+    String startedClass(String source) throws IOException {
+        var file = Path.of(source).getFileName().toString();
+        var simple = file.substring(0, file.length() - ".java".length());
+        for (var name : compiled.getOrDefault(key(source), Set.of())) {
+            if (!name.substring(name.lastIndexOf('.') + 1).equals(simple)) continue;
+            var isStatic = startable.get(name);
+            if (isStatic == null || !canStart(name, isStatic)) throw new Refused("the class " + name + " in " + source + " has no `main` of its own that Java can start");
+            return name;
+        }
+        throw new Refused(source + " has no class " + simple + ", which must have the name of the file");
+    }
+
+    static String resourceName(String file) {
+        var path = "/" + file;
+        var name = path.substring(path.indexOf("/resources/") + "/resources/".length());
+        // Java finds a manifest in any spelling.
+        return MANIFESTS.matcher(name).matches() ? MANIFEST : name;
+    }
+
+    /** Of several files with such a name the first one counts, because they only describe an archive. */
+    static boolean describes(String name) { return name.startsWith("META-INF/") && !name.equals(MANIFEST) && !name.endsWith(".class"); }
+
+    /** Whether a file names the classes for a service. Java looks for none below another directory. */
+    static boolean registers(String name) { return name.startsWith(SERVICES) && name.indexOf('/', SERVICES.length()) < 0 && !name.endsWith(".class"); }
+
+    /** All other files with one name have to be the same. */
+    static void add(Map<String, Item> items, String name, Item item) throws IOException {
+        var before = items.putIfAbsent(name, item);
+        if (before == null) return;
+        if (registers(name)) {
+            var joined = join(before.content().read(), item.content().read());
+            items.put(name, new Item(before.origin(), () -> joined));
+        } else if (!describes(name) && !Arrays.equals(before.content().read(), item.content().read())) {
+            throw new Refused(item.origin() + " and " + before.origin() + " have different files with the name " + name);
+        }
+    }
+
+    void merge(String archive) throws IOException {
+        // These are the files that Java finds: of those for several versions of Java the ones for this version, and one for
+        // each name.
+        try (var zip = new JarFile(new File(archive), false, ZipFile.OPEN_READ, Runtime.version())) {
+            for (var name : zip.versionedStream().map(ZipEntry::getName).distinct().toList()) {
+                if (DROPPED.matcher(name).matches()) continue;
+                if (name.endsWith("/")) { directories.add(name); continue; }
+                try (var stream = zip.getInputStream(zip.getJarEntry(name))) { add(archived, name, new Item(archive, keep(stream.readAllBytes()))); }
+            }
+        } catch (ZipException problem) {
+            throw new Refused(archive + " is no archive that Java can read: " + problem.getMessage());
+        }
+    }
+
+    Content keep(byte[] bytes) throws IOException {
+        var start = spool.length();
+        var size = bytes.length;
+        spool.seek(start);
+        spool.write(bytes);
+        return () -> {
+            var copy = new byte[size];
+            spool.seek(start);
+            spool.readFully(copy);
+            return copy;
+        };
+    }
+
+    static byte[] join(byte[] first, byte[] second) throws IOException {
+        var all = new ByteArrayOutputStream();
+        all.write(first);
+        all.write('\n');
+        all.write(second);
+        return all.toByteArray();
+    }
+
+    /** Equal files give equal bytes: the order is fixed, and so is the date, the first one that needs no time zone. */
+    static void pack(Path output, Collection<String> directories, SortedMap<String, Item> items, Item base, String main, int level) throws IOException {
+        var manifest = base == null ? new Manifest() : new Manifest(new ByteArrayInputStream(base.content().read()));
+        var attributes = manifest.getMainAttributes();
+        attributes.putIfAbsent(Attributes.Name.MANIFEST_VERSION, "1.0");
+        if (main != null) attributes.put(Attributes.Name.MAIN_CLASS, main);
+        // Otherwise a file could take the place of a class that the compiler or a test has seen.
+        attributes.remove(Attributes.Name.MULTI_RELEASE);
+        var text = new ByteArrayOutputStream();
+        manifest.write(text);
+        if (output.getParent() != null) Files.createDirectories(output.getParent());
+        try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(output)))) {
+            zip.setLevel(level);
+            var written = new HashSet<String>();
+            write(zip, written, MANIFEST, text.toByteArray());
+            for (var directory : directories) addDirectories(zip, written, directory);
+            for (var item : items.entrySet()) write(zip, written, item.getKey(), item.getValue().content().read());
+        }
+    }
+
+    static void write(ZipOutputStream zip, Set<String> written, String name, byte[] bytes) throws IOException {
+        addDirectories(zip, written, name);
+        put(zip, name, bytes);
+    }
+
+    static void addDirectories(ZipOutputStream zip, Set<String> written, String name) throws IOException {
+        for (int end = name.indexOf('/'); end >= 0; end = name.indexOf('/', end + 1)) {
+            var directory = name.substring(0, end + 1);
+            if (written.add(directory)) put(zip, directory, new byte[0]);
+        }
+    }
+
+    static void put(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
+        var entry = new ZipEntry(name);
+        entry.setTimeLocal(LocalDateTime.of(1980, 1, 1, 0, 0, 2));
+        zip.putNextEntry(entry);
+        zip.write(bytes);
+        zip.closeEntry();
+    }
+
+    /** Each test is a program of its own. One line for each that ended goes to the report. */
+    int test(Item manifest, String main) throws IOException, InterruptedException {
+        // They come before the program, so that a test can have a resource of its own in place of one of the program.
+        var found = new TreeMap<String, Item>();
+        for (var file : testResources) add(found, resourceName(file), new Item(file, () -> Files.readAllBytes(Path.of(file))));
+        for (var item : found.entrySet()) {
+            // For Java, a directory with the name of the file of a class is in its place as well.
+            for (var place = Path.of(item.getKey()); place != null; place = place.getParent()) {
+                var before = place.toString().endsWith(".class") ? items.get(place.toString()) : null;
+                if (before != null) throw new Refused(item.getValue().origin() + " would take the place of a class from " + before.origin());
+            }
+            var target = extras.resolve(item.getKey());
+            try {
+                Files.createDirectories(target.getParent());
+            } catch (FileAlreadyExistsException problem) {
+                throw new Refused(item.getValue().origin() + " needs a directory in place of another resource for tests");
+            }
+            Files.write(target, item.getValue().content().read());
+        }
+        // The tests find the same as the program will.
+        pack(program, directories, items, manifest, main, Deflater.NO_COMPRESSION);
+        var path = extras + File.pathSeparator + program;
+        if (path.indexOf(File.pathSeparator) != path.lastIndexOf(File.pathSeparator)) {
+            throw new Refused("the path of the state directory has a `" + File.pathSeparator + "`, where Java would split it");
+        }
+        var names = new ArrayList<String>();
+        for (var test : tests) names.add(startedClass(test));
+        var status = 0;
+        for (int i = 0; i < tests.size(); i++) {
+            var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            // With dots, Java would take the class `java` in the package `demo` for a source `demo.java`.
+            var name = names.get(i).replace('.', '/');
+            var code = new ProcessBuilder(java, "-ea", "-XX:-UsePerfData", "-XX:ActiveProcessorCount=" + System.getenv("SANGULUM_JOBS"),
+                "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), "-Djava.security.egd=file:/dev/urandom",
+                "-cp", path, name).inheritIO().start().waitFor();
+            Files.writeString(report, "sangulum-test " + code + " " + tests.get(i) + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            if (code != 0) status = 1;
+        }
+        return status;
+    }
+}
+END
+code=0
+java -XX:-UsePerfData "-XX:ActiveProcessorCount=$SANGULUM_JOBS" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
+    "-Djava.io.tmpdir=$TMPDIR" -Djava.security.egd=file:/dev/urandom -cp "$work/none" "$work/Build.java" "$work" "$@" < /dev/null >&2 || code=$?
+[ ! -f "$work/report" ] || cat "$work/report"
+exit "$code"
+"##
+
+/// What the script starts. A machine without `javac` has no compiler as a library either.
+pub const JAVA_TOOLS: [str; 5] = ["cat", "java", "javac", "mktemp", "sh"]

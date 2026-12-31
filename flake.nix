@@ -128,6 +128,9 @@
             pkgs.go
             pkgs.coreutils
           ];
+          SANGULUM_JAVA_V1_PATH = pkgs.lib.makeBinPath [
+            pkgs.jdk25_headless
+          ];
           SANGULUM_RUST_V1_PATH = pkgs.lib.makeBinPath [
             pkgs.cargo
             pkgs.rustc
@@ -260,6 +263,7 @@
               pkgs.go
               pkgs.cargo
               pkgs.rustc
+              pkgs.jdk25_headless
               pkgs.ccache
               pkgs.nixVersions.latest
               pkgs.just

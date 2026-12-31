@@ -113,7 +113,7 @@ test "C manifest errors locate the bad value and tell the author how to fix it" 
         ("entry", "native [\"c\"] entry", "the rule `c-program` always uses C, remove `c`"),
         ("rule \"c-library\"\n    inputs [\"base", "rule \"c-library\"\n    entry \"base/base.c\"\n    inputs [\"base", "the rule `c-library` has no entry point"),
         ("rule \"c-test\"", "rule \"c-test\" profile \"dev\"", "the rule `c-test` has no profiles"),
-        ("rule \"c-test\"", "rule \"c++-test\"", "unknown rule `c++-test`, use `blood`, `c`, `cpp`, `go` or `rust` with"),
+        ("rule \"c-test\"", "rule \"c++-test\"", "unknown rule `c++-test`, use `blood`, `c`, `cpp`, `go`, `java` or `rust` with"),
     ] {
         let source = C.replace(from, to)
         assert source != C

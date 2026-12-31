@@ -52,7 +52,7 @@ priv fn native_key(settings: Recipe, inputs: Vec<str>, hashes: Map<str, str>) ->
 
 /// Whether commands get `restrict_reads`. Tools outside of the Nix store could not run with it. It does
 /// not depend on the caches, because a build without them must not read more either.
-priv fn is_restricted(tools: Tools) -> bool { tools.toolset.native.c && !tools.pins.is_empty() }
+priv fn is_restricted(tools: Tools) -> bool { needs_unix_tools(tools.toolset) && !tools.pins.is_empty() }
 
 /// The program that installs the restriction. Without it a build must not start, because it would read more
 /// than it says.
@@ -78,7 +78,7 @@ priv fn restrict_reads(mut words: Vec<str>, rule: sangulum_build.manifest.Rule, 
     match rule {
         // Blood inspects the mounts below its store before it opens it. This is the file of its own process alone.
         .BloodProgram => files.push("/proc/self/mountinfo"),
-        .CProgram | .CppProgram | .GoProgram | .RustProgram => {},
+        .CProgram | .CppProgram | .GoProgram | .JavaProgram | .RustProgram => {},
     }
     for file in files { words.append_cloned(["--landlock-rule", "path-beneath:read-file:$file"]) }
     words.push("--")

@@ -52,6 +52,7 @@ excluded [
     "src/execution/c_engine_tests.blood",
     "src/execution/native_engine_tests.blood",
     "src/execution/go_engine_tests.blood",
+    "src/execution/java_engine_tests.blood",
     "src/execution/jobs_engine_tests.blood",
     "src/execution/rust_engine_tests.blood",
     "src/execution/targets_engine_tests.blood",
