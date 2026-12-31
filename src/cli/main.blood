@@ -29,14 +29,47 @@ priv struct Answer {
     error: Option<Problem> = .None,
 }
 
+/// Continues as another program, which takes over the streams, the signals and the exit status.
+pub service Successor {
+    /// Returns only if the program at `path` cannot start, and says why.
+    fn become(path: str, args: Vec<str>) -> str
+}
+
+pub layer Successor.Live: Successor needs { std.sys.Env, std.sys.ProcSys } {
+    fn become(path: str, args: Vec<str>) -> str {
+        let argv: Vec<str> = [path.clone()]
+        argv.append_cloned(args)
+        try {
+            let env = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?
+            std.sys.exec_replace(path, argv, env)?
+            "it did not take over"
+        } catch {
+            std.os.Errno { code } => std.text.show(std.sys.io_of(code, path).kind),
+            std.Malformed { .. } => "the environment is malformed",
+        }
+    }
+}
+
 pub fn main() -> u8
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
-    provide { std.os.Libc, sangulum_build.workspace.Handover.Live } { execute(std.os.args_bytes()) }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
+    provide { std.os.Libc, sangulum_build.workspace.Handover.Live, Successor.Live } { execute(std.os.args_bytes()) }
 }
 
 /// Answers one command line with one response and returns the exit status.
 priv fn execute(args: Vec<std.bytes.Bytes>) -> u8
-    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    needs { sangulum_build.workspace.Handover, Successor, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let words = args.map { arg => std.text.from_utf8_lossy(arg) }
+    // Other text than UTF-8 is a mistake that `run` reports, also beside a request for help.
+    if (try sangulum_build.help.check_encoding(args)) is .Ok(_) {
+        let help = try { answer_help(words)? } catch {
+            error => {
+                let operation = if sangulum_build.help.topic(words) is .One(name) { name.clone() } else { "" }
+                return reject(Request { operation, json: words.contains("--json") }, error)
+            },
+        }
+        if move help is .Some(text) { return if print(move text) { 0 } else { 1 } }
+    }
+    if tool_call(words) is .Some((tool, rest)) { return hand_over(args, tool, rest) }
     let request = Request {}
     let Answer { output, error } = try { run(args, mut request)? } catch {
         Problem { code, message } => return reject(request, problem(code, message)),
@@ -50,19 +83,54 @@ priv fn execute(args: Vec<std.bytes.Bytes>) -> u8
     if request.json { 1 } else { reject(request, failure) }
 }
 
+/// Continues as the program of `tool` with the arguments `rest`. Returns an exit status only if it cannot. That is 2
+/// for `lang`, where 1 means that a claim is refuted.
+priv fn hand_over(args: Vec<std.bytes.Bytes>, tool: str, rest: Vec<str>) -> u8
+    needs { Successor, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let json = if tool == "engine" { wants_json(rest) } else { !rest.is_empty() && rest[rest.len() - 1] == "--json" }
+    let request = Request { operation: tool.clone(), json }
+    let error = try {
+        sangulum_build.help.check_encoding(args)?
+        if tool == "engine" {
+            let path = sangulum_build.engine.executable()?
+            let reason = Successor.become(path, rest)
+            sangulum_build.engine.not_started(path, reason)
+        } else {
+            let advice = "install `sangulum` and `sangulum-lang` in one directory"
+            let path = sangulum_build.engine.find_beside("sangulum-lang") ?? fail problem("tool_unavailable", "cannot find `sangulum-lang`: $advice")
+            problem("tool_unavailable", "cannot start `$path`: ${Successor.become(path, rest)}, $advice")
+        }
+    } catch { found => found }
+    let status = reject(request, error)
+    if tool == "lang" { 2 } else { status }
+}
+
+/// Whether the Engine prints JSON. Behind `--` everything belongs to the command that it runs.
+priv fn wants_json(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "--" { return false }
+        if arg == "--json" { return true }
+    }
+    false
+}
+
 /// Validates the whole call, then dispatches and returns what to print. An operation is one arm
 /// that checks its operands and ends in `reply`.
 priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Problem, sangulum_build.engine.Interrupted } {
     let problems = parse(args.map { arg => std.text.from_utf8_lossy(arg) }, mut request)
-    check_encoding(args)?
+    sangulum_build.help.check_encoding(args)?
+    // The options of another program say less than its name.
+    if !request.operation.is_empty() && program().find(request.operation).is_none() {
+        fail problem("usage", sangulum_build.help.unknown_command("sangulum", request.operation))
+    }
     if problems.get_cloned(0) is .Some(first) { fail first }
     if request.keep_outputs.is_some() && request.operation != "verify" {
-        fail problem("usage", "operation `${request.operation}` does not accept `--keep-outputs`")
+        fail problem("usage", "`${request.operation}` does not accept `--keep-outputs`")
     }
     if request.stats && request.operation != "verify" {
-        fail problem("usage", "operation `${request.operation}` does not accept `--stats`")
+        fail problem("usage", "`${request.operation}` does not accept `--stats`")
     }
     check_project(request.project)?
     check_home()?
@@ -111,7 +179,7 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
             }
         },
         "verify" => return verify(request)?,
-        operation => fail problem("usage", "unknown operation `$operation`"),
+        operation => fail problem("usage", sangulum_build.help.unknown_command("sangulum", operation)),
     }
     Answer { output }
 }
@@ -152,16 +220,6 @@ priv fn verify(request: Request) -> Answer
         printable(lines)
     }
     Answer { output, error: .Some(error) }
-}
-
-/// Refuses arguments that are not UTF-8. JSON cannot repeat them, and their readable form names
-/// another directory or target.
-priv fn check_encoding(args: Vec<std.bytes.Bytes>) fails { Problem } {
-    for i in 0..args.len() {
-        std.bytes.validate_utf8(args[i]) catch {
-            std.Malformed { .. } => fail problem("usage", "argument ${i + 1} is not valid UTF-8: `${std.text.from_utf8_lossy(args[i])}`"),
-        }
-    }
 }
 
 /// Fills `request` from `args` and returns what is wrong with them. It always reads every
@@ -214,7 +272,7 @@ priv fn parse(args: Vec<str>, mut request: Request) -> Vec<Problem> {
         options.push(arg)
     }
     if words.is_empty() {
-        problems.push(problem("usage", "missing operation, expected sangulum [--json] [--project DIR] OPERATION [OPERAND...]"))
+        problems.push(problem("usage", "missing command, see `sangulum --help`"))
     } else {
         request.operation = words[0].clone()
         request.operands = words.slice(1, words.len())
@@ -242,7 +300,7 @@ priv fn check_home() needs { std.sys.Env } fails { Problem } {
 priv fn expect_operands(request: Request, names: [str]) fails { Problem } {
     check_operands(request, names)?
     if !request.changed.is_empty() {
-        fail problem("usage", "operation `${request.operation}` does not accept `--changed`")
+        fail problem("usage", "`${request.operation}` does not accept `--changed`")
     }
 }
 
@@ -250,14 +308,14 @@ priv fn expect_operands(request: Request, names: [str]) fails { Problem } {
 priv fn expect_edit(request: Request, names: [str]) fails { Problem } {
     check_operands(request, names)?
     if request.changed.is_empty() {
-        fail problem("usage", "operation `${request.operation}` needs `--changed PATH`")
+        fail problem("usage", "`${request.operation}` needs `--changed PATH`, see `sangulum ${request.operation} --help`")
     }
 }
 
 priv fn check_operands(request: Request, names: [str]) fails { Problem } {
     let count = request.operands.len()
     if count < names.len() {
-        fail problem("usage", "operation `${request.operation}` needs ${names[count]}")
+        fail problem("usage", "`${request.operation}` needs ${names[count]}, see `sangulum ${request.operation} --help`")
     }
     if count > names.len() {
         fail problem("usage", "unexpected operand `${request.operands[names.len()]}`")

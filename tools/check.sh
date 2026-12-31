@@ -46,6 +46,21 @@ SANGULUM_PROGRAMS=$programs python3 -B tools/test_evidence.py Plans
 python3 -B tools/benchmark.py summary > /dev/null
 
 echo "== command line"
+version=$("$planner" --version)
+version=${version#sangulum }
+expect "version of sangulum-lang" "$("$language" --version)" "sangulum-lang $version"
+expect "version in README.md" "$(grep -o '[0-9.]* is still in development' README.md)" "$version is still in development"
+expect "latest version in CHANGELOG.md" "$(grep -m1 -o '^## \[[0-9.]*\]' CHANGELOG.md)" "## [$version]"
+help=$("$planner" --help)
+expect "help in docs/cli.md" "$(sed -n '/^```text$/,/^```$/p' docs/cli.md | sed '1d;/^```$/Q')" "$help"
+formatted=$("$planner" lang fmt < BUILD.sangulum)
+expect "sangulum lang" "$formatted" "$(< BUILD.sangulum)"
+# Stands in for the Engine and tells how it was called.
+printf '#!/bin/sh\nprintf "%%s:" "$SANGULUM_HOME" "$@"\nexit 7\n' > "$programs/sangulum-engine"
+chmod +x "$programs/sangulum-engine"
+code=0
+passed=$(SANGULUM_HOME=/state "$planner" engine exec 'a b' -- true --json) || code=$?
+expect "sangulum engine" "$code $passed" "7 /state:exec:a b:--:true:--json:"
 plan=$("$planner" plan compiler --project fixtures/diamond)
 expect "plan" "$plan" "$(printf '%s\n' compiler:test core:build core:test parser:build parser:test compiler:build)"
 affected=$("$planner" affected --project fixtures/diamond --changed src/parser.blood)

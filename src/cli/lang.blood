@@ -21,24 +21,73 @@ priv const EXAMPLE: str = "examples/diamond.json"
 /// The largest input. A certificate that is longer could not be verified again.
 priv const MAX_BYTES: u64 = 1048576
 
-priv const USAGE: str = """
-    usage: sangulum-lang OPERATION [OPERAND...]
+priv const JSON: (str, str) = ("--json", "Print one JSON object, as the last word")
+priv const FILE: (str, str) = ("FILE", "A manifest, whose lists are read beside it")
+priv const BASE: (str, str) = ("BASE", "The identity of FILE that `id` prints, so that the edit cannot hit another version")
+priv const GRANT: (str, str) = ("GRANT", "A JSON file that allows this edit")
 
-      fmt                            format the BUILD.sangulum or the list on stdin
-      id FILE                        identify the exact bytes of the manifest FILE and its lists
-      graph FILE                     print the declared graph as JSON
-      add_dependency FILE BASE TARGET DEPENDENCY GRANT
-                                     print FILE with a dependency that the file GRANT allows
-      add_input FILE BASE TARGET ROLE PATH GRANT
-                                     print as JSON which file declares PATH then, and its new text
-      diff OLD NEW [--json]          show which declarations differ between two manifests
-      owners FILE PATH [--json]      show which targets of FILE declare PATH, and where
-      impact FILE                    check the obligation on stdin against FILE
-      merge BASE LEFT RIGHT MERGED   replay the two obligations on stdin on a merge
-      demo                           check the claim of examples/diamond.json
-      certificate                    export the certificate of that claim
-      verify                         verify the certificate on stdin against that claim
-    """
+/// What `sangulum-lang` can do.
+priv fn program() -> sangulum_build.help.Program {
+    sangulum_build.help.Program {
+        name: "sangulum-lang",
+        title: "Sangulum Build language ${sangulum_build.help.VERSION}",
+        purpose: "Format, compare and edit manifests, and check what an edit may affect.",
+        usage: "COMMAND [OPERAND...]",
+        groups: [
+            ("Read a manifest", [
+                sangulum_build.help.Command {
+                    name: "fmt", summary: "Format the manifest or file list on stdin", example: "sangulum-lang fmt < BUILD.sangulum",
+                },
+                sangulum_build.help.Command {
+                    name: "id", summary: "Identify the exact bytes of a manifest and its lists", usage: "FILE", options: [FILE],
+                    example: "sangulum-lang id BUILD.sangulum",
+                },
+                sangulum_build.help.Command {
+                    name: "graph", summary: "Print the declared graph as JSON", usage: "FILE", options: [FILE], example: "sangulum-lang graph BUILD.sangulum",
+                },
+                sangulum_build.help.Command {
+                    name: "owners", summary: "Show which targets declare a path, and where", usage: "FILE PATH [--json]",
+                    options: [FILE, ("PATH", "A path as the targets declare it"), JSON],
+                    notes: "Exit status 1 if no target declares it.", example: "sangulum-lang owners BUILD.sangulum src/parser.blood",
+                },
+                sangulum_build.help.Command {
+                    name: "diff", summary: "Show which declarations differ between two manifests", usage: "OLD NEW [--json]", options: [JSON],
+                    notes: "Exit status 1 if they differ.", example: "sangulum-lang diff old/BUILD.sangulum BUILD.sangulum",
+                },
+            ]),
+            ("Edit a manifest", [
+                sangulum_build.help.Command {
+                    name: "add_input", summary: "Declare a file and print the edited text as JSON", usage: "FILE BASE TARGET ROLE PATH GRANT",
+                    options: [FILE, BASE, ("ROLE", "source or test"), GRANT], notes: "Writes no file. The answer names the file to replace, the manifest or one of its lists.",
+                    example: "sangulum-lang add_input BUILD.sangulum BASE app source src/new.blood grant.json",
+                },
+                sangulum_build.help.Command {
+                    name: "add_dependency", summary: "Print a manifest with one more dependency", usage: "FILE BASE TARGET DEPENDENCY GRANT",
+                    options: [FILE, BASE, GRANT], notes: "Writes no file.", example: "sangulum-lang add_dependency BUILD.sangulum BASE app parser grant.json",
+                },
+            ]),
+            ("Check a promise", [
+                sangulum_build.help.Command {
+                    name: "impact", summary: "Check the obligation on stdin against a manifest", usage: "FILE", options: [FILE],
+                    example: "sangulum-lang impact fixtures/diamond/BUILD.sangulum < examples/policy.json",
+                },
+                sangulum_build.help.Command {
+                    name: "merge", summary: "Replay the two obligations on stdin on a merge", usage: "BASE LEFT RIGHT MERGED",
+                    options: [("BASE LEFT RIGHT MERGED", "The four manifests of a merge")], example: "sangulum-lang merge base left right merged < obligations.json",
+                },
+                sangulum_build.help.Command { name: "demo", summary: "Check the claim of examples/diamond.json", example: "sangulum-lang demo" },
+                sangulum_build.help.Command {
+                    name: "certificate", summary: "Export the certificate of that claim", example: "sangulum-lang certificate > claim.json",
+                },
+                sangulum_build.help.Command {
+                    name: "verify", summary: "Verify the certificate on stdin against that claim", example: "sangulum-lang verify < claim.json",
+                },
+            ]),
+        ],
+        options: [("-h, --help", "Show this help, or that of a command"), ("-V, --version", "Show the version")],
+        notes: "`sangulum-lang COMMAND --help` explains one command. Exit status: 0 for success or a proved\nclaim, 1 for a refuted one and 2 for wrong usage or input. `sangulum lang` starts this program.",
+    }
+}
 
 /// What an operation prints on stdout and how the program ends.
 priv struct Answer {
@@ -46,13 +95,15 @@ priv struct Answer {
     status: u8 = 0,
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { execute(std.os.args()) }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { execute(std.os.args_bytes()) }
 
-priv fn execute(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let Answer { output, status } = try { run(args)? } catch {
+priv fn execute(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let Answer { output, status } = try {
+        sangulum_build.help.check_encoding(args)?
+        answer(args.map { arg => std.text.from_utf8_lossy(arg) })?
+    } catch {
         sangulum_build.Problem { code, message } => {
             std.sys.Stdio.eprintln(sangulum_build.language.escape_controls("error: $code: $message"))
-            if code == "usage" { std.sys.Stdio.eprintln(USAGE) }
             return 2
         },
     }
@@ -65,8 +116,23 @@ priv fn execute(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     status
 }
 
+priv fn answer(args: Vec<str>) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sangulum_build.Problem } {
+    if args.len() == 1 && args[0] is "-V" | "--version" { return Answer { output: "sangulum-lang ${sangulum_build.help.VERSION}\n" } }
+    let is_styled = sangulum_build.help.is_styled()
+    match sangulum_build.help.topic(args, true) {
+        .Nothing => run(args)?,
+        .AllCommands => Answer { output: sangulum_build.help.overview(program(), is_styled) },
+        .One(name) => {
+            let command = program().find(name) ?? fail unknown_command(name)
+            Answer { output: sangulum_build.help.explain(program(), command, is_styled) }
+        },
+    }
+}
+
+priv fn unknown_command(name: str) -> sangulum_build.Problem { usage(sangulum_build.help.unknown_command("sangulum-lang", name)) }
+
 priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails { sangulum_build.Problem } {
-    let operation = args.get_cloned(0) ?? fail usage("missing operation")
+    let operation = args.get_cloned(0) ?? fail usage("missing command, see `sangulum-lang --help`")
     let operands = args.slice(1, args.len())
     match operation {
         "fmt" => {
@@ -157,7 +223,7 @@ priv fn run(args: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio } fails 
             let claim = read_claim(read_file(EXAMPLE)?)?
             judge(sangulum_build.proof.verify_certificate(claim, read_input()?))
         },
-        _ => fail usage("unknown operation `$operation`"),
+        _ => fail unknown_command(operation),
     }
 }
 
@@ -165,7 +231,7 @@ priv fn usage(message: str) -> sangulum_build.Problem { sangulum_build.problem("
 
 /// Requires exactly one operand for each entry of `names`.
 priv fn expect_operands(operation: str, operands: Vec<str>, names: Vec<str>) fails { sangulum_build.Problem } {
-    if operands.len() < names.len() { fail usage("operation `$operation` needs ${names[operands.len()]}") }
+    if operands.len() < names.len() { fail usage("`$operation` needs ${names[operands.len()]}, see `sangulum-lang $operation --help`") }
     if operands.len() > names.len() { fail usage("unexpected operand `${operands[names.len()]}`") }
 }
 

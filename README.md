@@ -57,8 +57,8 @@ just build
 
 The development shell puts `build/` on `PATH` and provides Blood 0.0.26,
 Clang 23.1.7, Go 1.27.5 and [Sangulum Engine](https://github.com/timfewi/sangulum.engine).
-Use `sangulum` for the CLI. The shell sets `SANGULUM_ENGINE` to the
-separate Engine executable.
+`sangulum` is the command for everything. `sangulum --help` lists what it can do, `sangulum engine` reaches
+the Engine and `sangulum lang` the tools for manifests.
 
 Now ask why editing the parser affects the compiler.
 
@@ -129,7 +129,8 @@ workflow on a larger project with vendored dependencies.
 | `explain` | Why is this target affected? | No |
 | `plan` | Which build and test steps would run? | No |
 | `verify` | Build and test a target | Yes |
-| `engine` | Check the installed Engine | Yes |
+| `engine` | Check the Engine or run one of its commands | Yes |
+| `lang` | Format, compare and edit manifests | No |
 
 ## Checking exact-file impact
 

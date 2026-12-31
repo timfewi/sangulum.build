@@ -2,6 +2,9 @@
 /// it on a signal. What the operations are used for is decided in `workspace`.
 namespace sangulum_build.engine
 
+/// The program of the Engine, wherever it is installed.
+priv const PROGRAM: str = "sangulum-engine"
+
 /// A response is a single JSON object of a few KiB. An Engine that writes more is stopped.
 priv const MAX_RESPONSE_BYTES: u64 = 1048576
 
@@ -106,15 +109,15 @@ priv struct Obstacle {
     problem: sangulum_build.Problem,
 }
 
-/// Asks the Engine named by `SANGULUM_ENGINE` whether its default backend is available.
-pub fn capabilities() -> Engine needs { std.sys.Env, std.sys.Process } fails { sangulum_build.Problem } {
+/// Asks the Engine whether its default backend is available.
+pub fn capabilities() -> Engine needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { sangulum_build.Problem } {
     let path = executable()?
     let answer = call(path, "capabilities", [], CAPABILITIES_TIMEOUT_NS)?
     read_capabilities(path, answer)?
 }
 
-/// Finds the Engine named by `SANGULUM_ENGINE` and starts to watch for signals.
-pub fn connect() -> Client needs { std.sys.Env, std.sys.Signals } fails { sangulum_build.Problem } {
+/// Finds the Engine and starts to watch for signals.
+pub fn connect() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem } {
     let path = executable()?
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
@@ -477,18 +480,53 @@ pub fn Client.check_signals(client: Client, pace: Pace) needs { std.sys.Signals 
     if (std.sys.Signals.try_recv(client.signals) ?? .None) is .Some(signal) { fail Interrupted { signal } }
 }
 
-priv fn executable() -> str needs { std.sys.Env } fails { sangulum_build.Problem } {
+/// The Engine: the program that `SANGULUM_ENGINE` names, else the one beside this program, else the first on `PATH`.
+pub fn executable() -> str needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
     let value = std.sys.Env.var_strict("SANGULUM_ENGINE") catch {
         std.Malformed { .. } => fail sangulum_build.problem("usage", "SANGULUM_ENGINE is not valid UTF-8"),
     }
     let path = value ?? ""
-    if path.is_empty() {
-        fail unavailable("SANGULUM_ENGINE is not set, expected the absolute path of the Engine executable")
+    if !path.is_empty() {
+        if !std.path.is_abs(path) {
+            fail sangulum_build.problem("usage", "SANGULUM_ENGINE must be an absolute path, got `$path`")
+        }
+        return path
     }
-    if !std.path.is_abs(path) {
-        fail sangulum_build.problem("usage", "SANGULUM_ENGINE must be an absolute path, got `$path`")
+    if find_beside(PROGRAM) is .Some(found) { return found }
+    for dir in search_path() {
+        if std.path.is_abs(dir) && find_program(dir, PROGRAM) is .Some(found) { return found }
     }
-    path
+    fail unavailable("cannot find `$PROGRAM`: install it beside `sangulum` or on PATH, or set SANGULUM_ENGINE to its absolute path")
+}
+
+/// The entries of `PATH` that are valid UTF-8. A program below another one cannot be started by its path, which is text.
+priv fn search_path() -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    let entry: Vec<u8> = []
+    let bytes = std.bytes.Bytes.into_vec(std.sys.Env.var_bytes("PATH") ?? std.bytes.Bytes.new())
+    let colon: u8 = 58
+    bytes.push(colon)
+    for byte in bytes {
+        if byte == colon {
+            if (try std.text.from_utf8(entry)) is .Ok(dir) { dirs.push(dir) }
+            entry.clear()
+        } else {
+            entry.push(byte)
+        }
+    }
+    dirs
+}
+
+/// The program `name` in the directory of the running one, with all links followed.
+pub fn find_beside(name: str) -> Option<str> needs { std.sys.Fs } {
+    let own = std.sys.Fs.read_link("/proc/self/exe") ?? return .None
+    find_program(std.path.parent(own) ?? return .None, name)
+}
+
+priv fn find_program(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let path = std.path.join(dir, name)
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return .None
+    if found.kind == .File && found.mode & 0o111 != 0 { .Some(path) } else { .None }
 }
 
 /// Runs `path --json operation args...` without a shell and returns the decoded response. The
@@ -613,8 +651,12 @@ priv fn unanswered(path: str, operation: str) -> sangulum_build.Problem {
 
 /// Code 8 is ENOEXEC, for example a script without an interpreter line. Blood has no text for it.
 priv fn not_run(path: str, kind: std.sys.IoKind) -> sangulum_build.Problem {
-    if kind == .Other(8) { return unavailable("cannot run `$path`: not an executable program") }
-    unavailable("cannot run `$path`: ${std.text.show(kind)}")
+    not_started(path, if kind == .Other(8) { "not an executable program" } else { std.text.show(kind) })
+}
+
+/// The Engine at `path` was found but does not run.
+pub fn not_started(path: str, reason: str) -> sangulum_build.Problem {
+    unavailable("cannot start `$path`: $reason, install the Engine again or correct SANGULUM_ENGINE")
 }
 
 priv fn oversized(limit: u64) -> sangulum_build.Problem {

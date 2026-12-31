@@ -17,10 +17,15 @@ layer Unreached: sangulum_build.workspace.Handover {
     fn pass_on(file: std.os.Fd, path: str) fails { std.sys.IoError } { fail std.sys.io(.Invalid, path) }
 }
 
+/// A program that never starts and says how it was called.
+layer Refusing: Successor {
+    fn become(path: str, args: Vec<str>) -> str { "called with ${std.json.encode(args)}" }
+}
+
 /// Executes `args` and captures what is printed.
 priv fn capture(args: Vec<std.bytes.Bytes>) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.Malformed } {
-    provide { Unreached, std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+    provide { Refusing, Unreached, std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
         let status = execute(args)
         Outcome {
             status,
@@ -51,16 +56,16 @@ priv fn assert_usage(outcome: Outcome, operation: str, message: str) needs { std
 }
 
 test "main reads the process arguments" {
-    provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.ProcSys, std.sys.Signals.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("unknown-command")
         assert main() == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
-        assert std.sys.Stdio.Capture.stderr_text()? == "error: usage: unknown operation `unknown-command`\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: usage: unknown command `unknown-command`, see `sangulum --help`\n"
     }
 }
 
 test "main passes on the raw bytes of an argument" {
-    provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.ProcSys, std.sys.Signals.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg_bytes(b"\xff")
         assert main() == 2
         assert std.sys.Stdio.Capture.stderr_text()? == "error: usage: argument 1 is not valid UTF-8: `\u{fffd}`\n"
@@ -68,21 +73,25 @@ test "main passes on the raw bytes of an argument" {
 }
 
 test "a missing operation is a usage error" {
-    let message = "missing operation, expected sangulum [--json] [--project DIR] OPERATION [OPERAND...]"
+    let message = "missing command, see `sangulum --help`"
     assert_usage(invoke(["--json"])?, "", message)
-    let text = invoke([])?
+    let text = invoke(["--project", "/work"])?
     assert text.status == 2
     assert text.stdout == ""
     assert text.stderr == "error: usage: $message\n"
 }
 
 test "an unknown operation is a usage error" {
-    assert_usage(invoke(["--json", "unknown-command"])?, "unknown-command", "unknown operation `unknown-command`")
-    assert_usage(invoke(["--json", ""])?, "", "unknown operation ``")
+    assert_usage(invoke(["--json", "unknown-command"])?, "unknown-command", "unknown command `unknown-command`, see `sangulum --help`")
+    assert_usage(invoke(["--json", ""])?, "", "unknown command ``, see `sangulum --help`")
+    // The options belong to the program that has the command.
+    let hint = "unknown command `exec`, did you mean `sangulum engine exec`?"
+    let calls: Vec<Vec<str>> = [["--json", "exec", "job", "--", "true"], ["exec", "job", "--timeout", "5", "--json"]]
+    for args in calls { assert_usage(invoke(args)?, "exec", hint) }
 }
 
 test "an unknown option is a usage error that names the operation" {
-    assert_usage(invoke(["plan", "app", "--stats", "--json"])?, "plan", "operation `plan` does not accept `--stats`")
+    assert_usage(invoke(["plan", "app", "--stats", "--json"])?, "plan", "`plan` does not accept `--stats`")
     assert_usage(invoke(["verify", "app", "--stats", "--stats", "--json"])?, "verify", "repeated option `--stats`")
     assert_usage(invoke(["--bogus", "plan", "app", "--json"])?, "plan", "unknown option `--bogus`")
     for option in ["-", "--", "-j", "--project=/work", "--JSON"] {
@@ -158,9 +167,9 @@ test "a relative state directory is a usage error" {
 }
 
 test "missing and extra operands are usage errors" {
-    assert_usage(invoke(["--json", "plan"])?, "plan", "operation `plan` needs TARGET")
+    assert_usage(invoke(["--json", "plan"])?, "plan", "`plan` needs TARGET, see `sangulum plan --help`")
     assert_usage(invoke(["--json", "plan", "app", "lib"])?, "plan", "unexpected operand `lib`")
-    assert_usage(invoke(["--json", "engine", "app"])?, "engine", "unexpected operand `app`")
+    assert_usage(invoke(["--json", "engine", "--project", "/work", "app"])?, "engine", "unexpected operand `app`")
 }
 
 /// Requires exit status 1 and one JSON object with the code `invalid_manifest`.
@@ -619,7 +628,7 @@ test "a changed path that is not below the project is a usage error" {
 
 test "only verify accepts one safe name for kept outputs" {
     let calls: Vec<(Vec<str>, str)> = [
-        (["plan", "app", "--keep-outputs", "one"], "operation `plan` does not accept `--keep-outputs`"),
+        (["plan", "app", "--keep-outputs", "one"], "`plan` does not accept `--keep-outputs`"),
         (["verify", "app", "--keep-outputs"], "option `--keep-outputs` needs a name"),
         (["verify", "app", "--keep-outputs", "one", "--keep-outputs", "two"], "repeated option `--keep-outputs`"),
     ]
@@ -635,18 +644,18 @@ test "only verify accepts one safe name for kept outputs" {
 
 test "changed paths belong to the operations about edits" {
     let calls: Vec<(Vec<str>, str)> = [
-        (["affected"], "operation `affected` needs `--changed PATH`"),
+        (["affected"], "`affected` needs `--changed PATH`, see `sangulum affected --help`"),
         (["affected", "--changed"], "option `--changed` needs a path"),
         (["affected", "--changed", "--changed", "a"], "option `--changed` needs a path"),
         (["affected", "--changed", "-a"], "option `--changed` needs a path"),
         (["affected", "app", "--changed", "a"], "unexpected operand `app`"),
-        (["explain", "app"], "operation `explain` needs `--changed PATH`"),
+        (["explain", "app"], "`explain` needs `--changed PATH`, see `sangulum explain --help`"),
         (["explain", "app", "--changed"], "option `--changed` needs a path"),
-        (["explain", "--changed", "a"], "operation `explain` needs TARGET"),
+        (["explain", "--changed", "a"], "`explain` needs TARGET, see `sangulum explain --help`"),
         (["explain", "app", "lib", "--changed", "a"], "unexpected operand `lib`"),
-        (["plan", "app", "--changed", "a"], "operation `plan` does not accept `--changed`"),
-        (["engine", "--changed", "a"], "operation `engine` does not accept `--changed`"),
-        (["other", "--changed", "a"], "unknown operation `other`"),
+        (["plan", "app", "--changed", "a"], "`plan` does not accept `--changed`"),
+        (["engine", "--changed", "a"], "`engine` does not accept `--changed`"),
+        (["other", "--changed", "a"], "unknown command `other`, see `sangulum --help`"),
     ]
     for (call, message) in calls {
         let args: Vec<str> = ["--project", "/work", "--json"]
@@ -686,10 +695,10 @@ test "JSON escapes quotes, backslashes and control characters and keeps multibyt
     let operation = "a\"b\\c\n\t\u{1}\u{1f} é日🙂\u{7f}\u{9b}"
     let encoded = "a\\\"b\\\\c\\n\\t\\u0001\\u001f é日🙂\u{7f}\u{9b}"
     let outcome = invoke(["--json", operation.clone()])?
-    assert_usage(outcome, encoded, "unknown operation `$encoded`")
+    assert_usage(outcome, encoded, "unknown command `$encoded`, see `sangulum --help`")
     let decoded = std.json.Value.parse(outcome.stdout)?
     assert decoded.get("operation")?.as_str() == .Some(operation.clone())
-    assert decoded.get("error")?.get("message")?.as_str() == .Some("unknown operation `$operation`")
+    assert decoded.get("error")?.get("message")?.as_str() == .Some("unknown command `$operation`, see `sangulum --help`")
 }
 
 /// Control characters at both ends of their ranges, each with its form in text output, and the
@@ -737,9 +746,9 @@ priv fn assert_failure(text: Outcome, json: Outcome, code: str, operation: str, 
 test "control characters of an argument are escaped in text and kept in JSON" {
     for (raw, shown) in hostile_texts() {
         let calls: Vec<(Vec<str>, str, str)> = [
-            ([raw.clone()], "unknown operation `", "`"),
-            (["engine", "--$raw"], "unknown option `--", "`"),
-            (["engine", raw.clone()], "unexpected operand `", "`"),
+            ([raw.clone()], "unknown command `", "`, see `sangulum --help`"),
+            (["plan", "--$raw"], "unknown option `--", "`"),
+            (["plan", "app", raw.clone()], "unexpected operand `", "`"),
             (["engine", "--project", "/$raw"], "cannot open project `/", "`: No such file or directory"),
         ]
         for (args, before, after) in calls {
@@ -891,7 +900,7 @@ test "a response that cannot be written to stdout exits with 1" {
         (["unknown-command", "--json"], 2, 1),
         (["unknown-command"], 2, 2),
     ]
-    provide { Unreached, std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
+    provide { Refusing, Unreached, std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test } {
         std.sys.Fs.make_dir_all("/work")?
         sangulum_build.manifest.write_project("/work", sangulum_build.manifest.VALID)?
         for (args, written, unwritten) in calls {
@@ -905,7 +914,7 @@ test "a response that cannot be written to stdout exits with 1" {
 /// The fake Engine writes more to stderr than a pipe or the limit for stdout holds, so that a
 /// captured stderr would fail here.
 test "engine answers with the path, backend and availability of the Engine" {
-    provide { Unreached, std.sys.Clock.Test, std.sys.Signals.Test, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { Refusing, Unreached, std.sys.Clock.Test, std.sys.Signals.Test, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?
         defer std.test.TempDir.close_quiet(move temp)
         let answer = "{\"schema_version\":1,\"operation\":\"capabilities\",\"ok\":true,\"backend\":\"directory\",\"available\":true,\"reason\":\"\",\"capabilities\":{}}"
@@ -928,8 +937,120 @@ test "engine answers with the path, backend and availability of the Engine" {
 
 test "an unset Engine fails with exit status 1" {
     let outcome = invoke(["engine", "--json"])?
-    let message = "SANGULUM_ENGINE is not set, expected the absolute path of the Engine executable"
+    let message = "cannot find `sangulum-engine`: install it beside `sangulum` or on PATH, or set SANGULUM_ENGINE to its absolute path"
     assert outcome.stdout == "{\"schema_version\":1,\"operation\":\"engine\",\"ok\":false,\"error\":{\"code\":\"engine_unavailable\",\"message\":\"$message\"}}\n"
     assert outcome.stderr == ""
     assert outcome.status == 1
+}
+
+/// A terminal on every stream.
+layer Terminal: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_out(bytes)? }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
+    fn is_tty(_fd: i32) -> bool { true }
+}
+
+test "help shows all commands in groups and the version" {
+    let help = invoke([])?
+    assert help.status == 0 && help.stderr == "" && !help.stdout.contains("\u{1b}")
+    assert help.stdout.starts_with("Sangulum Build ${sangulum_build.help.VERSION}\nBuild and test exactly what a change affects.\n\nUsage\n  sangulum COMMAND")
+    assert invoke(["--help"])? == help && invoke(["-h"])? == help && invoke(["help"])? == help
+    for line in help.stdout.lines() { assert line.len() <= 88 }
+    for (title, group) in program().groups {
+        assert help.stdout.contains("\n$title\n")
+        for command in group {
+            let name = command.name
+            assert command.example.starts_with("sangulum $name")
+            let page = invoke(["help", name.clone()])?
+            assert page.status == 0 && page.stdout.contains("Usage\n  sangulum $name ") && page.stdout.contains("\nExample\n")
+            if !(name is "engine" | "lang") { assert invoke([name.clone(), "--help"])? == page }
+        }
+    }
+    assert invoke(["--version"])? == Outcome { status: 0, stdout: "sangulum ${sangulum_build.help.VERSION}\n", stderr: "" }
+}
+
+test "only a terminal that shows colors gets them" {
+    for (term, no_color, styled) in [("xterm", "", true), ("xterm", "1", false), ("dumb", "", false), ("", "", false)] {
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            if !term.is_empty() { std.sys.Env.Test.set("TERM", term) }
+            std.sys.Env.Test.set("NO_COLOR", no_color)
+            assert !sangulum_build.help.is_styled()
+            provide { Terminal } {
+                assert (answer_help(["plan", "--help"])? ?? "").contains("\u{1b}[1mUsage\u{1b}[0m\n") == styled
+            }
+        }
+    }
+}
+
+test "a command of a tool is passed on as it is" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Env.Test.set("SANGULUM_ENGINE", "/opt/sangulum-engine")
+        let calls: Vec<(Vec<str>, str)> = [
+            (["engine", "list"], "[\"list\"]"),
+            (["engine", "--help"], "[\"--help\"]"),
+            (["engine", "help", "exec"], "[\"help\",\"exec\"]"),
+            (["engine", "exec", "a b", "--", "sangulum", "--project", "--json"], "[\"exec\",\"a b\",\"--\",\"sangulum\",\"--project\",\"--json\"]"),
+        ]
+        for (args, passed) in calls {
+            let message = "engine_unavailable: cannot start `/opt/sangulum-engine`: called with $passed, install the Engine again or correct SANGULUM_ENGINE"
+            assert capture(to_bytes(args))? == Outcome { status: 1, stdout: "", stderr: "error: $message\n" }
+        }
+        let text = capture(to_bytes(["engine", "list", "--json"]))?.stdout
+        assert text.starts_with("{\"schema_version\":1,\"operation\":\"engine\",\"ok\":false,") && text.contains("called with [\\\"list\\\",\\\"--json\\\"]")
+        assert capture(to_bytes(["--json", "engine", "list"]))?.stdout.contains("called with [\\\"--json\\\",\\\"list\\\"]")
+        let outcome = capture(to_bytes(["lang", "fmt"]))?
+        // Behind `sangulum lang`, 1 would say that a claim is refuted.
+        assert capture(to_bytes(["lang", "diff", "--json", "other"]))?.stdout == "" && capture(to_bytes(["--json", "lang", "diff", "--", "other"]))?.stdout.contains("\"code\":\"tool_unavailable\"")
+        assert outcome.status == 2 && outcome.stderr == "error: tool_unavailable: cannot find `sangulum-lang`: install `sangulum` and `sangulum-lang` in one directory\n"
+    }
+}
+
+test "a leading --json goes where the tool takes it" {
+    assert tool_call(["--json", "lang", "diff", "a", "b"]) == .Some(("lang", ["diff", "a", "b", "--json"].to_vec()))
+    assert tool_call(["--json", "engine", "exec", "x", "--", "y"]) == .Some(("engine", ["--json", "exec", "x", "--", "y"].to_vec()))
+    assert sangulum_build.help.topic(["--help", "--json"]) == .AllCommands && sangulum_build.help.topic(["plan", "--json", "--help"]) == .One("plan")
+}
+
+test "a request for help about help shows all commands" {
+    let calls: Vec<Vec<str>> = [["help", "-h"], ["help", "help"], ["-h", "--help"], ["--json", "help", "--help"]]
+    for args in calls { assert sangulum_build.help.topic(args) == .AllCommands }
+    assert sangulum_build.help.topic(["help", "-h", "--json"], true) == .AllCommands
+}
+
+test "for a tool that takes --json as the last word only, it is an operand elsewhere" {
+    assert sangulum_build.help.topic(["diff", "--json", "-h", "--json"], true) == .Nothing
+    assert sangulum_build.help.topic(["diff", "--json", "-h"], true) == .Nothing
+    assert sangulum_build.help.topic(["diff", "-h", "--json"], true) == .One("diff")
+}
+
+test "text that is not UTF-8 is refused for help and for the tools as well" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        let calls: Vec<Vec<str>> = [["plan", "--help"], ["help", "plan"], ["engine", "list"], ["lang", "fmt"]]
+        for words in calls {
+            let args = to_bytes(words)
+            args.push(std.bytes.Bytes.from_vec([255]))
+            let outcome = capture(args)?
+            assert outcome == Outcome { status: 2, stdout: "", stderr: "error: usage: argument 3 is not valid UTF-8: `\u{fffd}`\n" }
+        }
+    }
+}
+
+test "engine without a command stays a question of Build" {
+    let calls: Vec<Vec<str>> = [["engine"], ["engine", "--json"], ["--json", "engine"], ["engine", "--project", "/work"], ["engine", "--changed", "a"], ["plan", "lang"], []]
+    for args in calls { assert tool_call(args).is_none() }
+}
+
+test "a command of another program names its place" {
+    let calls: Vec<(str, str)> = [
+        ("fork", "did you mean `sangulum engine fork`?"),
+        ("fmt", "did you mean `sangulum lang fmt`?"),
+        ("diff", "did you mean `sangulum lang diff` or `sangulum engine diff`?"),
+        ("build", "see `sangulum --help`"),
+    ]
+    for (name, hint) in calls {
+        let forms: Vec<Vec<str>> = [["--json", name.clone()], ["--json", "help", name.clone()], [name.clone(), "--help", "--json"]]
+        for args in forms { assert_usage(invoke(args)?, name, "unknown command `$name`, $hint") }
+    }
 }

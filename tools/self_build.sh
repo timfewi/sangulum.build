@@ -34,6 +34,7 @@ for program in "${programs[@]}"; do
     sha256sum "$stage3/$program" | sed "s| .*|  $program|"
 done
 printf '%s\n' "stage2 and stage3 are identical, and both ran every listed test"
+"$stage3/sangulum" engine --version
 
 mkdir -p build
 for program in "${programs[@]}"; do install -T -m 755 "$stage3/$program" "build/$program"; done

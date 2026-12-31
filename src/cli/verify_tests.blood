@@ -6,7 +6,7 @@ priv fn request(project: sangulum_build.verify.Project, args: Vec<str>) -> Outco
     needs { sangulum_build.workspace.Machine } fails { std.Malformed } {
     let whole = args.clone()
     whole.append_cloned(["--project", project.dir.clone()])
-    provide { std.sys.Env.Overlay(sangulum_build.verify.environment(project)?), std.sys.Stdio.Capture } {
+    provide { Refusing, std.sys.Env.Overlay(sangulum_build.verify.environment(project)?), std.sys.Stdio.Capture } {
         let status = execute(to_bytes(whole))
         Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
     }
@@ -20,9 +20,9 @@ test "verify checks the call, the manifest, the inputs, the sources, the target 
         let manifest = std.sys.Fs.read("${project.dir}/BUILD.sangulum")?
         std.sys.Fs.write("${project.dir}/BUILD.sangulum", std.bytes.of_str("{"))?
         std.sys.Fs.remove("${project.dir}/src/formatter.blood")?
-        assert request(project, ["verify"])?.stderr == "error: usage: operation `verify` needs TARGET\n"
+        assert request(project, ["verify"])?.stderr == "error: usage: `verify` needs TARGET, see `sangulum verify --help`\n"
         assert request(project, ["verify", "absent", "other"])?.stderr == "error: usage: unexpected operand `other`\n"
-        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: operation `verify` does not accept `--changed`\n"
+        assert request(project, ["verify", "absent", "--changed", "x"])?.stderr == "error: usage: `verify` does not accept `--changed`\n"
         let invalid = request(project, ["verify", "absent"])?
         assert invalid.stderr.starts_with("error: invalid_manifest: ") && !invalid.stderr.contains("formatter")
         std.sys.Fs.write("${project.dir}/BUILD.sangulum", manifest)?

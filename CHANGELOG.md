@@ -5,6 +5,20 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Added
+
+- `sangulum engine COMMAND` runs a command of the Engine and `sangulum lang COMMAND` one of `sangulum-lang`, so
+  one program reaches everything. Arguments, output and exit status pass through unchanged.
+- [Help](docs/cli.md) in groups with a page for each command, and `--version`. An unknown command names the
+  program that has it.
+
+### Changed
+
+- The program of the Engine is `sangulum-engine` since its version 0.1.1. Build also finds it beside `sangulum`
+  or on `PATH`, so `SANGULUM_ENGINE` is optional.
+- Messages about wrong usage say "command" instead of "operation" and name the page that helps. JSON keeps the
+  field `operation`.
+
 ## [0.0.10] - 2026-12-31
 
 ### Changed
