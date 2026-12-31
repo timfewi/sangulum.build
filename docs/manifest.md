@@ -257,6 +257,7 @@ in these points:
 | C sources | `native ["c"]` | Always | `native ["c"]` | Not available | Always, through a build script |
 | SQLite | Not available | `native ["sqlite3"]` | `native ["c", "sqlite3"]` | Not available | `native ["sqlite3"]` |
 | [Reuse](reuse.md#build-reuse) of builds | Single packages, also with C | Yes | Yes, also with C | Yes | Yes |
+| Unchanged tests start without a compiler | From Blood's object cache, without C | [Yes](reuse.md#compiled-tests) | From Go's cache | [Yes](reuse.md#compiled-tests) | From the compiled crates |
 | Compiler cache across requests | Blood's object cache, without C | `ccache` | Go's cache, and `ccache` for C | None | [Compiled crates](reuse.md#compiled-rust-crates), and `ccache` for C |
 
 ## Libraries and standalone tests

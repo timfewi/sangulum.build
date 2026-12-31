@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+### Changed
+
+- Unchanged tests in C, C++ and Java run again [without a compiler](docs/reuse.md#compiled-tests), as those in the other
+  languages do. Build keeps their programs under a key of all inputs and tools. Every test still runs on each request.
+- With tools of your own for C, C++ and Java, a directory in `SANGULUM_C_V1_PATH` needs `tar`, or nothing is reused. To
+  keep compiled tests, it has to be GNU `tar`.
+
 ## [0.0.24] - 2026-12-31
 
 ### Changed
@@ -195,12 +202,3 @@ User-visible changes appear here, newest first. For older entries, see
   no path stands in two places.
 - **Breaking:** `id`, `graph` and `add_dependency` of `sangulum-lang` take the path of the manifest
   instead of its text on stdin, because they also read its lists.
-
-## [0.0.4] - 2026-12-31
-
-### Added
-
-- `sangulum-lang diff OLD NEW` shows which declarations differ between two manifests, without
-  layout and order. It also names test files that no target runs any more.
-- `sangulum-lang owners FILE PATH` names the targets that declare a file, its role and every
-  place in the manifest. Both [print JSON](docs/language/WORKFLOW.md#compare-two-manifests) with `--json`.

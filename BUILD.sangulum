@@ -51,6 +51,7 @@ excluded [
     "src/cli/verify_engine_tests.blood",
     "src/execution/c_engine_tests.blood",
     "src/execution/native_engine_tests.blood",
+    "src/execution/programs_engine_tests.blood",
     "src/execution/go_engine_tests.blood",
     "src/execution/java_engine_tests.blood",
     "src/execution/jobs_engine_tests.blood",

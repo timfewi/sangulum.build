@@ -369,7 +369,14 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
     check_active(run)?
     let toolset = run.toolset(action.target)?
     let wait = jobs.is_empty_linear()
-    let reason = if action.kind == .Test { "tests_always_run" } else { "unverified_recipe" }
+    if action.kind == .Test {
+        let key: Option<Fingerprint> = .None
+        if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) { key = fingerprint(run, action, completed) }
+        let .Some(child) = launch(mut run, toolset, words, action.inputs, true, wait, action.id, key.clone())? else { return .Busy }
+        jobs.push_linear(Job { at, reason: "tests_always_run", child, key, lock: .None })
+        return .Started
+    }
+    let reason = "unverified_recipe"
     if fingerprint(run, action, completed) is .Some(value) {
         if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) {
             if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {
@@ -400,7 +407,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
         }
         reason = "unsupported_inputs"
     }
-    let .Some(child) = launch(mut run, toolset, words, action.inputs, action.kind == .Test, wait)? else { return .Busy }
+    let .Some(child) = launch(mut run, toolset, words, action.inputs, false, wait)? else { return .Busy }
     jobs.push_linear(Job { at, reason, child, key: .None, lock: .None })
     .Started
 }
@@ -412,6 +419,11 @@ pub fn Run.collect(run: Run, mut job: Job, action: sangulum_build.graph.Action, 
     let .Some(outcome) = poll_command(run, mut job.child, action.outputs, timeout_ns)? else { return .None }
     if outcome.exit_code == 0 && job.key is .Some(value) {
         check_active(run)?
+        if action.kind == .Test {
+            // Without them the next request compiles the tests again.
+            if outcome.programs is .Some(bytes) { let _ = remember(run.store, action.id, value, bytes.view_of()) ?? false }
+            return .Some(outcome)
+        }
         let bytes: [u8] = if action.outputs.is_empty() { [] } else { outcome.outputs[0].view_of() }
         if !(remember(run.store, action.id, value, bytes) ?? false) { job.reason = "not_stored" }
     }

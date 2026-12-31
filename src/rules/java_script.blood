@@ -12,8 +12,34 @@ namespace sangulum_build.rules
 ///
 /// Compiling this program takes longer than a small target. So it leaves its own classes in `SANGULUM_HELPERS` for the
 /// next command, as an archive with its digest beside it. The key stands for the tools and this script.
-pub const JAVA_SCRIPT: str = r##"set -eu
-work=$(mktemp -d)
+pub const JAVA_SCRIPT: str = "$PROGRAMS_SCRIPT$JAVA_MAIN"
+
+priv const JAVA_MAIN: str = r##"helper=
+case $SANGULUM_HELPERS in
+    # Java takes a colon as the end of a path.
+    "" | *:*) ;;
+    *) helper=$SANGULUM_HELPERS/$SANGULUM_HELPERS_KEY.jar ;;
+esac
+unset SANGULUM_HELPERS SANGULUM_HELPERS_KEY
+# The last of the lists has the tests, and the file has the class of each in the same order.
+run_tests() {
+    for list in own other resources others archives extras tests; do
+        while [ "$1" != -- ]; do shift; done
+        shift
+    done
+    for test; do
+        read -r name <&3 || { echo "error: no compiled class for $test" >&2; exit 1; }
+        code=0
+        java -ea -XX:-UsePerfData "-XX:ActiveProcessorCount=$SANGULUM_JOBS" "-Djava.io.tmpdir=$TMPDIR" \
+            -Djava.security.egd=file:/dev/urandom -cp "$programs/extras:$programs/program.jar" "$name" < /dev/null 3<&- >&2 || code=$?
+        report "$code" "$test"
+    done 3< "$programs/names"
+    exit "$failed"
+}
+if [ "$1" = test ]; then
+    case $work in *:*) echo 'error: the path of the state directory has a `:`, where Java would split it' >&2; exit 1 ;; esac
+    ! open_programs || run_tests "$@"
+fi
 cat > "$work/Build.java" << 'END'
 import com.sun.source.util.*;
 import java.io.*;
@@ -49,7 +75,7 @@ class Build {
     /** What an archive has of its own and what would no longer be true in another one. */
     static final Pattern DROPPED = Pattern.compile("(?i:META-INF/(MANIFEST\\.MF|INDEX\\.LIST|SIG-([^/.]*|[^/]*\\.[A-Z0-9]{1,3})|[^/]*\\.(SF|DSA|RSA|EC)))|(META-INF/versions/[0-9]+/)?module-info\\.class");
 
-    final Path classes, extras, joined, program, report;
+    final Path classes, joined, programs;
     /** The files from all archives one after another, so that only one archive is open at a time. */
     final RandomAccessFile spool;
     final List<String> own, other, resources, otherResources, archives, testResources, tests;
@@ -66,10 +92,8 @@ class Build {
 
     Build(Path work, List<List<String>> lists) throws IOException {
         classes = Files.createDirectory(work.resolve("classes"));
-        extras = Files.createDirectory(work.resolve("extras"));
         joined = work.resolve("archives.jar");
-        program = work.resolve("program.jar");
-        report = work.resolve("report");
+        programs = work.resolve("programs");
         spool = new RandomAccessFile(work.resolve("spool").toFile(), "rw");
         own = lists.get(1);
         other = lists.get(2);
@@ -80,7 +104,7 @@ class Build {
         tests = lists.get(7);
     }
 
-    public static void main(String[] words) throws IOException, InterruptedException {
+    public static void main(String[] words) throws IOException {
         var lists = new ArrayList<List<String>>(List.of(new ArrayList<>()));
         for (var word : words) {
             if (word.equals("--")) lists.add(new ArrayList<>()); else lists.get(lists.size() - 1).add(word);
@@ -127,7 +151,7 @@ class Build {
         }
     }
 
-    int run(String mode, String output, String entry) throws IOException, InterruptedException {
+    int run(String mode, String output, String entry) throws IOException {
         for (var archive : archives) merge(archive);
         // The compiler gets nothing that the output lacks, such as a file that an archive refers to with `Class-Path`.
         // It opens no archive that has `.` or `..` in a path, and it finds a class behind `/`, which Java does not.
@@ -151,7 +175,7 @@ class Build {
         switch (mode) {
             case "program" -> pack(Path.of(output), directories, items, manifest, main, Deflater.DEFAULT_COMPRESSION);
             case "library" -> pack(Path.of(output), Set.of(), kept, manifest, null, Deflater.DEFAULT_COMPRESSION);
-            case "test" -> { return test(manifest, main); }
+            case "test" -> prepareTests(manifest, main);
         }
         return 0;
     }
@@ -352,8 +376,9 @@ class Build {
         zip.closeEntry();
     }
 
-    /** Each test is a program of its own. One line for each that ended goes to the report. */
-    int test(Item manifest, String main) throws IOException, InterruptedException {
+    /** Each test is a program of its own. The script starts them with what this leaves in `programs`. */
+    void prepareTests(Item manifest, String main) throws IOException {
+        var extras = Files.createDirectory(programs.resolve("extras"));
         // They come before the program, so that a test can have a resource of its own in place of one of the program.
         var found = new TreeMap<String, Item>();
         for (var file : testResources) add(found, resourceName(file), new Item(file, () -> Files.readAllBytes(Path.of(file))));
@@ -372,46 +397,26 @@ class Build {
             Files.write(target, item.getValue().content().read());
         }
         // The tests find the same as the program will.
-        pack(program, directories, items, manifest, main, Deflater.NO_COMPRESSION);
-        var path = extras + File.pathSeparator + program;
-        if (path.indexOf(File.pathSeparator) != path.lastIndexOf(File.pathSeparator)) {
-            throw new Refused("the path of the state directory has a `" + File.pathSeparator + "`, where Java would split it");
-        }
+        pack(programs.resolve("program.jar"), directories, items, manifest, main, Deflater.NO_COMPRESSION);
         var names = new ArrayList<String>();
-        for (var test : tests) names.add(startedClass(test));
-        var status = 0;
-        for (int i = 0; i < tests.size(); i++) {
-            var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            // With dots, Java would take the class `java` in the package `demo` for a source `demo.java`.
-            var name = names.get(i).replace('.', '/');
-            var code = new ProcessBuilder(java, "-ea", "-XX:-UsePerfData", "-XX:ActiveProcessorCount=" + System.getenv("SANGULUM_JOBS"),
-                "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), "-Djava.security.egd=file:/dev/urandom",
-                "-cp", path, name).inheritIO().start().waitFor();
-            Files.writeString(report, "sangulum-test " + code + " " + tests.get(i) + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            if (code != 0) status = 1;
-        }
-        return status;
+        // With dots, Java would take the class `java` in the package `demo` for a source `demo.java`.
+        for (var test : tests) names.add(startedClass(test).replace('.', '/'));
+        Files.write(programs.resolve("names"), names);
     }
 }
 END
-helper=
-case $SANGULUM_HELPERS in
-    # Java takes a colon as the end of a path.
-    "" | *:*) ;;
-    *) helper=$SANGULUM_HELPERS/$SANGULUM_HELPERS_KEY.jar ;;
-esac
-unset SANGULUM_HELPERS SANGULUM_HELPERS_KEY
-if [ -f "$helper" ] && [ -f "$helper.sum" ] && found=$(sha256sum < "$helper") && kept=$(cat "$helper.sum") && [ "$found" = "$kept" ]; then
+mode=$1
+if [ -f "$helper" ] && [ -f "$helper.sum" ] && found=$(sha256sum < "$helper") && sum=$(cat "$helper.sum") && [ "$found" = "$sum" ]; then
     set -- -cp "$helper" Build "$work" "$@"
 else
     set -- "-Dsangulum.helper=$helper" -cp "$work/none" "$work/Build.java" "$work" "$@"
 fi
-code=0
-java -XX:-UsePerfData "-XX:ActiveProcessorCount=$SANGULUM_JOBS" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
-    "-Djava.io.tmpdir=$TMPDIR" -Djava.security.egd=file:/dev/urandom "$@" < /dev/null >&2 || code=$?
-[ ! -f "$work/report" ] || cat "$work/report"
-exit "$code"
+$guard java -XX:-UsePerfData "-XX:ActiveProcessorCount=$SANGULUM_JOBS" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
+    "-Djava.io.tmpdir=$TMPDIR" -Djava.security.egd=file:/dev/urandom "$@" < /dev/null >&2
+[ "$mode" = test ] || exit 0
+keep_programs
+run_tests "$@"
 "##
 
 /// What the script starts. A machine without `javac` has no compiler as a library either.
-pub const JAVA_TOOLS: [str; 6] = ["cat", "java", "javac", "mktemp", "sh", "sha256sum"]
+pub const JAVA_TOOLS: [str; 10] = ["cat", "java", "javac", "mkdir", "mktemp", "mv", "rm", "sh", "sha256sum", "tar"]

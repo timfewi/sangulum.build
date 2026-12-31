@@ -49,6 +49,8 @@ pub struct Outcome {
     pub stderr: std.bytes.Bytes,
     /// The bytes of each declared output, in the order of the declaration.
     pub outputs: Vec<std.bytes.Bytes>,
+    /// What a successful test has compiled and leaves to the next request.
+    pub programs: Option<std.bytes.Bytes> = .None,
 }
 
 /// A run directory of this program that no other process of it uses, as long as `owner` is open and locked.
@@ -154,6 +156,8 @@ priv linear struct Command {
     slot: std.os.Fd,
     branch: sangulum_build.engine.Tree,
     exec: sangulum_build.engine.Execution,
+    /// Where the command leaves the compiled programs of its tests, or nothing if it got them or must not keep them.
+    programs: str,
 }
 
 priv fn stop_command(move command: Command) needs { std.sys.Process, std.sys.Fs } {
@@ -162,7 +166,8 @@ priv fn stop_command(move command: Command) needs { std.sys.Process, std.sys.Fs 
     std.sys.Fs.close_quiet(move slot)
 }
 
-priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: Vec<str>, inputs: Vec<str>, is_test: bool, wait: bool) -> Option<Command>
+priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: Vec<str>, inputs: Vec<str>, is_test: bool, wait: bool,
+    id: str = "", key: Option<Fingerprint> = .None) -> Option<Command>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let .Some(slot) = reserve(run, slots(run.budget), wait)? else { return .None }
@@ -178,8 +183,16 @@ priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: 
     words.append_cloned(command)
     run.claim.prove()?
     stage(branch.workspace, run.files, inputs) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)), _ => ? }
+    let programs = ""
+    if key is .Some(value) {
+        programs = std.path.join(branch.variable("TMPDIR")?, sangulum_build.rules.KEPT_PROGRAMS)
+        if (find_build(run.store, id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { bytes, .. } {
+            write_copy(programs, bytes.view_of(), false) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)) }
+            programs = ""
+        }
+    }
     let exec = run.client.start_exec(branch, words) { run.claim.is_held() }?
-    .Some(Command { slot, branch, exec })
+    .Some(Command { slot, branch, exec, programs })
 }
 
 /// A successful command must have written every output. Its result stands
@@ -198,6 +211,7 @@ priv fn poll_command(run: Run, mut command: Command, outputs: Vec<str>, timeout_
         }
         if outcome.exit_code == 0 {
             for output in outputs { outcome.outputs.push(read_output(branch.workspace, output)?) }
+            if !command.programs.is_empty() { outcome.programs = (try std.sys.Fs.read_regular_bounded_nofollow(command.programs, MAX_FILE_BYTES)).ok() }
         }
         // This also proves that the logs and outputs were read from the run.
         run.client.drop(branch) { run.claim.is_held() } catch {
