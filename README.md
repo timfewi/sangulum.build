@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.0.25 is still in development and has not reached alpha.**
+> **0.0.26 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -72,7 +72,7 @@ nix develop
 just build
 ```
 
-The development shell puts `build/` on `PATH` and provides Blood 0.0.26,
+The development shell puts `build/` on `PATH` and provides Blood 0.0.30,
 Clang 23.1.7, Go 1.27.5, OpenJDK 25.0.5.1, Rust 1.100.1 and [Sangulum Engine](https://github.com/timfewi/sangulum.engine).
 `sangulum` is the command for everything. `sangulum --help` lists what it can do, `sangulum engine` reaches
 the Engine and `sangulum lang` the tools for manifests.
@@ -193,5 +193,5 @@ Copyright 2026 Tim Witter
 Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE)
 for attributions. The bundled
 [Blood skill](.agents/skills/blood/SKILL.md) comes from
-[anomalyco/blood](https://github.com/anomalyco/blood/tree/v0.0.26/skills/blood)
+[anomalyco/blood](https://github.com/anomalyco/blood/tree/v0.0.30/skills/blood)
 under the [MIT license](.agents/skills/BLOOD-LICENSE.txt).

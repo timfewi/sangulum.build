@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.26] - 2027-01-01
+
+### Changed
+
+- Build and its `blood` cache now use Blood 0.0.30.
+
 ## [0.0.25] - 2026-12-31
 
 ### Changed
@@ -188,19 +194,3 @@ User-visible changes appear here, newest first. For older entries, see
   the manifest that needs the entry and [prints the new text](docs/language/WORKFLOW.md#edit-a-manifest) as JSON.
 - `sangulum-lang merge` judges branches that add inputs. Before, the first new file made the
   answer inconclusive.
-
-## [0.0.5] - 2026-12-31
-
-### Added
-
-- `list "src/queue.files"` in `inputs` stands for every file that a [file list](docs/manifest.md#tests-and-file-lists)
-  names. A list lies beside its files, so an edit in one directory leaves the manifest and the other
-  lists alone. It works for every language, and all checks see the same targets as without it.
-- `plan --json` names in `manifests` every file that declares the targets.
-
-### Changed
-
-- **Breaking:** The field `tests` is gone. Write `test` before the file in `inputs`, so that
-  no path stands in two places.
-- **Breaking:** `id`, `graph` and `add_dependency` of `sangulum-lang` take the path of the manifest
-  instead of its text on stdin, because they also read its lists.

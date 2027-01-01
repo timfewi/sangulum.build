@@ -212,14 +212,14 @@ test "reuse refuses index links and pipes and preserves the file outside the sto
 
 test "reuse declines unknown package inputs and native or generated dependencies" {
     let item = example()
-    let manifest = "Package { name: \"app\" toolchain: \"0.0.26\" src: \"src\" caps: [.Env, .Stdio] }"
+    let manifest = "Package { name: \"app\" toolchain: \"0.0.30\" src: \"src\" caps: [.Env, .Stdio] }"
     let lock = "Lock { deps: [] }"
     item.files.insert("package.blood", std.bytes.Bytes.from_vec(std.bytes.of_str(manifest)))
     item.files.insert("package.lock", std.bytes.Bytes.from_vec(std.bytes.of_str(lock)))
     assert closed_inputs(sangulum_build.manifest.Toolset { rule: .BloodProgram }, item.action, item.files)
     for (path, text) in [
         ("package.lock", "Lock { deps: [unknown] }"),
-        ("package.blood", manifest.replace("0.0.26", "0.0.25")),
+        ("package.blood", manifest.replace("0.0.30", "0.0.26")),
         ("package.blood", manifest.replace("src:", "deps: [other] src:")),
         ("src/lib.blood", "@bad service Native {}"), ("src/app.blood", "@embed(\"../other\")"),
     ] {
@@ -270,7 +270,7 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     let item = example()
     let package = r#"Package {
         name: "tool"
-        toolchain: "0.0.26"
+        toolchain: "0.0.30"
         src: "src"
         entry: "tool.main"
         caps: [.Clock, .Env, .Fs, .Process, .Stdio]
@@ -288,7 +288,7 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     let .Some(after) = fingerprint_of(item) else { assert false; return }
     assert difference(after, before) == .Some("inputs")
     for invalid in [package.replace("symbols: []", "common: Link {}"), package.replace("symbols: []", "symbols: [] linux: Link { libs: [\"z\"] }"),
-        package.replace("src: \"src\"", "src: \"fixtures\""), package.replace("src: \"src\"", ""), package.replace("0.0.26", "0.0.25"),
+        package.replace("src: \"src\"", "src: \"fixtures\""), package.replace("src: \"src\"", ""), package.replace("0.0.30", "0.0.26"),
         package.replace("caps:", "deps: [] caps:"), package.replace("caps: [", "caps: "), package.replace("\"tool.main\"", "\"tool"), package.replace("Package", "Workspace"),
         package.replace("name: \"tool\"", "name: \"to\\\"ol\""), package.replace("symbols: []", "symbols: [.]"), package.replace(".Clock", "\"Clock\""), package.replace(".Clock", "."), package.replace(".Clock", "...."), package.replace(".Clock", ".Clo.ck"), package.replace(".Clock", "Clock"),
         "$package }", "", "Package {", "Package {}"] {
@@ -296,7 +296,7 @@ test "a pinned program with an entry, empty symbol grant and nested test data ha
     }
     for valid in [package.replace("symbols: []", "symbols: [\"alarm\", \"tool_*\", \"@indirect\"]"), package.replace("symbols: []", ""),
         package.replace("toolchain:", "version: \"1.2.3\", // deps: []\ntoolchain:"), package.replace(".Stdio]", ".Stdio, .Random, .Net,]\n test_caps: []"),
-        package.replace("toolchain: \"0.0.26\"", "")] {
+        package.replace("toolchain: \"0.0.30\"", "")] {
         assert standalone(valid)
     }
     assert closed_source("@derive(std.Json)\n@std.Json(omit_empty)\n@timeout(ms: 100)\nlet sample = \"extern @embed(\\\"x\\\")\"")
