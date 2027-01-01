@@ -99,7 +99,7 @@ these holds:
 - It has `native ["c"]`. Then it can only read what the key covers, as described below, so the package may have
   C sources, compiler flags and any other field. If `package.blood` names an absolute path, the target is always
   built again.
-- It is a single package for Blood 0.0.26 with an empty lock and `src: "src"`, such as
+- It is a single package for Blood 0.0.30 with an empty lock and `src: "src"`, such as
   [Diamond](../fixtures/diamond/package.blood). Its file has no other fields than `name`, `version`, `toolchain`,
   `src`, `entry`, `caps`, `test_caps` and an `ffi` with `symbols` alone. Files in sibling directories, including
   nested test fixtures, count for the key, and so do sources and module files of other languages that a dependency

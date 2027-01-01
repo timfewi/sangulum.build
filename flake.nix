@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
     sangulum-engine = {
-      url = "github:timfewi/sangulum.engine/c0d4eb42ef4f8d188c59e3fdf81f01294aac9285";
+      url = "github:timfewi/sangulum.engine/7214cb32f0c319319dd31c8f5b7d5455c6a6830b";
       flake = false;
     };
   };
@@ -23,13 +23,13 @@
       releases = {
         x86_64-linux = {
           arch = "x86_64";
-          blood = "sha256-SNhVlUCDERKuNdVpnbmQ7sUXZWbu6OOsKVBf005iweY=";
+          blood = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
           biomeArch = "x64";
           biome = "sha256-0o8cRnZVseHdCpDjRZ1vlUxQqen0Y4OAQv2C3bLe5AA=";
         };
         aarch64-linux = {
           arch = "arm64";
-          blood = "sha256-Xft1E8lRuAaqMsr2wr/t79B+UJVxY0Yk9fJwYq0hmHA=";
+          blood = "sha256-23VckSod5UFSuhy3vrzAz3JmNWQW308p5lDfO66Wo4c=";
           biomeArch = "arm64";
           biome = "sha256-L6joUECIdM3AEwL0nVlRJzvgdlIeTV4IcqyNRVv5xwM=";
         };
@@ -41,7 +41,7 @@
         pkgs: release:
         pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
           pname = "blood";
-          version = "0.0.26";
+          version = "0.0.30";
           src = pkgs.fetchurl {
             url = "https://github.com/anomalyco/blood/releases/download/v${finalAttrs.version}/blood-${finalAttrs.version}-linux-${release.arch}.tar.gz";
             hash = release.blood;

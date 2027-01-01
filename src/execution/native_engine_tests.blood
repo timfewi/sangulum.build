@@ -211,7 +211,7 @@ test "Go compiles C without SQLite even if the shared caches cannot be used" {
 priv fn create_native_blood(project: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     sangulum_build.workspace.write(project, "package.blood", r#"Package {
     name: "answer"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     src: "src"
     ffi: Ffi {
         symbols: ["answer_value"]

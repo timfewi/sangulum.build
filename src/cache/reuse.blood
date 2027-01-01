@@ -111,7 +111,7 @@ priv fn standalone(text: str) -> bool {
         let value = at + 2
         let end = match words[at] {
             "name" | "version" | "entry" => if words[value].starts_with("\"") { value + 1 } else { return false },
-            "toolchain" => if words[value] == "\"0.0.26\"" { value + 1 } else { return false },
+            "toolchain" => if words[value] == "\"0.0.30\"" { value + 1 } else { return false },
             "src" => {
                 if words[value] != "\"src\"" { return false }
                 has_root = true

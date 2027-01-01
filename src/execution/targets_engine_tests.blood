@@ -117,7 +117,7 @@ test "an exported Blood library yields a non-executable archive with no test or 
         let home = temp.join("state")?
         sangulum_build.workspace.write(project, "package.blood", r#"Package {
     name: "sample"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     src: "src"
     caps: []
     ffi: Ffi { symbols: ["answer"] }

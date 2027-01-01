@@ -1,6 +1,6 @@
 Package {
     name: "sangulum_build"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     src: "src"
     entry: "sangulum_build.main"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
