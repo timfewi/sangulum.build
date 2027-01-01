@@ -8,8 +8,7 @@ Sangulum Build. The checks of agent edits remain experimental.
 
 - Test larger graphs and measure when replaying a complete certificate
   becomes too expensive.
-- Expand the one-task pilot with independent examples and repeated runs.
-  Investigate the false acceptances recorded in the [pilot](WORKFLOW.md#diamond-comparison).
+- Compare agent edits on independent tasks with repeated runs.
 - Specify how future syntax and certificate versions remain readable.
   Keep both experimental until compatibility tests exist.
 
@@ -64,9 +63,8 @@ expressions stay out of it.
 **Exit.** Equivalent JSON and language inputs yielded the same action plans before
 the JSON manifest was removed. Parsing a formatted file preserves meaning and comments,
 and formatting twice yields identical bytes. Malformed input reports a stable error
-with line and column. In the [pilot](WORKFLOW.md#diamond-comparison), models made more
-mistakes when they edited the text directly than with the typed operation, so agents
-should use [`add_dependency` and `add_input`](WORKFLOW.md#edit-a-manifest).
+with line and column. Use [`add_dependency` and `add_input`](WORKFLOW.md#edit-a-manifest)
+for structured edits.
 
 ## S4 Recheck concurrent edits
 
@@ -96,8 +94,6 @@ record. The report distinguishes all four. An isolated directory alone
 cannot substantiate a network or process isolation claim.
 
 ## S6 Measure the agent workflow
-
-**Pilot complete.** The [24 runs](../../benchmarks/diamond.json) compare one synthetic task on three models. See the [protocol and findings](WORKFLOW.md#diamond-comparison). A broader comparison remains open.
 
 Use identical tasks, models, tool access, budgets and source revisions.
 Compare direct edits of the text with typed edits.

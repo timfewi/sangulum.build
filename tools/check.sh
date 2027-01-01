@@ -25,7 +25,7 @@ blood --frozen check
 blood --frozen lint
 blood --frozen build sangulum_build.main -o "$planner"
 blood --frozen build sangulum_build.lang.main -o "$language"
-biome format biome.json examples benchmarks/diamond.json
+biome format biome.json examples
 
 echo "== manifests"
 tools/lists.sh > "$programs/lists"
@@ -39,11 +39,9 @@ plan=$("$planner" plan sangulum-lang --json)
 files=$(python3 -B tools/check_report.py plan sangulum sangulum-lang <<< "$plan")
 mapfile -t tests <<< "$files"
 (umask 077 && BLOOD_NO_VERDICT_CACHE=1 blood --frozen test "${tests[@]}")
-python3 -B tools/test_benchmark.py
 python3 -B tools/test_check_report.py
 python3 -B tools/test_lists.py
 SANGULUM_PROGRAMS=$programs python3 -B tools/test_evidence.py Plans
-python3 -B tools/benchmark.py summary > /dev/null
 
 echo "== command line"
 version=$("$planner" --version)

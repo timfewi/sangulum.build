@@ -1,4 +1,0 @@
-[
-  { "changed": ["src/formatter.blood"], "allowed_targets": ["formatter"] },
-  { "changed": [], "allowed_targets": [] }
-]

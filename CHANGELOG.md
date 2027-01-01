@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.0.27] - 2027-01-01
+
+### Removed
+
+- Removed the archived Diamond agent benchmark and its scoring tools. The current example remains in [fixtures/diamond](fixtures/diamond).
+
 ## [0.0.26] - 2027-01-01
 
 ### Changed

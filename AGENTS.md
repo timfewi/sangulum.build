@@ -27,8 +27,7 @@ build itself. Keep the package and
   that a caller needs to recover. The formatter must keep every comment.
 - `src/proof/` must stay without effects and independent of the planner's
   traversal. For `impact`, `merge` and `verify` only exit code 0 allows a claim.
-- Keep `benchmarks/recorded/` and the recorded answers byte for byte. Never
-  execute model output. Collecting answers consumes quota and needs approval.
+- Never execute model output. Collecting answers consumes quota and needs approval.
 - Keep credentials, personal paths, local plans and generated state out of
   commits, fixtures and diagnostic examples. Use temporary directories for
   tests. Never run cleanup against a contributor's working directory.
