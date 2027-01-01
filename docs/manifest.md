@@ -30,12 +30,12 @@ A file holds one or more targets. Each field can appear at most once.
 
 | Field     | Value |
 | --------- | ----- |
-| `rule`    | A [language](#languages), `blood`, `c`, `cpp`, `go`, `java` or `rust`, followed by `-program`, `-library` or `-test`. See [rules](#rules). |
-| `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go and Java. |
+| `rule`    | A [language](#languages), `blood`, `c`, `cpp`, `go`, `java` or `rust`, followed by `-program`, `-library` or `-test`. [Nix flakes](#nix-flakes) use `nix-build` and `nix-check`. |
+| `profile` | Optional `dev` or `release` for a [build](#profile) with an output, except in Go, Java and Nix. |
 | `native`  | Optional. What the target uses from C, `c` and `sqlite3`. See [native code](#native-code). |
-| `entry`   | A Blood main function, the C or C++ source with `main`, a local Go package, the source of a Java main class or the root source of a Rust crate. Omit for standalone tests and for libraries, except in Go and Rust. |
+| `entry`   | A Blood main function, the C or C++ source with `main`, a local Go package, a Java main class source, a Rust crate root or a Nix flake attribute. Both Nix rules require it. Other standalone tests omit it, as do libraries outside Go and Rust. |
 | `inputs`  | The target's own files, including package files. [`test`](#tests-and-file-lists) stands before a file whose tests the target runs. |
-| `outputs` | One executable for a program, one archive for a library, which only Go requires. A Rust library can also be a shared one. Omit or use `[]` for tests. |
+| `outputs` | One executable for a program, one archive for a library, which only Go requires. A Rust library can also be a shared one. Omit or use `[]` for tests and Nix rules. |
 | `needs`   | Direct dependencies, possibly `[]`. |
 
 The order of targets, fields and list entries has no meaning. No list may name the
@@ -51,7 +51,7 @@ An entry of `inputs` is one of these:
 | Entry | Meaning |
 | ----- | ------- |
 | `"src/queue.blood"` | A file that the commands of the target can read. |
-| `test "src/queue_tests.blood"` | The same, and the target runs its tests. A program and a test target need at least one. |
+| `test "src/queue_tests.blood"` | The same, and the target runs its tests. Rules ending in `-program` or `-test` require at least one. [Nix](#nix-flakes) uses this marker for package rebuilds. |
 | `list "src/queue.files"` | Every file that this list names. |
 
 A list is a file of its own, whose name ends with `.files`. It keeps the names of the sources
@@ -135,6 +135,7 @@ excluded ["store_manual_test.go", "tools"]
 - An entry is a file or a directory with everything below it, including files that are
   added later. It must not be an input, lie below one or hold one. It need not exist,
   so that it can name generated files.
+- Nix rules check `.nix` files and `flake.lock`. List scripts, templates and other data read by the flake as inputs too.
 - Blood rules check `.blood` files, Go rules `.go` files, Java rules `.java` files and Rust rules `.rs` files. Except in Rust, targets with
   [`native ["c"]`](#native-code) also check what Go's build package hands to a C compiler:
   C (`.c`, `.h`), C++ (`.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`), Objective-C (`.m`), Fortran
@@ -240,11 +241,58 @@ A rule ending with `-program` builds one executable and runs the tests of the ta
 `-library` checks or archives sources for other targets, and one ending with `-test` only runs tests. The
 rest depends on the [language](#languages).
 
+## Nix flakes
+
+The [flake example](../examples/flake) builds a package and checks its contents.
+
+```sangulum
+target greeting {
+    rule "nix-check"
+    entry "checks.x86_64-linux.greeting"
+    inputs [list "flake.files"]
+    needs [message]
+}
+
+target message {
+    rule "nix-build"
+    entry "packages.x86_64-linux.default"
+    inputs [list "flake.files", "message.txt"]
+    needs []
+}
+```
+
+Both targets declare the root `flake.nix` and `flake.lock` through [one list](../examples/flake/flake.files).
+The check also receives `message.txt` from its dependency. A check used as a dependency passes on
+its verdict and keeps its inputs private.
+
+```console
+$ sangulum plan greeting --project examples/flake
+message:build
+greeting:build
+greeting:test
+```
+
+- `nix-build` takes `packages.SYSTEM.NAME`. Change `source "flake.nix"` to `test "flake.nix"`
+  in the list to request a reproducibility test of the package as well. A package without
+  that marker has no direct test for [agent requests](cli.md#agent).
+- `nix-check` takes `checks.SYSTEM.NAME` and always runs the reproducibility test.
+- For both rules, each part follows the [target name](#names-and-paths) rules, without dots.
+  Only the staged local flake can be selected. Specify other inputs as sources.
+- The staged flake has no Git metadata. Its `lastModified` is fixed at 1, the Nix store
+  timestamp, so a new staging directory cannot change the derivation between actions.
+- Leave out `native`, `profile` and `outputs`. Nix owns the tools and store paths.
+  Verification runs `nix build` with `--no-link`, disabled lock updates and no registry lookup.
+  Provision the locked inputs and build dependencies first. The command uses `--offline`,
+  which disables substituters. It does not isolate a project from the network.
+- A test runs `nix build --rebuild` after the build succeeds. Nix compares the freshly built
+  output with the store result. Keep timestamps and run-specific logs out of check outputs.
+  The [report](cli.md#verify-json) counts one derivation comparison. It cannot count tests
+  inside a derivation or guarantee that its dependencies ran again.
+
 ## Languages
 
-The fields, the graph, the checks for undeclared sources, the isolation of commands, the
-proof of fresh tests and the reports are the same for every language. The languages differ
-in these points:
+The compiler rules share the graph, source checks and reports with [Nix](#nix-flakes).
+Their inputs and test selections differ as follows.
 
 | | Blood | C and C++ | Go | Java | Rust |
 | --- | --- | --- | --- | --- | --- |

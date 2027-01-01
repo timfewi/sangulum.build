@@ -82,7 +82,7 @@ priv fn agent(request: Request) -> Answer
     for at in selection.affected.to_vec() {
         let target = graph.manifest.targets[at]
         names.push(target.name.clone())
-        if target.tests.is_empty() { missing.push(target.name.clone()) }
+        if !target.has_tests() { missing.push(target.name.clone()) }
     }
     let explanations = explain_change(graph, paths, selection, names, change.max_bytes)?
     let plan: Vec<sangulum_build.graph.Action> = []

@@ -307,8 +307,9 @@ $ sangulum plan parser --project fixtures/diamond --json
 | `command` | The program and its arguments, one entry each. Run it without a shell.               |
 | `native`  | What the command uses from [C](manifest.md#native-code). Absent if the target declares nothing. |
 
-A build or a standalone test needs every action of each direct dependency.
-An attached test can run independently. It compiles the sources in its
+A build or a standalone compiler test needs every action of each direct dependency.
+Each [Nix rebuild](manifest.md#nix-flakes) waits for its own build.
+Other attached tests can run independently. Each compiles the sources in its
 `inputs` itself and can still produce evidence when another action fails.
 
 An action comes after everything that it needs. Whenever several could come next,
@@ -581,6 +582,7 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 | `BLOOD_CC`                    | Absolute path to Clang for Blood                                                                         |
 | `SANGULUM_BLOOD_V1_PATH`      | Colon-separated absolute directories for Blood, Clang, Bash, Git and standard Unix tools including `env` |
 | `SANGULUM_GO_V1_PATH`         | Colon-separated absolute directories for Go and `env`                                                    |
+| `SANGULUM_NIX_V1_PATH`        | Colon-separated absolute directories for Nix with flakes, Git and `env`. A working Nix store is required. |
 | `SANGULUM_JAVA_V1_PATH`       | Colon-separated absolute directories for `java` and `javac` of a JDK, version 17 or later                |
 | `SANGULUM_RUST_V1_PATH`       | Like this for `cargo` and `rustc`, not the ones of `rustup`, and for `find`, `xargs`, `grep` and `sed`   |
 | `SANGULUM_C_V1_PATH`          | For C, C++, Java, Rust and `native`, directories with `sh`, `env`, `ar`, GNU `tar`, coreutils, `setpriv` |
@@ -651,6 +653,7 @@ output, verify the same inputs again with a fresh name.
 | `reason`    | The stable reason code described below.                                                                                                           |
 | `exit_code` | Command status, or `null` if reused, joined or skipped.                                                                                           |
 | `tests`     | Test actions include `executed`, `passed`, `failed` and `cached` counts, or `null` if no counts could be verified. Build actions omit this field. |
+| `nix`       | Successful Nix actions include `drvPath` and the named `outputs` in the Nix store. One matching `--rebuild` counts as one test. |
 
 Only a successful request includes `artifacts`, sorted by `path`. Each entry
 contains the relative output `path` and a lowercase hexadecimal `sha256`.
@@ -658,6 +661,7 @@ contains the relative output `path` and a lowercase hexadecimal `sha256`.
 | Reason                                                                                                                                       | Meaning                                                                                       |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `cache_hit`                                                                                                                                  | The record matched and the object passed its integrity check.                                 |
+| `nix_store` | Sangulum ran Nix. The store may have supplied an existing output. |
 | `shared_build`                                                                                                                               | Another request provided a verified build after the initial miss.                             |
 | `not_indexed`                                                                                                                                | No previous record was found for this build ID.                                               |
 | `version_changed`, `inputs_changed`, `dependencies_changed`, `tools_changed`, `arguments_changed`, `platform_changed`, `environment_changed` | The first differing part of the build fingerprint, in comparison order.                       |
@@ -691,6 +695,7 @@ If stdout cannot take the object, for example on a full disk, the status is 1 fo
 | `check_failed` | Read the first action that failed and its output on stderr. The object also has the [report](#verify-json). |
 | `tests_unproved` | The test command ended well, but its report does not prove that every test ran afresh. The message names what is missing, for example any test in a file with the word [`test`](manifest.md#tests-and-file-lists). |
 | `output_failed` | Free the place or take another name for [`--keep-outputs`](#keeping-executables). |
+| `invalid_nix_result` | The build succeeded without one derivation and its named store outputs. Check the flake attribute and the Nix JSON report. |
 | `cleanup_failed` | The workspace of a run could not be removed. The message names it. If it says that a later request removes it, there is nothing to do. Otherwise look at the directory yourself. |
 | `missing_commit` | `verify` starts each command from a copy of the commit that `HEAD` names, and `--since` needs it too. The message names the commands of Git that create one. Let Git ignore files that do not belong into it first. If there is a repository that Git does not open, its message on stderr says why. |
 | `engine_unavailable`, `engine_invalid_response`, `engine_unsupported` | Install the [Engine](#engine) that belongs to this version. |

@@ -329,6 +329,7 @@ priv fn closed_go_inputs(inputs: Vec<str>) -> bool {
 /// Their reads are restricted instead. What such code still learns about the host is up to `asks_host`.
 priv fn closed_inputs(toolset: sangulum_build.manifest.Toolset, action: sangulum_build.graph.Action, files: Map<str, std.bytes.Bytes>) -> bool {
     match toolset.rule {
+        .Nix => false,
         .BloodProgram => toolset.native.c || closed_blood_inputs(toolset, action, files),
         .CProgram | .CppProgram | .JavaProgram | .RustProgram => true,
         .GoProgram => if toolset.native.c { action.inputs.contains("go.mod") } else { closed_go_inputs(action.inputs) },
@@ -376,7 +377,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
         jobs.push_linear(Job { at, reason: "tests_always_run", child, key, lock: .None })
         return .Started
     }
-    let reason = "unverified_recipe"
+    let reason = if toolset.rule == .Nix { "nix_store" } else { "unverified_recipe" }
     if fingerprint(run, action, completed) is .Some(value) {
         if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) {
             if (find_build(run.store, action.id, value) ?? Lookup.Miss("cache_unavailable")) is .Hit { digest, bytes } {

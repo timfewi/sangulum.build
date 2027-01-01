@@ -84,7 +84,7 @@ pub enum Role {
 }
 
 pub fn role(rule: str) -> Role {
-    if rule.ends_with("-test") { return .Test }
+    if rule.ends_with("-test") || rule == "nix-check" { return .Test }
     if rule.ends_with("-library") { return .Library }
     .Program
 }
@@ -269,9 +269,10 @@ priv fn finish(r: Reader, name: Text, move draft: Draft, move trailing: Vec<str>
     let rule = rule ?? fail missing(r, name, "rule")
     let shape = role(rule.value)
     let source_library = rule.value is "blood-library" | "c-library" | "cpp-library" | "java-library" | "rust-library"
-    if entry.is_none() && shape != .Test && (!source_library || rule.value == "rust-library") { fail missing(r, name, "entry") }
+    let flake = rule.value is "nix-build" | "nix-check"
+    if entry.is_none() && (flake || shape != .Test && (!source_library || rule.value == "rust-library")) { fail missing(r, name, "entry") }
     let inputs = inputs ?? fail missing(r, name, "inputs")
-    if outputs.is_none() && shape != .Test && !source_library { fail missing(r, name, "outputs") }
+    if outputs.is_none() && shape != .Test && !source_library && !flake { fail missing(r, name, "outputs") }
     let omitted = List { present: false, items: [], comments: [], trailing: [], start: name.start, tail: name.end }
     Declaration {
         name: name.clone(), rule, profile, native: native ?? omitted.clone(), entry, inputs,

@@ -30,6 +30,13 @@
         "needs": {"$ref": "#/$defs/names"}, "inputs": {"$ref": "#/$defs/names"}, "outputs": {"$ref": "#/$defs/names"},
         "command": {"$ref": "#/$defs/names"}, "native": {"$ref": "#/$defs/names"},
         "decision": {"enum": ["executed", "reused", "joined", "failed", "skipped"]},
+        "nix": {
+          "type": "object", "required": ["drvPath", "outputs"],
+          "properties": {
+            "drvPath": {"type": "string", "pattern": "^/nix/store/[^/]+\\.drv$"},
+            "outputs": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string", "pattern": "^/nix/store/[^/]+$"}}
+          }
+        },
         "reason": {"type": "string"}, "exit_code": {"type": ["integer", "null"]},
         "tests": {
           "type": ["object", "null"],

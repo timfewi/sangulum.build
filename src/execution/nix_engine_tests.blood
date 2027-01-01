@@ -1,0 +1,41 @@
+namespace sangulum_build.verify
+
+@timeout(ms: 60000)
+test "Nix checks rebuild in the Engine and failed checks keep their exit status" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-nix")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        for file in ["BUILD.sangulum", "flake.nix", "flake.lock", "flake.files", "message.txt"] {
+            sangulum_build.workspace.write(project, file, std.sys.Fs.read("examples/flake/$file")?)?
+        }
+        let flake = std.sys.Fs.read_text("$project/flake.nix")?
+        assert flake.contains("message = pkgs.writeText")
+        sangulum_build.workspace.write(project, "flake.nix",
+            flake.replace("{ nixpkgs, ... }:", "{ nixpkgs, self, ... }:").replace("message = ", "message = assert self.lastModified == 1; "))?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            for _ in 0..2 {
+                let report = verify_target(project, "greeting", .Some("no-link"))?
+                assert report.steps.len() == 3 && report.failures().is_empty() && report.artifacts.is_empty()
+                assert report.steps.all { s => s.decision == .Executed && s.nix.is_some() }
+                assert report.steps[0].reason == "nix_store" && report.steps[0].tests.is_none()
+                assert report.steps[1].nix == report.steps[2].nix
+                assert report.steps[2].tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+                assert !std.sys.Fs.exists("$home/outputs/no-link")? && !std.sys.Fs.exists("$project/result")?
+            }
+            sangulum_build.workspace.write(project, "message.txt", "Wrong greeting\n")?
+            let failed = verify_target(project, "greeting")?
+            assert failed.failures() == ["greeting:build"] && failed.steps[2].decision == .Skipped
+            assert failed.steps[1].exit_code != .Some(0) && failed.steps[1].nix.is_none()
+            let lock = std.sys.Fs.read("$project/flake.lock")?
+            sangulum_build.workspace.write(project, "flake.nix", "{ outputs = { self }: { }; }")?
+            let unlocked = verify_target(project, "message")?
+            assert unlocked.failures() == ["message:build"] && unlocked.steps[0].nix.is_none()
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("--no-update-lock-file")
+            assert std.sys.Fs.read("$project/flake.lock")? == lock
+            assert sangulum_build.workspace.list_runs(home)?.is_empty()
+        }
+    }
+}

@@ -30,7 +30,7 @@ biome format biome.json examples
 echo "== manifests"
 tools/lists.sh > "$programs/lists"
 mapfile -d '' -t files < "$programs/lists"
-for file in BUILD.sangulum examples/hello-{blood,c,cpp,go,rust,sqlite}/BUILD.sangulum fixtures/{crates,diamond,libraries,workspace}/BUILD.sangulum "${files[@]}"; do
+for file in BUILD.sangulum examples/flake/BUILD.sangulum examples/hello-{blood,c,cpp,go,rust,sqlite}/BUILD.sangulum fixtures/{crates,diamond,libraries,workspace}/BUILD.sangulum "${files[@]}"; do
     "$language" fmt < "$file" | cmp - "$file"
 done
 

@@ -11,18 +11,22 @@ pub fn find(target: sangulum_build.language.Declaration) -> sangulum_build.manif
     if name.value is "cpp-program" | "cpp-library" | "cpp-test" { return .CppProgram }
     if name.value is "java-program" | "java-library" | "java-test" { return .JavaProgram }
     if name.value is "rust-program" | "rust-library" | "rust-test" { return .RustProgram }
+    if name.value is "nix-build" | "nix-check" { return .Nix }
     let label = sangulum_build.language.quote(name.value)
     if name.value is "cgo-program" | "cgo-library" | "cgo-test" {
         let successor = name.value.replace("cgo-", "go-")
         fail sangulum_build.manifest.fault(target, "rule", name.start, "unknown rule $label, use `$successor` with `native [\"c\"]`, or `native [\"c\", \"sqlite3\"]` to link SQLite")
     }
-    let reason = "unknown rule $label, use `blood`, `c`, `cpp`, `go`, `java` or `rust` with `-program`, `-library` or `-test`"
+    let reason = "unknown rule $label, use `blood`, `c`, `cpp`, `go`, `java` or `rust` with `-program`, `-library` or `-test`, or use `nix-build` or `nix-check`"
     fail sangulum_build.manifest.fault(target, "rule", name.start, reason)
 }
 
 /// The name of `rule` in a manifest.
 pub fn name(rule: sangulum_build.manifest.Rule, role: sangulum_build.language.Role = .Program) -> str {
-    let language = match rule { .BloodProgram => "blood", .CProgram => "c", .CppProgram => "cpp", .GoProgram => "go", .JavaProgram => "java", .RustProgram => "rust" }
+    let language = match rule {
+        .Nix => return if role == .Test { "nix-check" } else { "nix-build" },
+        .BloodProgram => "blood", .CProgram => "c", .CppProgram => "cpp", .GoProgram => "go", .JavaProgram => "java", .RustProgram => "rust",
+    }
     let kind = match role { .Program => "program", .Library => "library", .Test => "test" }
     "$language-$kind"
 }
@@ -31,7 +35,7 @@ pub fn name(rule: sangulum_build.manifest.Rule, role: sangulum_build.language.Ro
 pub fn profile(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration) -> sangulum_build.manifest.Profile
     fails { sangulum_build.language.Fault } {
     let .Some(text) = declared.profile else { return .Dev }
-    if rule is .GoProgram | .JavaProgram || declared.outputs.items.is_empty() || sangulum_build.language.role(declared.rule.value) == .Test {
+    if rule is .GoProgram | .JavaProgram | .Nix || declared.outputs.items.is_empty() || sangulum_build.language.role(declared.rule.value) == .Test {
         fail sangulum_build.manifest.fault(declared, "profile", text.start, "the rule `${declared.rule.value}` has no profiles, remove the field")
     }
     if text.value == "dev" { return .Dev }
@@ -52,7 +56,7 @@ pub fn checks_library(rule: sangulum_build.manifest.Rule) -> bool { rule != .GoP
 /// What a target takes from C. `names` are the entries that it declares, without duplicates.
 pub fn native(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, names: Vec<str>) -> sangulum_build.manifest.Native
     fails { sangulum_build.language.Fault } {
-    if rule == .JavaProgram && declared.native.present {
+    if (rule is .JavaProgram | .Nix) && declared.native.present {
         fail sangulum_build.manifest.fault(declared, "native", declared.native.start, "the rule `${declared.rule.value}` cannot use C, remove the field")
     }
     let found = sangulum_build.manifest.Native { c: needs_c(rule) || names.contains("c"), sqlite3: names.contains("sqlite3") }
@@ -69,7 +73,7 @@ pub fn native(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langu
         match rule {
             .BloodProgram => fail sangulum_build.manifest.fault(declared, "native", item.start,
                 "the rule `${declared.rule.value}` cannot link $label, because Blood leaves the library's directory out of the program"),
-            .CProgram | .CppProgram | .GoProgram | .JavaProgram | .RustProgram => {},
+            .CProgram | .CppProgram | .GoProgram | .JavaProgram | .RustProgram | .Nix => {},
         }
     }
     found
@@ -79,7 +83,7 @@ pub fn native(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langu
 pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
     fails { sangulum_build.language.Fault } {
     let no_entry = target.role == .Test || target.role == .Library && checks_library(rule) && rule != .RustProgram
-    if no_entry && declared.entry is .Some(entry) {
+    if rule != .Nix && no_entry && declared.entry is .Some(entry) {
         let reason = "the rule `${declared.rule.value}` has no entry point, remove `entry`"
         fail sangulum_build.manifest.fault(declared, "entry", entry.start, reason)
     }
@@ -89,6 +93,7 @@ pub fn check(rule: sangulum_build.manifest.Rule, declared: sangulum_build.langua
         .GoProgram => check_go_program(declared, target)?,
         .JavaProgram => check_java_program(declared, target)?,
         .RustProgram => check_rust_program(declared, target)?,
+        .Nix => return check_nix(declared, target)?,
     }
     let count = target.outputs.len()
     if target.role == .Test {
@@ -126,7 +131,7 @@ pub fn takes_files(rule: sangulum_build.manifest.Rule, need: sangulum_build.mani
         .CProgram | .CppProgram => need.role == .Library && is_c(need.rule),
         .JavaProgram => need.role == .Library && need.rule == .JavaProgram,
         .RustProgram => need.role != .Test,
-        .BloodProgram | .GoProgram => false,
+        .BloodProgram | .GoProgram | .Nix => false,
     }
 }
 
@@ -139,6 +144,7 @@ pub fn command(target: sangulum_build.manifest.Target, kind: sangulum_build.grap
         .GoProgram => go_command(target, kind),
         .JavaProgram => java_command(target, kind, libraries),
         .RustProgram => rust_command(target, kind),
+        .Nix => nix_command(target, kind),
     }
 }
 
@@ -148,7 +154,7 @@ pub fn script(rule: sangulum_build.manifest.Rule) -> Option<str> {
         .CProgram | .CppProgram => .Some(C_SCRIPT),
         .JavaProgram => .Some(JAVA_SCRIPT),
         .RustProgram => .Some(RUST_SCRIPT),
-        .BloodProgram | .GoProgram => .None,
+        .BloodProgram | .GoProgram | .Nix => .None,
     }
 }
 
@@ -158,7 +164,7 @@ pub fn script_tools(rule: sangulum_build.manifest.Rule) -> Vec<str> {
         .CProgram | .CppProgram => C_TOOLS.to_vec(),
         .JavaProgram => JAVA_TOOLS.to_vec(),
         .RustProgram => RUST_TOOLS.to_vec(),
-        .BloodProgram | .GoProgram => [],
+        .BloodProgram | .GoProgram | .Nix => [],
     }
 }
 
@@ -202,6 +208,7 @@ pub fn is_command(rule: sangulum_build.manifest.Rule, command: Vec<str>) -> bool
         .GoProgram => "go",
         .JavaProgram => JAVA_PROGRAM,
         .RustProgram => RUST_PROGRAM,
+        .Nix => "nix",
     }
     command.get_cloned(0) == .Some(program)
 }
@@ -231,6 +238,7 @@ pub fn is_source(tools: sangulum_build.manifest.Toolset, path: str) -> bool {
         .GoProgram => go_source(path, tools.native.c),
         .JavaProgram => path.ends_with(".java"),
         .RustProgram => path.ends_with(".rs"),
+        .Nix => path.ends_with(".nix") || (std.path.file_name(path) ?? "") == "flake.lock",
     }
 }
 
@@ -251,6 +259,7 @@ pub fn reader(tools: sangulum_build.manifest.Toolset, name: str) -> Option<str> 
         .CProgram | .CppProgram => {},
         .GoProgram => if name.ends_with(".go") || name is "go.mod" | "go.sum" | "go.work" | "go.work.sum" { return .Some("Go") },
         .JavaProgram => if name.ends_with(".java") { return .Some("javac") },
+        .Nix => if name.ends_with(".nix") || name == "flake.lock" { return .Some("Nix") },
         .RustProgram => if name.ends_with(".rs") || is_rust_module_file(name) || name is ".cargo" | "rust-toolchain" | "rust-toolchain.toml" { return .Some("Cargo") },
     }
     if !tools.native.c { return .None }
@@ -300,6 +309,7 @@ pub fn is_test_name(rule: sangulum_build.manifest.Rule, path: str) -> bool {
         .GoProgram => path.ends_with("_test.go"),
         .JavaProgram => is_java_test_name(path),
         .RustProgram => is_rust_test_name(path),
+        .Nix => false,
     }
 }
 
@@ -310,6 +320,7 @@ pub fn accepts_test(rule: sangulum_build.manifest.Rule, path: str) -> bool {
         .CProgram | .CppProgram => is_unit(rule, path),
         .GoProgram => go_entry(go_package(path)),
         .JavaProgram | .RustProgram => true,
+        .Nix => path == "flake.nix",
     }
 }
 
@@ -318,7 +329,7 @@ pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
     let name = std.path.file_name(path) ?? ""
     if name.starts_with(".") { return false }
     match rule {
-        .BloodProgram | .CProgram | .CppProgram => true,
+        .BloodProgram | .CProgram | .CppProgram | .Nix => true,
         .GoProgram => !name.starts_with("_") && !(name is "testdata" | "vendor"),
         .JavaProgram => !is_java_output_dir(path),
         .RustProgram => !(name is "target" | "vendor"),
@@ -330,7 +341,7 @@ pub fn holds_sources(rule: sangulum_build.manifest.Rule, path: str) -> bool {
 pub fn root_file(rule: sangulum_build.manifest.Rule) -> Option<str> {
     match rule {
         .BloodProgram => .Some("package.blood"),
-        .CProgram | .CppProgram | .JavaProgram | .RustProgram => .None,
+        .CProgram | .CppProgram | .JavaProgram | .RustProgram | .Nix => .None,
         .GoProgram => .Some("go.mod"),
     }
 }
@@ -344,7 +355,7 @@ priv fn listed(paths: Vec<str>, path: str) -> bool {
 /// The files staged for an action are exactly those used to compute its fingerprint.
 pub fn inputs(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind, move files: Vec<str>, libraries: Vec<sangulum_build.manifest.Target> = []) -> Vec<str> {
     match target.rule {
-        .BloodProgram => files,
+        .BloodProgram | .Nix => files,
         .CProgram | .CppProgram => c_inputs(target, kind, move files, libraries),
         .JavaProgram => java_inputs(target, kind, move files, libraries),
         .RustProgram => if kind == .Build { without_rust_tests(target, move files, libraries) } else { files },

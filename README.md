@@ -40,12 +40,17 @@ Every language uses the same fields, checks and reports, and one manifest can mi
 | [C++](docs/manifest.md#c-and-c-programs) | `cpp-program`, `cpp-library`, `cpp-test` | Always | `native ["sqlite3"]` | [hello-cpp](examples/hello-cpp) |
 | [Go](docs/manifest.md#go-programs) | `go-program`, `go-library`, `go-test` | `native ["c"]` | `native ["c", "sqlite3"]` | [hello-go](examples/hello-go) |
 | [Java](docs/manifest.md#java-programs) | `java-program`, `java-library`, `java-test` | No | No | [hello-java](examples/hello-java) |
+| [Nix flakes](docs/manifest.md#nix-flakes) | `nix-build`, `nix-check` | Through Nix | Through Nix | [flake](examples/flake) |
 | [Rust](docs/manifest.md#rust-programs) | `rust-program`, `rust-library`, `rust-test` | Always | `native ["sqlite3"]` | [hello-rust](examples/hello-rust) |
 
 The reference lists the remaining [differences](docs/manifest.md#languages).
 The [library and test example](docs/manifest.md#libraries-and-standalone-tests)
 shares sources between two programs and tests a Go package on its own.
 Try `sangulum plan suite --project fixtures/libraries`.
+
+With a locked Nix flake, use `list "flake.files"` to share inputs across
+targets. Run `sangulum plan greeting --project examples/flake` to see the
+package, the check and its fresh rebuild. Nix owns the store outputs.
 
 ## Installation
 

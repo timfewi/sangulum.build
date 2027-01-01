@@ -124,6 +124,11 @@
         in
         {
           BLOOD_CC = "${pkgs.clang}/bin/clang";
+          SANGULUM_NIX_V1_PATH = pkgs.lib.makeBinPath [
+            pkgs.nixVersions.latest
+            pkgs.coreutils
+            pkgs.git
+          ];
           SANGULUM_GO_V1_PATH = pkgs.lib.makeBinPath [
             pkgs.go
             pkgs.coreutils

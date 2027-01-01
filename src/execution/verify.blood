@@ -30,6 +30,8 @@ pub struct Step {
     /// Only a test has this. The inner value is `.None` if its report says nothing about executed tests.
     @std.Json(omit_empty)
     pub tests: Option<Option<Counters>>,
+    @std.Json(omit_empty)
+    pub nix: Option<NixResult> = .None,
 }
 
 /// How many tests a command ran. A cached verdict is no run.
@@ -120,6 +122,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
     defer jobs.drain_with() { move job => job.stop() }
     let limit: u64 = if parallel { run.commands() } else { 1 }
     let completed: Map<str, Artifact> = Map.new()
+    let baselines: Map<str, NixResult> = Map.new()
     let steps: Vec<Option<Step>> = Vec.filled(actions.len(), .None)
     let diagnostics: Vec<Vec<str>> = Vec.filled(actions.len(), [])
     let report = Report { steps: [], artifacts: [] }
@@ -172,7 +175,8 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                 index += 1
                 continue
             }
-            let step = judge(run.toolset(action.target)?.rule, action, outcome, mut diagnostics[at], jobs[index].reason)?
+            let step = judge(run.toolset(action.target)?.rule, action, outcome, mut diagnostics[at], jobs[index].reason, baselines.lookup(action.target))?
+            if action.kind == .Build && step.nix is .Some(result) { baselines.insert(action.target.clone(), result.clone()) }
             if step.decision == .Executed && action.kind == .Build && !action.outputs.is_empty() {
                 let bytes = outcome.outputs[0].view_of()
                 sangulum_build.workspace.keep_build(outputs, action, bytes)?
@@ -234,15 +238,20 @@ priv fn command(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph
 
 /// Decides what the end of a command means. A test that succeeded must prove that all of it really ran.
 priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.Action, outcome: sangulum_build.workspace.Outcome,
-    mut diagnostics: Vec<str>, reason: str = "tests_always_run") -> Step fails { sangulum_build.Problem } {
+    mut diagnostics: Vec<str>, reason: str = "tests_always_run", baseline: Option<NixResult> = .None) -> Step fails { sangulum_build.Problem } {
     let succeeded = outcome.exit_code == 0
     let is_test = action.kind == .Test
+    let nix: Option<NixResult> = if rule == .Nix && succeeded { nix_result(outcome.stdout.view_of()) } else { .None }
+    if rule == .Nix && succeeded && !is_test && nix.is_none() {
+        fail sangulum_build.problem("invalid_nix_result", "`${action.id}` expected one Nix derivation with store outputs")
+    }
     let evidence = if is_test {
         match rule {
             .BloodProgram => blood_evidence(outcome),
             .CProgram | .CppProgram | .JavaProgram => program_evidence(action, outcome),
             .GoProgram => go_evidence(action, outcome),
             .RustProgram => rust_evidence(action, outcome),
+            .Nix => nix_evidence(action, nix, baseline),
         }
     } else { Evidence {} }
     if !succeeded {
@@ -258,6 +267,7 @@ priv fn judge(rule: sangulum_build.manifest.Rule, action: sangulum_build.graph.A
         reason: if succeeded { reason.clone() } else { "command_failed" },
         exit_code: .Some(outcome.exit_code),
         tests: if is_test { .Some(evidence.counts) } else { .None },
+        nix,
     }
 }
 

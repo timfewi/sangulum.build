@@ -1,6 +1,7 @@
 # Choose the right rule
 
-Combine a language prefix with `-program`, `-library` or `-test`. The table
+For [Nix flakes](#locked-nix-flakes), choose a flake attribute. For a
+compiler, combine a language prefix with `-program`, `-library` or `-test`. The table
 links to complete manifests in Sangulum Build. Each program is named
 `hello`, so `sangulum plan hello --project examples/hello-go --json` works
 with the directory of any row.
@@ -38,6 +39,19 @@ with the directory of any row.
   Cargo configuration. Cargo runs frozen. Mark the root of a unit test
   crate even when its tests live in a submodule. Ignored tests and empty
   test crates cannot prove a fresh run. See the [workspace](../../../../fixtures/crates/BUILD.sangulum).
+
+## Locked Nix flakes
+
+Use `nix-build` for `packages.SYSTEM.NAME` or `nix-check` for
+`checks.SYSTEM.NAME`. Share the root `flake.nix` and `flake.lock` with
+`list "flake.files"`, as in the [flake example](../../../../examples/flake).
+Declare the remaining sources and leave out `outputs`, `native` and `profile`.
+Populate the Nix store first. The commands run offline.
+
+Checks always rebuild. To verify a package too, mark `test "flake.nix"`
+in its inputs. One matching rebuild counts as one test. Inspect
+`actions[].nix` for the derivation and store outputs. See the
+[flake rules](../../../../docs/manifest.md#nix-flakes) for details.
 
 ## Share a library or separate a test
 

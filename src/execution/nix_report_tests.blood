@@ -1,0 +1,65 @@
+namespace sangulum_build.verify
+
+priv const NIX_BUILD: str = r#"[{"drvPath":"/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello.drv","outputs":{"out":"/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello"}}]"#
+
+test "Nix needs a derivation and a nonempty set of store outputs" {
+    assert nix_result(NIX_BUILD).is_some()
+    for bad in [
+        "", "{}", "[]", "[{}]", "not JSON", NIX_BUILD.replace(".drv", ""),
+        NIX_BUILD.replace("/nix/store", "/tmp"), NIX_BUILD.replace("hello\"", "hello/bin/hello\""),
+        NIX_BUILD.replace("01234", "wrong"), NIX_BUILD.replace("hello.drv", "../hello.drv"),
+        NIX_BUILD.replace("\"out\":", "\"out\":\"invalid\",\"out\":"),
+        NIX_BUILD.replace("\"drvPath\":", "\"drvPath\":\"invalid\",\"drvPath\":"),
+        NIX_BUILD.replace("\"outputs\":", "\"outputs\":{},\"outputs\":"),
+        NIX_BUILD.replace("\"out\":", "\"\":"),
+        NIX_BUILD.replace("\"out\":\"/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello\"", ""),
+        NIX_BUILD.replace("}]", "},{}]"),
+    ] {
+        assert nix_result(bad).is_none()
+    }
+}
+
+test "Nix build statistics do not change the identity of a store result" {
+    let result = nix_result(NIX_BUILD)
+    assert result.is_some()
+    let timed = NIX_BUILD.replace("\"outputs\":", r#""startTime":11,"stopTime":13,"outputs":"#)
+    let measured = timed.replace("\"outputs\":", r#""cpuUser":0.2,"cpuSystem":0.01,"outputs":"#)
+    assert nix_result(timed) == result && nix_result(measured) == result
+    for bad in [
+        timed.replace("\"startTime\":11", "\"startTime\":\"now\""),
+        timed.replace("\"stopTime\":13", "\"startTime\":13"),
+        timed.replace("\"stopTime\":13", "\"unknown\":13"),
+        timed.replace("\"stopTime\":13", "\"drvPath\":\"other\""),
+        timed.replace("\"stopTime\":13", "\"outputs\":{}"),
+        timed.replace("\"drvPath\"", "\"cpuUser\""),
+    ] {
+        assert nix_result(bad).is_none()
+    }
+}
+
+test "only a matching Nix rebuild counts as one freshly executed test" {
+    let diagnostics: Vec<str> = []
+    let action = sangulum_build.graph.Action {
+        id: "hello:test", target: "hello", kind: .Test, needs: ["hello:build"], inputs: [], outputs: [],
+        command: ["nix", "build", "--rebuild", "path:.?lastModified=1#.checks.x86_64-linux.hello"],
+    }
+    let outcome = sangulum_build.workspace.Outcome {
+        exit_code: 0, stdout: std.bytes.Bytes.from_vec(std.bytes.of_str(NIX_BUILD)), stderr: std.bytes.Bytes.new(), outputs: [],
+    }
+    let result = nix_result(NIX_BUILD)
+    let step = judge(.Nix, action, outcome, mut diagnostics, "tests_always_run", result)?
+    assert step.nix == result && step.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+    for other in ["[]", NIX_BUILD.replace("hello.drv", "different.drv"), NIX_BUILD.replace("-hello\"", "-other\"")] {
+        let .Err(error) = try judge(.Nix, action, outcome, mut diagnostics, "tests_always_run", nix_result(other)) else { assert false; return }
+        assert error.code == "tests_unproved"
+    }
+    action.command = ["nix", "build"]
+    assert (try judge(.Nix, action, outcome, mut diagnostics, "tests_always_run", result)).is_err()
+    action.kind = .Build
+    outcome.stdout.clear()
+    let .Err(error) = try judge(.Nix, action, outcome, mut diagnostics) else { assert false; return }
+    assert error.code == "invalid_nix_result"
+    outcome.exit_code = 1
+    let failed = judge(.Nix, action, outcome, mut diagnostics)?
+    assert failed.decision == .Failed && failed.tests.is_none() && failed.nix.is_none()
+}
