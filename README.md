@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.1.0 is still in development and has not reached alpha.**
+> **0.1.1 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -184,6 +184,8 @@ that connection.
 
 ## Documentation
 
+- [Sangulum skill](.agents/skills/sangulum/SKILL.md) for coding agents,
+  with a [first build](.agents/skills/sangulum/examples/first-build.md) to try
 - [Commands](docs/cli.md)
 - [Manifest, rules and languages](docs/manifest.md)
 - [Reuse and incremental builds](docs/reuse.md)

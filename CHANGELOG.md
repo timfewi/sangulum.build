@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.1.1] - 2027-01-01
+
+### Added
+
+- The bundled [Sangulum skill](.agents/skills/sangulum/SKILL.md) guides coding agents through planning changes, verifying builds and spotting gaps in test coverage.
+
 ## [0.1.0] - 2027-01-01
 
 ### Added

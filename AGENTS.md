@@ -14,6 +14,9 @@ build itself. Keep the package and
 
 ## Development
 
+- For manifest edits, change analysis or verification, use the bundled
+  [Sangulum skill](.agents/skills/sangulum/SKILL.md). If your agent does
+  not discover skills automatically, open that file directly.
 - Write implementation and tests in Blood. Before editing Blood files,
   read the bundled Blood skill or run `blood guide` and `blood guide std`.
 - Use the compiler version in `package.blood`. Keep toolchain changes in
