@@ -2,7 +2,7 @@
 namespace sangulum_build.explain
 
 /// The answer for one target.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Explanation {
     /// The names of the targets through which the edit arrives: first one that owns a changed input,
     /// last the target itself, and each depends on the one before. Empty if it is not affected.

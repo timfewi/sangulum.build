@@ -1,3 +1,5 @@
+source "agent.blood"
+test "agent_tests.blood"
 source "commands.blood"
 source "help.blood"
 source "main.blood"

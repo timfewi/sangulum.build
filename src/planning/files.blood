@@ -16,6 +16,15 @@ pub struct Files {
     pub lists: Vec<ListText>,
 }
 
+/// Hash the lines that `b3sum` prints, the manifest first and then its lists in bytewise order.
+pub fn Files.identity(files: Files) -> str {
+    let lines = "${hash(files.root.view_of())}  $FILE\n"
+    for list in files.lists { lines.push("${hash(list.text.view_of())}  ${list.path}\n") }
+    hash(std.bytes.of_str(lines))
+}
+
+priv fn hash(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
+
 /// A manifest that names no list, or whose lists are of no interest.
 pub fn alone(root: [u8]) -> Files { Files { root: std.bytes.Bytes.from_vec(root.to_vec()), lists: [] } }
 

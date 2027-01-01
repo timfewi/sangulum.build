@@ -1,0 +1,67 @@
+namespace sangulum_build
+
+priv fn submit(body: str, mode: str = "plan", manifest: str = sangulum_build.manifest.VALID) -> Outcome
+    fails { std.sys.IoError, std.Malformed } {
+    provide { Refusing, Unreached, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+        sangulum_build.manifest.write_project("/work", manifest)?
+        std.sys.Stdio.Capture.feed_text(body)
+        let status = execute(to_bytes(["agent", mode.clone(), "--json", "--project", "/work"]))
+        Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "an agent cannot request execution in JSON or smuggle an ambiguous change through it" {
+    let bad = [
+        "", "{}", "[]", "true", r#"{"changed":["x"]}"#, r#"{"schema_version":1}"#,
+        r#"{"schema_version":1,"changed":[]}"#, r#"{"schema_version":1,"changed":["/x"]}"#,
+        r#"{"schema_version":1,"changed":["\u0000"]}"#, r#"{"schema_version":1,"changed":[true]}"#,
+        r#"{"schema_version":1,"changed":["x"],"mode":"verify"}"#,
+        r#"{"schema_version":1,"changed":["x"],"ch\u0061nged":["y"]}"#,
+        r#"{"schema_version":1,"changed":["x"],"max_bytes":1}"#,
+        r#"{"schema_version":1,"changed":["x"],"max_bytes":1048577}"#,
+        r#"{"schema_version":1,"changed":["x"],"manifest_id":false}"#,
+    ]
+    for body in bad {
+        let reply = submit(body)?
+        assert reply.status == 1 && reply.stdout.contains("\"invalid_request\"")
+    }
+    let unknown = submit(r#"{"schema_version":2,"changed":["x"]}"#)?
+    assert unknown.status == 1 && unknown.stdout.contains("\"unsupported_version\"")
+    assert submit("{}", "build")?.status == 2
+    assert submit(r#"{"schema_version":1,"changed":["../x"]}"#)?.status == 2
+}
+
+test "explanations fit a byte budget without losing test selections" {
+    let paths = r#"{"schema_version":1,"changed":["src/lib.blood","src/lib.blood"]"#
+    let full = submit("$paths}")?
+    assert full.status == 0 && full.stderr == ""
+    assert full.stdout.starts_with(r#"{"schema_version":1,"operation":"agent","ok":true,"mode":"plan""#)
+    let first = r#"{"path":["lib","app"],"reason":"dependency_changed","changed":["src/lib.blood"]}"#
+    let second = r#"{"path":["lib"],"reason":"input_changed","changed":["src/lib.blood"]}"#
+    assert full.stdout.contains("\"explanations\":[$first,$second],\"omitted\":0")
+    let limited = submit("$paths,\"max_bytes\":${first.len() + 2}}")?
+    assert limited.stdout == full.stdout.replace(",$second],\"omitted\":0", "],\"omitted\":1")
+    let none = submit("$paths,\"max_bytes\":${first.len() + 1}}")?
+    assert none.stdout == full.stdout.replace("[$first,$second],\"omitted\":0", "[],\"omitted\":2")
+    let prerequisite = submit(r#"{"schema_version":1,"changed":["src/app.blood"]}"#)?
+    assert prerequisite.stdout.contains("\"targets\":[\"app\"]")
+    assert prerequisite.stdout.contains("\"tests\":[\"app:test\",\"lib:test\"]")
+}
+
+test "missing tests unknown inputs and stale manifests stop verification before execution" {
+    let missing = submit(r#"{"schema_version":1,"changed":["src/lib.blood"]}"#, "verify",
+        sangulum_build.manifest.VALID.replace("target lib {\n    rule \"blood-program\"", "target lib {\n    rule \"blood-library\"")
+            .replace("entry \"demo.lib.main\"", "").replace("test \"src/lib.blood\"", "\"src/lib.blood\"").replace("outputs [\"build/lib\"]", ""))?
+    assert missing.status == 1 && missing.stdout.contains("\"missing_tests\":[\"lib\"]")
+    let unknown = submit(r#"{"schema_version":1,"changed":["src/app.blood","README.md"]}"#, "verify")?
+    assert unknown.status == 1 && unknown.stdout.contains("\"undeclared\":[\"README.md\"]")
+    let excluded = submit(r#"{"schema_version":1,"changed":["README.md"]}"#, "verify",
+        "excluded [\"README.md\"]\n${sangulum_build.manifest.VALID}")?
+    assert excluded.status == 1 && excluded.stdout.contains("\"excluded\":[\"README.md\"]")
+    for result in [missing, unknown, excluded] {
+        assert result.stdout.contains("\"missing_coverage\"")
+        assert !result.stdout.contains("\"decision\"") && !result.stdout.contains("\"artifacts\"")
+    }
+    let stale = submit(r#"{"schema_version":1,"changed":["src/app.blood"],"manifest_id":"old"}"#, "verify")?
+    assert stale.status == 1 && stale.stdout.contains("\"stale_base\"")
+}

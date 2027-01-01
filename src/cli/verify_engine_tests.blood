@@ -1,5 +1,21 @@
 namespace sangulum_build
 
+test "agent verification keeps fresh counts and drops artifacts on failure" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        let args = ["agent", "verify", "--json"].to_vec()
+        let success = request(project, args, r#"{"schema_version":1,"changed":["src/formatter.blood"]}"#)?
+        assert success.status == 0 && success.stdout.contains("\"artifacts\":[{")
+        assert success.stdout.contains("\"tests\":[\"core:test\",\"formatter:test\"]")
+        assert success.stdout.contains("\"tests\":{\"executed\":2,\"passed\":2,\"failed\":0,\"cached\":0}")
+        let failure = request(project, args, r#"{"schema_version":1,"changed":["src/parser.blood"]}"#)?
+        assert failure.status == 1 && failure.stdout.contains("\"check_failed\"")
+        assert failure.stdout.contains("\"decision\":\"failed\"") && !failure.stdout.contains("\"artifacts\"")
+    }
+}
+
 test "verify answers with every planned action, its result and the artifacts" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?

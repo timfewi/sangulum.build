@@ -2,11 +2,12 @@
 namespace sangulum_build
 
 /// Executes `args` for `project` on the real machine, with the made-up `blood` of the project.
-priv fn request(project: sangulum_build.verify.Project, args: Vec<str>) -> Outcome
+priv fn request(project: sangulum_build.verify.Project, args: Vec<str>, input: str = "") -> Outcome
     needs { sangulum_build.workspace.Machine } fails { std.Malformed } {
     let whole = args.clone()
     whole.append_cloned(["--project", project.dir.clone()])
     provide { Refusing, std.sys.Env.Overlay(sangulum_build.verify.environment(project)?), std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
         let status = execute(to_bytes(whole))
         Outcome { status, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
     }

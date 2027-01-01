@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.0.27 is still in development and has not reached alpha.**
+> **0.1.0 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -106,6 +106,14 @@ those that the manifest excludes and those that it does not know. If one of them
 [forgotten source](docs/manifest.md#excluded-files), the request stops. The
 [command line](docs/cli.md#targets-of-a-change) describes the details and all errors.
 
+For a handoff, send the changed paths as a [versioned request](docs/cli.md#agent).
+Try the two modes on the same checkout. Only the second runs commands.
+
+```sh
+sangulum agent plan --project fixtures/diamond --json < examples/agent-request.json
+sangulum agent verify --project fixtures/diamond --json < examples/agent-request.json
+```
+
 ### Try an incremental build
 
 Each language has an example with the same target. They need only the standard
@@ -155,6 +163,7 @@ workflow on a larger project with vendored dependencies.
 | --- | --- | --- |
 | `affected` | Which targets can this change affect? | No |
 | `explain` | Why is this target affected? | No |
+| `agent` | Which tests does this change select, and is coverage missing? | Only in verify mode |
 | `plan` | Which build and test steps would run? | No |
 | `verify` | Build and test a target | Yes |
 | `engine` | Check the Engine or run one of its commands | Yes |

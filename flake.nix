@@ -269,6 +269,8 @@
               pkgs.nixVersions.latest
               pkgs.just
               pkgs.python3
+              pkgs.check-jsonschema
+              pkgs.jq
               pkgs.gnutar
               pkgs.findutils
               pkgs.diffutils

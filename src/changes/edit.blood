@@ -2,15 +2,7 @@
 /// one edge. `inputs` adds files in the same way. The result differs from the source only by the new entry.
 namespace sangulum_build.changes
 
-/// The identifier of the exact bytes of a manifest and its lists. It is the hash of the lines that `b3sum` prints
-/// for these files, the manifest first and then the lists in bytewise order.
-pub fn identity(files: sangulum_build.manifest.Files) -> str {
-    let lines = "${hash(files.root.view_of())}  ${sangulum_build.manifest.FILE}\n"
-    for list in files.lists { lines.push("${hash(list.text.view_of())}  ${list.path}\n") }
-    hash(std.bytes.of_str(lines))
-}
-
-priv fn hash(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
+pub fn identity(files: sangulum_build.manifest.Files) -> str { files.identity() }
 
 /// The targets of a manifest whose graph has no fault. Claims name exact files, so in contrast to a build
 /// no input may lie below another one: an edit of the lower one would miss the owner of the upper one.
