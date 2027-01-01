@@ -5,6 +5,8 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.0] - 2027-01-01
+
 ### Added
 
 - [Nix flake targets](docs/manifest.md#nix-flakes) build locked packages and checks. Verification compares fresh rebuilds with the original derivation and its store outputs.
