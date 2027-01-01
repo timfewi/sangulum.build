@@ -43,7 +43,7 @@ jobs:
         run: |
           umask 077
           nix develop --no-update-lock-file -c env BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 blood --frozen test src/{cli,execution}/*_engine_tests.blood
-      - name: Verify the examples with the installed package and an empty environment
+      - name: Check CLI v1, cold and warm artifacts and fresh tests in an empty environment
         run: nix develop --no-update-lock-file -c just check-package
       - name: Check the execution evidence of the diamond
         run: nix develop --no-update-lock-file -c python3 -B tools/test_evidence.py

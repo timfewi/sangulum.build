@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.0.27
+Sangulum Build 0.1.0
 Build and test exactly what a change affects.
 
 Usage
@@ -19,6 +19,7 @@ Understand a change
   explain    Show how changed files reach one target
 
 Build and test
+  agent      Plan or verify the tests of a JSON change request
   plan       Show the build and test actions of a target or a change
   verify     Run the plan: reuse equal builds, run every test
 
@@ -40,6 +41,7 @@ failure, 2 for wrong usage and 128 plus the signal after an interruption.
 | ----------------------------------------------- | ------------------------------------------------------------------ |
 | [`affected --changed PATH ...`](#affected)      | Targets affected by the given paths                                |
 | [`explain TARGET --changed PATH ...`](#explain) | How those paths relate to a target                                 |
+| [`agent plan` and `agent verify`](#agent)       | Test selection, coverage gaps and optional execution evidence      |
 | [`plan TARGET`](#plan)                          | Ordered build and test actions                                     |
 | [`verify TARGET`](#verify)                      | Results of running the plan and hashes of successful build outputs |
 | [`engine`](#engine)                             | Availability of the Engine, or the answer to one of its commands   |
@@ -167,6 +169,60 @@ argument, where the program expects it. If it is missing or cannot start, the er
 ```sh
 sangulum lang fmt < BUILD.sangulum
 ```
+
+## Agent
+
+For a handoff, the caller chooses the project and whether to run commands. Both modes require
+`--json`. Pass a single [request](../examples/agent-request.json) on stdin, up to 1 MiB of UTF-8.
+
+```sh
+sangulum agent plan --project fixtures/diamond --json < examples/agent-request.json
+sangulum agent verify --project fixtures/diamond --json < examples/agent-request.json
+```
+
+```json
+{"schema_version":1,"changed":["src/parser.blood"],"max_bytes":16384}
+```
+
+Give all changed paths relative to the project, including both names of a rename. The array must
+be nonempty. The caller must establish the actual changes. Build normalizes paths as for
+[`affected`](#changed-paths). The optional `manifest_id` must match the identifier returned by a
+previous plan or by `sangulum lang id BUILD.sangulum`. This binds the manifest and its file lists.
+Track the source revision separately and verify a trusted, stationary checkout. A path list grants
+no permission to execute commands.
+
+Both modes report `operation: "agent"`, `mode`, the supported `capabilities`, `manifest_id`,
+normalized `changed` paths and the following fields.
+
+- `targets`, `excluded` and `undeclared` follow [affected](#affected). Excluded paths get no coverage.
+- `tests` lists all selected test action IDs in plan order. A parser change also reaches the compiler.
+  Their common prerequisite adds the test of core, so the example selects `compiler:test`,
+  `core:test` and `parser:test`. Prerequisites can appear here without being affected.
+- `explanations` contains [dependency paths](#explain), one per affected target in target order.
+  Each path ends at its target. The optional `max_bytes` bounds this JSON array, including brackets
+  and separators, from 2 to 1048576 bytes, default 16384. `omitted` counts the trailing explanations
+  that did not fit. Increase the budget or use `explain` for one missing target. All other fields,
+  including actions, remain complete and can be large.
+- `missing_tests` lists affected targets without a test of their own. Even a library exercised by a
+  consumer counts as missing here. A declaration gives no measure of source or branch coverage.
+- `actions` gives the [plan](#plan). Only `agent verify` runs it and returns the
+  [verification fields](#verify-json), including `artifacts` on success. A successful plan says
+  nothing about execution. Use exit status 0 and `ok` for a claim scoped to the mode and inputs.
+
+Correct an `invalid_request` by checking field types, the size limit and unknown or repeated fields.
+Use version 1 for `unsupported_version`. For `stale_base`, inspect the changed declarations and plan
+again. `missing_coverage` reports unknown paths, missing direct tests or no affected target. Review
+the declarations and add the needed tests. All four errors exit 1 before execution. Only the coverage
+error includes the planned actions. Other [plan errors](#errors-of-a-plan) can precede this check.
+
+For parallel edits, [replay both obligations](language/WORKFLOW.md#replay-two-branches) with
+`sangulum lang merge` on the proposed merge. Proceed only on exit 0. Take the manifest ID of
+that same candidate and run a new plan and verification on the combined change. The exact-file
+impact claim and its [certificate](language/IMPLEMENTATION.md#version-1-certificate) have a
+narrower scope than the planner, which also matches overlapping paths. Neither proves a test ran.
+The [JSON Schema](agent-v1.schema.json) describes the request, response, action, impact and
+certificate shapes. Check the relevant definition and also validate the evidence against trusted
+inputs. For a reviewed plan, see the [execution adapter](language/WORKFLOW.md#review-and-execute-a-trusted-plan).
 
 ## Plan
 

@@ -66,5 +66,19 @@ affected=$("$planner" affected --project fixtures/diamond --changed src/parser.b
 expect "affected" "$affected" "$(printf '%s\n' compiler parser)"
 why=$("$planner" explain compiler --project fixtures/diamond --changed src/parser.blood)
 expect "explain" "$why" "$(printf '%s\n' 'compiler is affected by changes to inputs of parser: src/parser.blood' 'path from the edit: parser, compiler')"
-"$language" impact fixtures/diamond/BUILD.sangulum < examples/policy.json > /dev/null
+echo "== agent contract"
+manifest=fixtures/diamond/BUILD.sangulum
+base=$("$language" id "$manifest")
+"$language" impact "$manifest" < examples/policy.json > "$programs/impact.json"
+"$language" certificate > "$programs/certificate.json"
+"$planner" agent plan --project fixtures/diamond --json < examples/agent-request.json > "$programs/plan.json"
+check-jsonschema --schemafile docs/agent-v1.schema.json examples/agent-request.json "$programs/"{impact,certificate,plan}.json
+grep -Fq "\"manifest_id\":\"$base\"" "$programs/plan.json"
+"$language" merge "$manifest" "$manifest" "$manifest" "$manifest" < examples/obligations.json > /dev/null
+right="$programs/BUILD.sangulum"
+"$language" add_dependency "$manifest" "$base" parser formatter examples/grant.json > "$right"
+code=0
+merged=$("$language" merge "$manifest" "$manifest" "$right" "$right" < examples/obligations.json) || code=$?
+expect "incompatible edits" "$code" 1
+grep -Fq '"merged":{"verdict":"refuted","affected":["compiler","formatter","parser"]' <<< "$merged"
 echo "ok"

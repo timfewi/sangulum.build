@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.1.0] - 2027-01-01
+
+### Added
+
+- [Agent requests](docs/cli.md#agent) select tests, explain the affected targets within a byte budget and optionally verify them. Unknown paths, missing tests and a changed manifest can stop a handoff before any command runs.
+
 ## [0.0.27] - 2027-01-01
 
 ### Removed

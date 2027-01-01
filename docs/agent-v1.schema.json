@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sangulum Build agent v1 documents",
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/response"},
+    {"$ref": "#/$defs/impact"},
+    {"$ref": "#/$defs/certificate"}
+  ],
+  "$defs": {
+    "names": {"type": "array", "items": {"type": "string"}},
+    "count": {"type": "integer", "minimum": 0},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "request": {
+      "type": "object",
+      "required": ["schema_version", "changed"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": 1},
+        "changed": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "^[^/]"}},
+        "max_bytes": {"type": "integer", "minimum": 2, "maximum": 1048576},
+        "manifest_id": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["id", "target", "kind", "needs", "inputs", "outputs", "command"],
+      "properties": {
+        "id": {"type": "string"}, "target": {"type": "string"}, "kind": {"enum": ["build", "test"]},
+        "needs": {"$ref": "#/$defs/names"}, "inputs": {"$ref": "#/$defs/names"}, "outputs": {"$ref": "#/$defs/names"},
+        "command": {"$ref": "#/$defs/names"}, "native": {"$ref": "#/$defs/names"},
+        "decision": {"enum": ["executed", "reused", "joined", "failed", "skipped"]},
+        "reason": {"type": "string"}, "exit_code": {"type": ["integer", "null"]},
+        "tests": {
+          "type": ["object", "null"],
+          "required": ["executed", "passed", "failed", "cached"],
+          "properties": {
+            "executed": {"$ref": "#/$defs/count"}, "passed": {"$ref": "#/$defs/count"},
+            "failed": {"$ref": "#/$defs/count"}, "cached": {"$ref": "#/$defs/count"}
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["schema_version", "operation", "ok"],
+      "properties": {
+        "schema_version": {"const": 1}, "operation": {"const": "agent"}, "ok": {"type": "boolean"},
+        "mode": {"enum": ["plan", "verify"]}, "capabilities": {"$ref": "#/$defs/names"},
+        "manifest_id": {"$ref": "#/$defs/digest"}, "changed": {"$ref": "#/$defs/names"},
+        "targets": {"$ref": "#/$defs/names"}, "tests": {"$ref": "#/$defs/names"},
+        "excluded": {"$ref": "#/$defs/names"}, "undeclared": {"$ref": "#/$defs/names"},
+        "missing_tests": {"$ref": "#/$defs/names"}, "omitted": {"$ref": "#/$defs/count"},
+        "explanations": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["path", "reason", "changed"],
+            "properties": {
+              "path": {"$ref": "#/$defs/names"}, "changed": {"$ref": "#/$defs/names"},
+              "reason": {"enum": ["input_changed", "dependency_changed"]}
+            }
+          }
+        },
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/action"}},
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["path", "sha256"],
+            "properties": {"path": {"type": "string"}, "sha256": {"$ref": "#/$defs/digest"}}
+          }
+        },
+        "error": {
+          "type": "object", "required": ["code", "message"],
+          "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+        }
+      },
+      "if": {"properties": {"ok": {"const": true}}},
+      "then": {
+        "required": ["mode", "capabilities", "manifest_id", "changed", "targets", "tests", "excluded", "undeclared",
+                     "missing_tests", "omitted", "explanations", "actions"],
+        "not": {"required": ["error"]},
+        "properties": {"targets": {"minItems": 1}, "tests": {"minItems": 1}, "undeclared": {"maxItems": 0}, "missing_tests": {"maxItems": 0}},
+        "if": {"properties": {"mode": {"const": "verify"}}},
+        "then": {
+          "required": ["artifacts"],
+          "properties": {"actions": {"minItems": 1, "items": {
+            "required": ["decision", "reason", "exit_code"],
+            "if": {"properties": {"kind": {"const": "test"}}},
+            "then": {"required": ["tests"], "properties": {"tests": {"type": "object"}, "decision": {"const": "executed"}}}
+          }}}
+        },
+        "else": {"not": {"required": ["artifacts"]}}
+      },
+      "else": {"required": ["error"], "not": {"required": ["artifacts"]}}
+    },
+    "impact": {
+      "type": "object", "required": ["verdict", "affected", "path", "diagnostic"],
+      "properties": {
+        "verdict": {"enum": ["proved", "refuted", "invalid", "unknown"]}, "affected": {"$ref": "#/$defs/names"},
+        "path": {"$ref": "#/$defs/names"}, "diagnostic": {"type": "string"}
+      }
+    },
+    "graph": {
+      "type": "object", "required": ["targets"],
+      "properties": {"targets": {"type": "array", "items": {
+        "type": "object", "required": ["name", "inputs", "deps"],
+        "properties": {"name": {"type": "string"}, "inputs": {"$ref": "#/$defs/names"}, "deps": {"$ref": "#/$defs/names"}}
+      }}}
+    },
+    "certificate": {
+      "type": "object", "required": ["version", "claim", "before", "after"],
+      "properties": {
+        "version": {"const": 1}, "before": {"$ref": "#/$defs/impact"}, "after": {"$ref": "#/$defs/impact"},
+        "claim": {
+          "type": "object", "required": ["base", "candidate", "edit", "obligation"],
+          "properties": {
+            "base": {"$ref": "#/$defs/graph"}, "candidate": {"$ref": "#/$defs/graph"},
+            "edit": {
+              "type": "object", "required": ["op", "target", "dependency"],
+              "properties": {"op": {"const": "add_dependency"}, "target": {"type": "string"}, "dependency": {"type": "string"}}
+            },
+            "obligation": {
+              "type": "object", "required": ["changed", "allowed_targets"],
+              "properties": {"changed": {"$ref": "#/$defs/names"}, "allowed_targets": {"$ref": "#/$defs/names"}}
+            }
+          }
+        }
+      }
+    }
+  }
+}

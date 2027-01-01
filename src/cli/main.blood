@@ -137,6 +137,7 @@ priv fn run(args: Vec<std.bytes.Bytes>, mut request: Request) -> Answer
     check_project(request.project)?
     check_home()?
     let output = match request.operation {
+        "agent" => return agent(request)?,
         "engine" => {
             expect_operands(request, [])?
             let info = sangulum_build.engine.capabilities()?
@@ -386,9 +387,14 @@ priv fn read_goal(request: Request) -> (sangulum_build.graph.Graph, Goal)
 priv fn read_graph(request: Request) -> sangulum_build.graph.Graph
     needs { std.sys.Fs } fails { Problem } {
     let files = sangulum_build.manifest.read(std.path.join(request.project, sangulum_build.manifest.FILE))?
+    checked_graph(request.project, files)?
+}
+
+priv fn checked_graph(project: str, files: sangulum_build.manifest.Files) -> sangulum_build.graph.Graph
+    needs { std.sys.Fs } fails { Problem } {
     let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse_files(files)?)?
-    sangulum_build.manifest.check_inputs(request.project, graph.manifest, files)?
-    sangulum_build.undeclared.check(request.project, graph.manifest)?
+    sangulum_build.manifest.check_inputs(project, graph.manifest, files)?
+    sangulum_build.undeclared.check(project, graph.manifest)?
     graph
 }
 

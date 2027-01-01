@@ -5,6 +5,7 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+schema=$PWD/docs/agent-v1.schema.json
 package=$(nix build --no-link --print-out-paths --no-update-lock-file .#default)
 work=$(realpath -- "$(mktemp -d "${TMPDIR:-/tmp}/sangulum-package.XXXXXXXX")")
 trap 'chmod -R u+w "$work" && rm -rf -- "$work"' EXIT
@@ -33,29 +34,59 @@ sangulum --version
 sangulum engine
 sangulum engine --version
 sangulum lang --version
-# Prints a value of the JSON object on stdin, found by the Python expression $1.
-pick() { python3 -I -c "import json, sys; answer = json.load(sys.stdin); print($1)"; }
 
 # The Engine on its own builds a Blood package, which must name its entry for that. It shares a build only if it finds
 # all tools of the package in the Nix store.
 for expected in built hit; do
     base=$(isolated SANGULUM_HOME="$work/engine" "$package/bin/sangulum-engine" prepare --source ../recipe --rev HEAD \
         --name "$expected" --recipe blood-v1 --reuse artifact --json) || { printf '%s\n' "$base" >&2; exit 1; }
-    found=$(pick 'answer["work"]["status"]' <<< "$base")
+    found=$(jq -er '.work.status' <<< "$base")
     [[ $found == "$expected" ]] || {
-        printf 'error: the recipe of the Engine was %s, not %s: %s\n' "$found" "$expected" "$(pick 'answer["work"]["reason"]' <<< "$base")" >&2
+        printf 'error: the recipe of the Engine was %s, not %s: %s\n' "$found" "$expected" "$(jq -r '.work.reason' <<< "$base")" >&2
         exit 1
     }
-    greeting=$("$(pick 'answer["env"]["SANGULUM_OUTPUT_DIR"]' <<< "$base")/program")
+    greeting=$("$(jq -er '.env.SANGULUM_OUTPUT_DIR' <<< "$base")/program")
     [[ $greeting == "Hello, Sangulum!" ]] || { printf 'error: the program of the Engine printed %s\n' "$greeting" >&2; exit 1; }
     printf 'recipe: %s\n' "$expected"
 done
 
 for project in hello-*; do
     for expected in executed reused; do
-        report=$(sangulum verify hello --project "$project" --json)
-        found=$(pick '[action["decision"] for action in answer["actions"] if action["id"] == "hello:build"][0]' <<< "$report")
-        [[ $found == "$expected" ]] || { printf 'error: %s was %s, not %s\n' "$project" "$found" "$expected" >&2; exit 1; }
+        report=$(sangulum verify hello --project "$project" --json) || { printf '%s\n' "$report" >&2; exit 1; }
+        jq -e --arg expected "$expected" '
+            .schema_version == 1 and .operation == "verify" and .ok and
+            [.actions[] | select(.id == "hello:build").decision] == [$expected] and
+            (.artifacts | length > 0) and
+            ([.actions[] | select(.kind == "test")] | length > 0 and
+             all(.decision == "executed" and .tests.executed > 0 and .tests.passed == .tests.executed
+                 and .tests.failed == 0 and .tests.cached == 0))
+        ' <<< "$report" || { printf 'error: %s %s\n%s\n' "$project" "$expected" "$report" >&2; exit 1; }
+        hashes=$(jq -c '.artifacts' <<< "$report")
+        if [[ $expected == executed ]]; then cold=$hashes; fi
+        [[ $cold == "$hashes" ]] || { echo "error: $project artifacts changed" >&2; exit 1; }
         printf '%s\n' "$project: $expected"
     done
 done
+
+echo "== CLI v1"
+for command in affected "explain hello" plan; do
+    read -ra args <<< "$command"
+    sangulum "${args[@]}" --project hello-c --changed src/main.c --json |
+        jq -e --arg op "${args[0]}" '.schema_version == 1 and .operation == $op and .ok'
+done
+order='["greeting:build","hello:build","hello:test"]'
+sangulum plan --project hello-c --changed src/main.c --json | jq -e --argjson ids "$order" '[.actions[].id] == $ids'
+code=0
+failure=$(sangulum plan absent --project hello-c --json) || code=$?
+[[ $code == 1 ]]
+jq -e '.ok == false and .error.code == "unknown_target"' <<< "$failure"
+code=0
+failure=$(sangulum explain hello --project hello-c --json) || code=$?
+[[ $code == 2 ]]
+jq -e '.ok == false and .error.code == "usage"' <<< "$failure"
+sangulum engine --json | jq -e '.schema_version == 1 and .operation == "engine" and .ok and .engine.available'
+sangulum agent verify --json --project hello-c <<< '{"schema_version":1,"changed":["src/main.c"]}' > "$work/response.json"
+check-jsonschema --schemafile "$schema" "$work/response.json"
+jq -e --argjson ids "$order" '.ok and .mode == "verify" and [.actions[].id] == $ids' "$work/response.json"
+status=$(isolated "$git" status --porcelain --untracked-files=all)
+[[ -z $status ]] || { echo "error: verification changed the examples" >&2; exit 1; }
