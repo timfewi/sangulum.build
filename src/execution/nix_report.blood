@@ -1,0 +1,45 @@
+/// Each installable must resolve to one derivation with named store outputs.
+namespace sangulum_build.verify
+
+@derive(Eq, Show, std.Json)
+pub struct NixResult {
+    @std.Json(rename: "drvPath")
+    pub derivation: str,
+    pub outputs: Map<str, str>,
+}
+
+priv fn nix_result(stdout: [u8]) -> Option<NixResult> {
+    let doc = (try std.json.Doc.parse_bytes_with(stdout, std.json.ParseOptions { surrogates: .Reject })).ok()?
+    let root = doc.root()
+    if !root.is_array() || root.len() != 1 { return .None }
+    let items = root.elems()
+    let item = items.next(root)?
+    if !item.is_object() { return .None }
+    let seen: Vec<str> = []
+    let fields = item.fields()
+    while fields.next(item) is .Some(field) {
+        let key = field.key_str()
+        if seen.contains(key) { return .None }
+        match key {
+            "drvPath" | "outputs" => {},
+            "startTime" | "stopTime" | "cpuUser" | "cpuSystem" => if !item.get(key)?.is_number() { return .None },
+            _ => return .None,
+        }
+        seen.push(key)
+    }
+    let result = (try doc.decode<Vec<NixResult>>()).ok()?[0]
+    if item.get("outputs")?.len() != result.outputs.len() { return .None }
+    if !sangulum_build.workspace.store_item(result.derivation) || !result.derivation.ends_with(".drv") || result.outputs.len() == 0 { return .None }
+    for name in result.outputs.keys_view() {
+        let path = result.outputs.lookup(name)?
+        if name.is_empty() || !sangulum_build.workspace.store_item(path) { return .None }
+    }
+    .Some(result.clone())
+}
+
+priv fn nix_evidence(action: sangulum_build.graph.Action, result: Option<NixResult>, baseline: Option<NixResult>) -> Evidence {
+    if !action.command.contains("--rebuild") || result.is_none() || result != baseline {
+        return unproved("expected a Nix rebuild of the same derivation and outputs")
+    }
+    Evidence { counts: .Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }) }
+}

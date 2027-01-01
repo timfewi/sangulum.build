@@ -299,8 +299,8 @@ priv fn list_steps(targets: Vec<sangulum_build.manifest.Target>, closure: Vec<u6
     let steps: Vec<Step> = []
     for at in closure {
         let target = targets[at]
-        if target.role != .Test { steps.push(Step { id: "${target.name}:build", target: at, kind: .Build }) }
-        if !target.tests.is_empty() { steps.push(Step { id: "${target.name}:test", target: at, kind: .Test }) }
+        if target.role != .Test || target.rule == .Nix { steps.push(Step { id: "${target.name}:build", target: at, kind: .Build }) }
+        if target.has_tests() { steps.push(Step { id: "${target.name}:test", target: at, kind: .Test }) }
     }
     steps.sort_by { a, b => a.id.cmp(b.id) }
     steps
@@ -308,14 +308,17 @@ priv fn list_steps(targets: Vec<sangulum_build.manifest.Target>, closure: Vec<u6
 
 /// Builds and standalone test targets wait for all actions of every
 /// direct dependency. An attached test continues to compile its own
-/// sources independently so a failed build cannot hide its result.
+/// sources independently. Nix compares its result with the preceding build.
 priv fn find_needs(graph: Graph, steps: Vec<Step>) -> Vec<Vec<u64>> {
     let owned: Vec<Vec<u64>> = Vec.filled(graph.deps.len(), [])
     for at in 0..steps.len() { owned[steps[at].target].push(at) }
     let needs: Vec<Vec<u64>> = []
     for step in steps {
         let found: Vec<u64> = []
-        if step.kind == .Build || graph.manifest.targets[step.target].role == .Test {
+        let target = graph.manifest.targets[step.target]
+        if step.kind == .Test && target.rule == .Nix {
+            for at in owned[step.target] { if steps[at].kind == .Build { found.push(at) } }
+        } else if step.kind == .Build || target.role == .Test {
             for dep in graph.deps[step.target] { found.append_copy(owned[dep]) }
         }
         found.sort()

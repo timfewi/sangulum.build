@@ -84,6 +84,14 @@ priv fn pinned(path: str) -> bool {
     true
 }
 
+pub fn store_item(path: str) -> bool {
+    if !pinned(path) || (std.path.parent(path) ?? "") != "/nix/store" { return false }
+    for byte in std.bytes.of_str(std.path.file_name(path) ?? "") {
+        if !std.text.is_ascii_alnum(byte) && !(byte is '+' | '-' | '_' | '.' | '?' | '=') { return false }
+    }
+    true
+}
+
 priv fn immutable_file(path: str, executable: bool = true) -> Option<str> needs { std.sys.Fs } {
     if !pinned(path) { return .None }
     let .Some(real) = (try std.sys.Fs.resolve(path)).ok() else { return .None }
@@ -119,6 +127,7 @@ priv fn pins(tools: Tools) -> Option<Vec<str>> needs { std.sys.Fs } {
     }
     let .Some(env) = immutable_file(tools.env) else { return .None }
     let identities: Vec<str> = match tools.toolset.rule {
+        .Nix => return .None,
         .BloodProgram => {
             let .Some(program) = locate(dirs, "blood") else { return .None }
             let .Some(sh) = locate(dirs, "sh") else { return .None }
@@ -196,6 +205,7 @@ priv fn identify(action: sangulum_build.graph.Action, hashes: Map<str, str>,
     prepared: Option<str> = .None) -> Option<Fingerprint> {
     if action.kind == .Test && !sangulum_build.rules.keeps_programs(settings.toolset.rule) || action.outputs.len() > 1 || action.command.is_empty() { return .None }
     let is_expected = match settings.toolset.rule {
+        .Nix => false,
         .BloodProgram => action.inputs.contains("package.blood") && action.inputs.contains("package.lock"),
         .CProgram | .CppProgram | .JavaProgram | .RustProgram => true,
         .GoProgram => action.inputs.contains("go.mod")

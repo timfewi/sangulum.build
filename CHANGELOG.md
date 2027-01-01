@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.0] - 2027-01-01
+
+### Added
+
+- [Nix flake targets](docs/manifest.md#nix-flakes) build locked packages and checks. Verification compares fresh rebuilds with the original derivation and its store outputs.
+
 ## [0.1.1] - 2027-01-01
 
 ### Added
@@ -203,12 +209,3 @@ User-visible changes appear here, newest first. For older entries, see
 - Blood builds and tests keep compiled objects between requests in a private `blood-cache/`
   directory of 1 GiB. After an edit only the affected modules
   [compile again](docs/reuse.md#build-reuse). The programs are the same bytes, and all tests still run.
-
-## [0.0.6] - 2026-12-31
-
-### Added
-
-- `sangulum-lang add_input` declares a new file for one target if a host grants it. It picks the file list or
-  the manifest that needs the entry and [prints the new text](docs/language/WORKFLOW.md#edit-a-manifest) as JSON.
-- `sangulum-lang merge` judges branches that add inputs. Before, the first new file made the
-  answer inconclusive.

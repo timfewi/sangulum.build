@@ -1,0 +1,83 @@
+namespace sangulum_build.rules
+
+priv const FLAKE: str = r#"target package {
+    rule "nix-build"
+    entry "packages.x86_64-linux.default"
+    inputs ["flake.lock", "flake.nix"]
+    needs []
+}
+"#
+
+test "Nix checks use the declared lists, follow their package and rebuild the same attribute" {
+    provide { std.sys.SystemFs } {
+        let project = "examples/flake"
+        let files = sangulum_build.manifest.read("$project/BUILD.sangulum")?
+        let manifest = sangulum_build.manifest.parse_files(files)?
+        sangulum_build.manifest.check_inputs(project, manifest, files)?
+        sangulum_build.undeclared.check(project, manifest)?
+        let graph = sangulum_build.graph.resolve(move manifest)?
+        let actions = sangulum_build.graph.expand(graph, ["greeting"])?
+        assert actions.map { a => a.id.clone() } == ["message:build", "greeting:build", "greeting:test"]
+        assert actions[1].needs == ["message:build"] && actions[2].needs == ["greeting:build"]
+        assert graph.manifest.targets[0].has_tests() && !graph.manifest.targets[1].has_tests()
+        for action in actions {
+            assert action.inputs == ["flake.lock", "flake.nix", "message.txt"] && action.outputs.is_empty()
+            let args = action.command
+            assert args[0] == "nix" && args[3] == "build"
+            for flag in ["--offline", "--no-link", "--no-update-lock-file", "--no-accept-flake-config", "--no-use-registries", "--no-eval-cache", "--json"] {
+                assert args.contains(flag)
+            }
+            assert !args.contains("--no-write-lock-file")
+            assert args.contains("--rebuild") == (action.kind == .Test)
+            let prefix = if action.target == "greeting" { "checks.x86_64-linux.greeting" } else { "packages.x86_64-linux.default" }
+            assert args[args.len() - 1] == "path:.?lastModified=1#.$prefix"
+        }
+        let selection = sangulum_build.affected.select(graph, ["flake.files"])
+        assert selection.edited.to_vec() == [0, 1]
+    }
+}
+
+test "Nix packages opt into one reproducibility test by marking the flake" {
+    let source = FLAKE.replace("\"flake.nix\"", "test \"flake.nix\"")
+    assert sangulum_build.language.format(sangulum_build.language.parse(source)?) == source
+    let graph = sangulum_build.graph.resolve(sangulum_build.manifest.parse(source)?)?
+    let actions = sangulum_build.graph.expand(graph, ["package"])?
+    assert actions.len() == 2 && actions[1].needs == ["package:build"]
+    assert actions[1].command.contains("--rebuild") && actions[1].kind == .Test
+}
+
+test "Nix rules reject arbitrary installables, unlocked inputs and unsupported fields" {
+    let name = "packages.x86_64-linux.default"
+    for entry in ["", "packages..default", "checks.x86_64-linux.default", "packages.x86_64-linux", "packages.x86_64-linux.a.b",
+        "packages.x86_64-linux.app^*", "packages.x86_64-linux.--impure", "packages.x86_64-linux.x y", "path:../other#app", "--expr"] {
+        let .Err(error) = try sangulum_build.manifest.parse(FLAKE.replace(name, entry)) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.contains("packages.SYSTEM.NAME")
+    }
+    for (from, to, reason) in [
+        ("nix-build", "nix-check", "checks.SYSTEM.NAME"),
+        ("    entry \"packages.x86_64-linux.default\"", "", "missing field"),
+        ("\"flake.lock\", ", "", "declare "),
+        (", \"flake.nix\"", "", "declare "),
+        ("\"flake.lock\"", "test \"flake.lock\"", "one derivation"),
+        ("needs []", "outputs [\"result\"] needs []", "keeps its results in the store"),
+        ("needs []", "profile \"dev\" needs []", "has no profiles"),
+        ("needs []", "native [] needs []", "cannot use C"),
+    ] {
+        let .Err(error) = try sangulum_build.manifest.parse(FLAKE.replace(from, to)) else { assert false; return }
+        assert error.code == "invalid_manifest" && error.message.contains(reason)
+    }
+}
+
+test "Nix source discovery catches new modules without claiming another project" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/module")?
+        std.sys.Fs.make_dir_all("/app/other")?
+        for path in ["flake.lock", "flake.nix", "module/default.nix", "other/BUILD.sangulum", "other/flake.nix"] {
+            std.sys.write_text("/app/$path", "")?
+        }
+        let manifest = sangulum_build.manifest.parse(FLAKE)?
+        let .Err(error) = try sangulum_build.undeclared.check("/app", manifest) else { assert false; return }
+        assert error.code == "undeclared_source" && error.message.contains("module/default.nix")
+        assert !error.message.contains("other/flake.nix")
+    }
+}

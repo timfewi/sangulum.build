@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the package of flake.nix and lets it verify every example twice, as CI does. The programs get no variable but
-# HOME and a PATH whose tools fail, so the package has to bring all of them. The second run must reuse what the first
-# one built.
+# HOME and a PATH whose tools fail, so the package has to bring all of them. The second run must reuse compiler
+# outputs. Nix compares fresh rebuilds with the store.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -16,7 +16,7 @@ for tool in chmod cp find tar; do
     printf '#!/bin/sh\necho "error: the package started %s of the caller" >&2\nexit 1\n' "$tool" > "$work/unusable/$tool"
     chmod +x "$work/unusable/$tool"
 done
-cp -R examples/hello-* "$work/examples"
+cp -R examples/hello-* examples/flake "$work/examples"
 cp -R examples/hello-blood "$work/recipe"
 sed -i 's/^    src: .*/&\n    entry: "hello.main"/' "$work/recipe/package.blood"
 cd "$work/examples"
@@ -67,6 +67,23 @@ for project in hello-*; do
         printf '%s\n' "$project: $expected"
     done
 done
+
+echo "== Nix store"
+report=$(sangulum verify greeting --project flake --json) || { printf '%s\n' "$report" >&2; exit 1; }
+jq -e '.ok and .artifacts == [] and [.actions[].reason] == ["nix_store", "nix_store", "tests_always_run"]
+    and .actions[1].nix == .actions[2].nix and .actions[2].tests.passed == 1' <<< "$report"
+request='{"schema_version":1,"changed":["flake.files"]}'
+code=0
+missing=$(sangulum agent plan --json --project flake <<< "$request") || code=$?
+[[ $code == 1 ]]
+jq -e '.error.code == "missing_coverage" and .missing_tests == ["message"]' <<< "$missing"
+sed -i 's/^source "flake.nix"$/test "flake.nix"/' flake/flake.files
+sangulum agent verify --json --project flake <<< "$request" > "$work/flake.json"
+check-jsonschema --schemafile "$schema" "$work/flake.json"
+jq -e '.ok and .tests == ["message:test", "greeting:test"] and .missing_tests == []
+    and all(.actions[]; .decision == "executed" and .nix.outputs.out != null)
+    and all(.actions[] | select(.kind == "test"); .tests.executed == 1 and .tests.passed == 1)' "$work/flake.json"
+isolated "$git" restore -- flake/flake.files
 
 echo "== CLI v1"
 for command in affected "explain hello" plan; do

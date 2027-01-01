@@ -17,6 +17,8 @@ pub enum Rule {
     JavaProgram
     /// Crates of Cargo packages.
     RustProgram
+    /// A package or check in a locked Nix flake.
+    Nix
 }
 
 /// What a target uses from C, whatever its language is. A library also needs `c`.
@@ -72,6 +74,8 @@ pub struct Target {
 }
 
 pub fn Target.toolset(target: Target) -> Toolset { Toolset { rule: target.rule, native: target.native } }
+
+pub fn Target.has_tests(target: Target) -> bool { target.role == .Test || !target.tests.is_empty() }
 
 /// All targets, sorted bytewise by name.
 @derive(Eq, Show)
@@ -216,7 +220,7 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
         inputs: read_paths(declared.name.value, "inputs", declared.inputs)?,
         tests: sorted_values(declared.inputs.items.filter { item => item.mark == .Test }),
         lists: sorted_values(declared.lists),
-        outputs: read_paths(declared.name.value, "outputs", declared.outputs, role == .Test || role == .Library && sangulum_build.rules.checks_library(rule))?,
+        outputs: read_paths(declared.name.value, "outputs", declared.outputs, rule == .Nix || role == .Test || role == .Library && sangulum_build.rules.checks_library(rule))?,
         deps: read_list(declared.name.value, "needs", declared.needs)?,
     }
     for need in declared.needs.items {
@@ -224,7 +228,7 @@ priv fn read_target(declared: sangulum_build.language.Declaration) -> Target fai
     }
     check_lists(declared, target.inputs)?
     sangulum_build.rules.check(rule, declared, target)?
-    if target.tests.is_empty() && role != .Library {
+    if target.tests.is_empty() && role != .Library && rule != .Nix {
         fail fault(declared, "inputs", declared.inputs.start, "write `test` before each file whose tests the target runs, at least one")
     }
     target

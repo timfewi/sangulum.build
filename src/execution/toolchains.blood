@@ -137,6 +137,14 @@ priv const JAVA_RECIPE: [(str, Source); 9] = [
     ("LC_ALL", .Fixed("C.UTF-8")),
 ]
 
+priv const NIX_RECIPE: [(str, Source); 5] = [
+    ("PATH", .ToolPath),
+    ("HOME", .Home),
+    ("TMPDIR", .Engine),
+    ("XDG_CACHE_HOME", .Engine),
+    ("LC_ALL", .Fixed("C")),
+]
+
 priv fn variables(tools: Tools) -> Vec<(str, Source)> {
     match tools.toolset.rule {
         .BloodProgram => BLOOD_RECIPE.to_vec(),
@@ -144,6 +152,7 @@ priv fn variables(tools: Tools) -> Vec<(str, Source)> {
         .GoProgram => if tools.toolset.native.c { native_go_variables(tools) } else { GO_RECIPE.to_vec() },
         .JavaProgram => JAVA_RECIPE.to_vec(),
         .RustProgram => rust_variables(tools),
+        .Nix => NIX_RECIPE.to_vec(),
     }
 }
 
@@ -219,6 +228,7 @@ priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { st
         .GoProgram => "SANGULUM_GO_V1_PATH",
         .JavaProgram => "SANGULUM_JAVA_V1_PATH",
         .RustProgram => "SANGULUM_RUST_V1_PATH",
+        .Nix => "SANGULUM_NIX_V1_PATH",
     }
     let path = read_search_path(name)?
     if needs_unix_tools(toolset) && name != "SANGULUM_C_V1_PATH" { path = "$path:${read_search_path("SANGULUM_C_V1_PATH")?}" }
@@ -226,7 +236,7 @@ priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { st
         .BloodProgram => read_path("BLOOD_CC")?,
         .CProgram | .CppProgram | .RustProgram => native_compiler()?,
         .GoProgram => if native.c { native_compiler()? } else { "" },
-        .JavaProgram => "",
+        .JavaProgram | .Nix => "",
     }
     let entries = path.split(":")
     for entry in entries {

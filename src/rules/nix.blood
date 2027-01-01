@@ -1,0 +1,38 @@
+/// Locked flake attributes. The only installable is the staged project.
+namespace sangulum_build.rules
+
+priv fn check_nix(declared: sangulum_build.language.Declaration, target: sangulum_build.manifest.Target)
+    fails { sangulum_build.language.Fault } {
+    let group = if target.role == .Test { "checks" } else { "packages" }
+    let parts = target.entry.split(".")
+    if parts.len() != 3 || parts[0] != group || !parts.all(sangulum_build.manifest.is_name) {
+        let at = if declared.entry is .Some(entry) { entry.start } else { declared.name.start }
+        let reason = "use `$group.SYSTEM.NAME`, for example `$group.x86_64-linux.default`, without a flake URL or flags"
+        fail sangulum_build.manifest.fault(declared, "entry", at, reason)
+    }
+    for path in ["flake.nix", "flake.lock"] {
+        if !target.inputs.contains(path) {
+            fail sangulum_build.manifest.fault(declared, "inputs", declared.inputs.start, "declare `$path` for the locked flake")
+        }
+    }
+    for file in declared.inputs.items {
+        if file.mark == .Test && file.value != "flake.nix" {
+            fail sangulum_build.manifest.fault(declared, "inputs", file.start,
+                "Nix checks one derivation, use `test \"flake.nix\"` for a rebuild and list other files as sources")
+        }
+    }
+    if !target.outputs.is_empty() {
+        fail sangulum_build.manifest.fault(declared, "outputs", declared.outputs.start, "Nix keeps its results in the store, remove `outputs`")
+    }
+}
+
+priv fn nix_command(target: sangulum_build.manifest.Target, kind: sangulum_build.graph.Kind) -> Vec<str> {
+    let words: Vec<str> = [
+        "nix", "--extra-experimental-features", "nix-command flakes", "build",
+        "--offline", "--no-link", "--no-update-lock-file",
+        "--no-accept-flake-config", "--no-use-registries", "--no-eval-cache", "--json",
+    ]
+    if kind == .Test { words.push("--rebuild") }
+    words.push("path:.?lastModified=1#.${target.entry}")
+    words
+}

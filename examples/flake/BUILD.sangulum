@@ -1,0 +1,13 @@
+target greeting {
+    rule "nix-check"
+    entry "checks.x86_64-linux.greeting"
+    inputs [list "flake.files"]
+    needs [message]
+}
+
+target message {
+    rule "nix-build"
+    entry "packages.x86_64-linux.default"
+    inputs [list "flake.files", "message.txt"]
+    needs []
+}

@@ -1,3 +1,8 @@
+source "flake/BUILD.sangulum"
+source "flake/flake.files"
+source "flake/flake.lock"
+source "flake/flake.nix"
+source "flake/message.txt"
 source "hello-blood/BUILD.sangulum"
 source "hello-blood/package.blood"
 source "hello-blood/package.lock"

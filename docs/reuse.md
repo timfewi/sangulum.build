@@ -16,6 +16,15 @@ this directory.
 | `jobs/` | Locks for [concurrent requests](#concurrent-requests) |
 | `outputs/` | Copies that [`--keep-outputs`](cli.md#keeping-executables) made for you |
 
+## Nix store
+
+For [Nix flakes](manifest.md#nix-flakes) every request invokes Nix on the declared files.
+The Nix store owns substitution and reuse. Sangulum keeps no copy or cache entry for a
+store path, so `--keep-outputs` does not publish it. A build reports `executed` with
+`nix_store` even on a warm store. Verification counts a test only after `--rebuild`
+succeeds for the same derivation and named outputs. On a cold store the first build
+establishes the comparison result, so the top-level check can run twice.
+
 ## Incremental planning
 
 `verify` remembers the last successful computation for each canonical project
