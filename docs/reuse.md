@@ -311,17 +311,29 @@ that nobody used for the longest time until they need at most 1.5 GiB.
 ## Concurrent requests
 
 Use the same private `SANGULUM_BUILD_HOME` on a local filesystem for all
-requests that should share work. Live requests also share the slots for build
-and test commands. There is one slot for every two CPUs, from 1 to 8, and each
-command can use as many threads, but at least 2. Together they can have more
-threads than there are CPUs, because a compiler is busy on all of them only for
-a part of its time.
+requests that should share work. To set a common limit, give every client
+the same budgets. Each build or test command takes one shared slot. Build
+uses the smallest slot count allowed by these settings:
 
-Set `SANGULUM_BUILD_CPUS` to leave room for other programs, to save memory or if
-a container limits the CPU time by a quota, which Build does not see. Eight
-Blood compilers can need 3 GiB and more. Requests with different settings can
-work side by side: one with fewer slots waits for the first of them only. The
-setting changes neither a plan nor a fingerprint nor the bytes of an artifact.
+- `SANGULUM_BUILD_CPUS`: one slot per two CPUs, rounded down, with a minimum
+  of one slot and a maximum of eight. By default Build uses the CPUs allowed
+  to the process. Set this explicitly for a container with a CPU time quota.
+- `SANGULUM_BUILD_MEMORY_MIB`: allow 512 MiB per command, including compiler
+  threads. Build rounds down to whole slots and rejects less than 512 MiB.
+- `SANGULUM_BUILD_IO_SLOTS`: allow one command per I/O slot, from one to eight.
+  Leave this and the memory budget unset to use the CPU count alone.
+
+For example, eight CPUs allow four commands. A memory budget of 1024 MiB
+reduces that to two. With one I/O slot the clients run one command at a time.
+The compiler thread setting still comes from the CPU count (four in this
+example, at least two). These are scheduling estimates. Actual memory use,
+CPU time and I/O throughput depend on the command. Use operating system
+controls if you need hard limits.
+
+Each client computes its own slot count. A client with two slots competes
+for slots 0 and 1. Another with four can also use slots 2 and 3, even while
+the first is waiting. Changing a budget leaves plans, fingerprints and
+artifact bytes unchanged. Cache hits need no slot.
 
 Independent actions of one request can use all slots. When a slot becomes free
 the scheduler can start another ready action. Every action waits for all its
@@ -334,7 +346,7 @@ When requests compete for a slot, each has one place in the queue. Build groups
 them by the resolved project directory, so two worktrees get separate turns.
 When a command starts, later requests from its project move behind the other
 waiting projects. Within a project the oldest eligible request goes first.
-A request with a larger CPU budget can take a higher slot without displacing
+A request with more slots can take a higher slot without displacing
 an earlier request that can only use lower slots.
 
 With equal budgets, the first waiter of a new project waits for at most one

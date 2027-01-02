@@ -35,7 +35,7 @@ fn commit(dir: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoErr
 
 /// The environment of a request whose state directory is `home`. Four CPUs stand for two commands with two threads.
 fn with_home(home: str, cpus: str = "4") -> std.sys.EnvPatch fails { std.Malformed } {
-    std.sys.EnvPatch.new().set("SANGULUM_BUILD_HOME", home)?.set(CPUS, cpus)?
+    std.sys.EnvPatch.new().unset_all([MEMORY, IO_SLOTS]).set("SANGULUM_BUILD_HOME", home)?.set(CPUS, cpus)?
 }
 
 /// The names in the directory for runs, which is empty if nothing runs.

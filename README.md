@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.4 is still in development and has not reached alpha.**
+> **0.2.5 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -151,6 +151,9 @@ Run `sangulum verify hello --project examples/hello-go` from two worktrees
 with the same private `SANGULUM_BUILD_HOME`. The requests can share a build,
 and each runs its own tests. Under load, the worktrees
 [take turns starting commands](docs/reuse.md#concurrent-requests).
+To share at most two command slots, set `SANGULUM_BUILD_IO_SLOTS=2` in
+both shells. You can also set a memory budget in MiB with
+`SANGULUM_BUILD_MEMORY_MIB`. Build estimates 512 MiB per command.
 
 ### Try C and SQLite
 

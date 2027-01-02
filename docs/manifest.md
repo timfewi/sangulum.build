@@ -92,7 +92,9 @@ build starts. The workspace receives source files only. Linking a program
 against another target's output is outside this contract.
 
 Independent actions can wait for [other projects](reuse.md#concurrent-requests)
-to finish a command. This does not add a dependency or change the plan.
+to finish a command. CPU, memory and I/O budgets apply to build and test
+commands across projects. Set them in the caller's environment. They leave
+the target declarations, dependencies and plan unchanged.
 
 In the Blood example, `compiler` depends on `parser` and `parser` on `core`,
 so `compiler` reads these files:
