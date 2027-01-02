@@ -217,9 +217,9 @@ priv fn skip_code(text: str, start: u64, level: u64) -> Option<u64> {
             } else if byte == '}' && level > 0 { return .Some(at + 1) }
             at += 1
             if byte == '@' {
-                let start = at
+                let name_start = at
                 while at < text.len() && is_name(text.byte(at)) { at += 1 }
-                let name = text[start..at].clone()
+                let name = text[name_start..at].clone()
                 if !(ATTRIBUTES.any { known => known == name }) { return .None }
             }
         }
@@ -373,7 +373,7 @@ pub fn Run.dispatch(mut run: Run, at: u64, action: sangulum_build.graph.Action, 
     if action.kind == .Test {
         let key: Option<Fingerprint> = .None
         if closed_inputs(toolset, action, run.files) && !asks_host(run, toolset, action.inputs) { key = fingerprint(run, action, completed) }
-        let .Some(child) = launch(mut run, toolset, words, action.inputs, true, wait, action.id, key.clone())? else { return .Busy }
+        let .Some(child) = launch(mut run, toolset, words, action.inputs, true, wait, action.id, key)? else { return .Busy }
         jobs.push_linear(Job { at, reason: "tests_always_run", child, key, lock: .None })
         return .Started
     }
