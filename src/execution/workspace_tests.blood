@@ -446,6 +446,25 @@ test "an Engine that hangs costs a recovery no more than its limit for all runs"
     }
 }
 
+test "only Blood tests need the standard tools on their own path" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("blood-tools")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let rule = sangulum_build.manifest.Toolset { rule: .BloodProgram }
+        std.sys.Env.Test.set("BLOOD_CC", "$dir/clang")
+        std.sys.Env.Test.set("SANGULUM_BLOOD_V1_PATH", "$dir/missing:$dir")
+        for name in ["env", "blood", "sh"] { write_copy("$dir/$name", "tool", true)? }
+        find_tools(rule)?
+        for name in ["git", "find", "tar", "chmod", "cp", "ln", "mkdir", "mkfifo", "rm", "touch"] {
+            let .Err(error) = try find_tools(rule, true) else { assert false; return }
+            assert error.code == "tool_unavailable" && error.message == "Blood tests need `$name` on SANGULUM_BLOOD_V1_PATH"
+            write_copy("$dir/$name", "tool", true)?
+        }
+        assert find_tools(rule, true)?.env == "$dir/env"
+    }
+}
+
 test "Go setup errors name its own tool path and need no Blood settings" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         for (path, message) in [

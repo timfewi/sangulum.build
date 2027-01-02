@@ -35,9 +35,16 @@ finish() {
 compile() {
     object=$work/$((started + 1)).o
     case $1 in
-        *.c) start $guard "$CC" -std=c17 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
-        *) start $guard "$CXX" -std=c++20 $flags ${CPPFLAGS-} -c "$1" -o "$object" ;;
+        *.c) set -- "$CC" -std=c17 $flags ${CPPFLAGS-} -c "$1" ;;
+        *) set -- "$CXX" -std=c++20 $flags ${CPPFLAGS-} -c "$1" ;;
     esac
+    if [ -n "${CCACHE_DIR-}" ] && [ -d "$CCACHE_DIR" ]; then
+        # A collision only delays a compiler. ccache checks the preprocessed source under the lock.
+        sum=$(printf '%s\0' "$@" | cksum)
+        bucket=$((${sum%% *} % 256))
+        set -- flock --close "$CCACHE_DIR/.compile-$bucket" "$@"
+    fi
+    start $guard "$@" -o "$object"
 }
 link() { start $guard "$linker" -o "$@" $objects ${LDFLAGS-} -lm; }
 run_tests() {
@@ -75,6 +82,7 @@ esac
 
 /// What the script starts apart from the compilers.
 pub const C_TOOLS: [str; 9] = ["ar", "cat", "dirname", "mkdir", "mktemp", "mv", "rm", "sh", "tar"]
+pub const C_CACHE_TOOLS: [str; 2] = ["cksum", "flock"]
 
 /// Whether `rule` compiles the file `path` on its own. C++ targets can have C sources as well.
 priv fn is_unit(rule: sangulum_build.manifest.Rule, path: str) -> bool {

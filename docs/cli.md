@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.2.1
+Sangulum Build 0.2.2
 Build and test exactly what a change affects.
 
 Usage
@@ -596,9 +596,18 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 The package `default` and the [development shell](../flake.nix) set the variables of all languages. In
 the package, `sangulum` finds the Engine beside itself, while the shell sets `SANGULUM_ENGINE`. Neither
 sets the last two.
+
+Before a Blood test runs, `verify` looks for `blood`, `sh`, `git`, `find`, `tar`,
+`chmod`, `cp`, `ln`, `mkdir`, `mkfifo`, `rm` and `touch` on the test's search path.
+Install missing tools in `SANGULUM_BLOOD_V1_PATH`. Setting the caller's `PATH` alone
+does not make them available inside a test. Build-only Blood libraries skip this check.
+
 In a shell of your own, note that Blood takes the newest versioned linker it finds, such as
 `ld.lld-18` in `/usr/bin`. Clang from Nix cannot use that one, so put the matching
 `ld.lld-23` on `SANGULUM_BLOOD_V1_PATH`.
+
+For C and C++ object reuse, include `cksum` and `flock` with the cache drivers
+on `SANGULUM_C_V1_PATH`.
 
 Run `sangulum engine` to check the backend. Then run
 `sangulum verify TARGET --project DIR` with your target and project.
@@ -699,7 +708,7 @@ If stdout cannot take the object, for example on a full disk, the status is 1 fo
 | `cleanup_failed` | The workspace of a run could not be removed. The message names it. If it says that a later request removes it, there is nothing to do. Otherwise look at the directory yourself. |
 | `missing_commit` | `verify` starts each command from a copy of the commit that `HEAD` names, and `--since` needs it too. The message names the commands of Git that create one. Let Git ignore files that do not belong into it first. If there is a repository that Git does not open, its message on stderr says why. |
 | `engine_unavailable`, `engine_invalid_response`, `engine_unsupported` | Install the [Engine](#engine) that belongs to this version. |
-| `tool_unavailable` | Install [`sangulum-lang`](#lang) beside `sangulum`, or Git for [`--since`](#changes-since-a-commit). |
+| `tool_unavailable` | Add the named [Blood test tool](#verify) to `SANGULUM_BLOOD_V1_PATH`, install [`sangulum-lang`](#lang) beside `sangulum`, or install Git for [`--since`](#changes-since-a-commit). |
 | `git_failed` | Read the message of Git on stderr. In a shallow clone, fetch more commits. If Git names too many files, let it ignore new files that do not belong to the project, or verify all targets by name. |
 | `interrupted` | The request was stopped by a signal. Repeat it. |
 | `invalid_plan` | Build contradicts itself. Please [report](https://github.com/timfewi/sangulum.build/issues) this. |

@@ -427,7 +427,8 @@ blood --frozen build diamond.parser.main --dev -o build/parser
 blood --frozen test src/parser.blood
 ```
 
-`verify` adds `--json` to the test command to check its report.
+`verify` checks the [test tools](cli.md#verify) before starting a workspace
+and adds `--json` to the test command to check its report.
 
 - `entry` is the function to run, with its namespace.
 - Write `test` before every `.blood` source whose `test` blocks the target runs. A program needs at least

@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.1 is still in development and has not reached alpha.**
+> **0.2.2 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -158,7 +158,8 @@ sangulum verify hello --project examples/hello-sqlite
 ```
 
 The second request reuses the executable and runs the SQLite test again.
-Edit `include/name.h` or `message.txt` to trigger a rebuild. The
+Edit `include/name.h` or `message.txt` to trigger a rebuild. For standalone C and C++,
+`verify` lets parallel commands share an object as soon as the compiler finishes. The
 [Ichnora benchmark](docs/reuse.md#local-ichnora-benchmark) measures the same
 workflow on a larger project with vendored dependencies.
 

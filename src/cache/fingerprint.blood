@@ -141,6 +141,12 @@ priv fn pins(tools: Tools) -> Option<Vec<str>> needs { std.sys.Fs } {
                 let .Some(program) = locate(dirs, name) else { return .None }
                 found.push(program)
             }
+            if (rule is .CProgram | .CppProgram) && !tools.cached_compiler.is_empty() {
+                for name in sangulum_build.rules.C_CACHE_TOOLS {
+                    let .Some(program) = locate(dirs, name) else { return .None }
+                    found.push(program)
+                }
+            }
             found
         },
         .GoProgram => {

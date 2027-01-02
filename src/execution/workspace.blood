@@ -95,9 +95,11 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     for target in targets { toolsets.insert(target.name.clone(), target.toolset()) }
     let checks = Set.new<str>()
     let selected: Set<sangulum_build.manifest.Toolset> = Set.new()
+    let testing = Set.new<sangulum_build.manifest.Toolset>()
     for action in actions {
         let toolset = toolsets.get(action.target) catch { NotFound => fail invalid("unknown target `${action.target}` in the plan") }
         let _ = selected.insert(toolset)
+        if action.kind == .Test { let _ = testing.insert(toolset) }
         if action.kind == .Build && action.outputs.is_empty() { let _ = checks.insert(action.id.clone()) }
     }
     let root = find_root(source, selected.items_view().any { toolset => toolset.rule == .BloodProgram })?
@@ -106,7 +108,9 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     }
     let tools: Map<sangulum_build.manifest.Toolset, Tools> = Map.new()
     let budget = read_budget()?
-    for toolset in selected.items_view() { tools.insert(toolset, Tools { workers: budget.workers, ..find_tools(toolset)? }) }
+    for toolset in selected.items_view() {
+        tools.insert(toolset, Tools { workers: budget.workers, ..find_tools(toolset, testing.contains(toolset))? })
+    }
     let files = capture(source, actions)?
     let hashes = file_digests(files)
     let asking = if selected.items_view().any({ toolset => toolset.native.c }) { find_asking(files) } else { Set.new() }
