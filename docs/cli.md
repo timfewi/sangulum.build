@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.2.2
+Sangulum Build 0.2.3
 Build and test exactly what a change affects.
 
 Usage
@@ -596,6 +596,10 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 The package `default` and the [development shell](../flake.nix) set the variables of all languages. In
 the package, `sangulum` finds the Engine beside itself, while the shell sets `SANGULUM_ENGINE`. Neither
 sets the last two.
+
+For [Rust crate reuse](reuse.md#compiled-rust-crates), choose Cargo with a separate output directory
+per crate, as in Cargo 1.100. Cargo 1.99 with a shared `deps` directory still builds and tests the project.
+If Go reports `unsupported_inputs`, check [CGo search paths](reuse.md#build-reuse).
 
 Before a Blood test runs, `verify` looks for `blood`, `sh`, `git`, `find`, `tar`,
 `chmod`, `cp`, `ln`, `mkdir`, `mkfifo`, `rm` and `touch` on the test's search path.

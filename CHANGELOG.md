@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.3] - 2027-01-02
+
+### Fixed
+
+- Reuse Rust crates vendored in the Nix store.
+- Skip reuse for CGo flags with host paths.
+
 ## [0.2.2] - 2027-01-02
 
 ### Fixed

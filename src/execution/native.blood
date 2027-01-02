@@ -93,10 +93,22 @@ priv fn find_asking(files: Map<str, std.bytes.Bytes>) -> Set<str> {
         let text = std.text.from_utf8_lossy(bytes.view_of())
         let name = std.path.file_name(path) ?? ""
         let is_asking = asks_for_host_files(text) || asks_for_processor(text)
+            || name.ends_with(".go") && cgo_paths(text)
             || name == "build.rs" && names_host_files(text) || name == "package.blood" && has_host_flags(text)
         if is_asking { let _ = found.insert(path.clone()) }
     }
     found
+}
+
+/// A relative include can search outside the workspace through a flag in a Go source.
+priv fn cgo_paths(text: str) -> bool {
+    if !text.contains("#cgo") { return false }
+    for line in text.lines() {
+        let .Ok(directive) = try std.text.split_once(line, "#cgo") else { continue }
+        let flags = directive.after.replace(r"${SRCDIR}/", "")
+        if flags.contains("/") || flags.contains("..") || flags.contains("\\") { return true }
+    }
+    false
 }
 
 /// Whether a compiler shall use whatever the processor of the host can do.

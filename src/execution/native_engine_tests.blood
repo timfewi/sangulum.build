@@ -69,6 +69,45 @@ test "native builds reuse verified bytes, refresh SQLite tests and track headers
     }
 }
 
+@timeout(ms: 120000)
+test "Go notices a header that appears and disappears on a host include path" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-native")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let header = temp.join("optional.h")?
+        sangulum_build.workspace.write(project, "go.mod", "module probe\n\ngo 1.24\n")?
+        sangulum_build.workspace.write(project, "probe.go", "package probe\n\n/*\n#cgo CFLAGS: -I${temp.path()}\n#if __has_include(<optional.h>)\n#error optional header found\n#endif\n*/\nimport \"C\"\n")?
+        sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target probe {
+    rule "go-library"
+    native ["c"]
+    entry "."
+    inputs ["go.mod", "probe.go"]
+    outputs ["build/probe.a"]
+    needs []
+}
+"#)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            let first = verify_target(project, "probe")?
+            assert first.failures().is_empty() && first.steps[0].reason == "unsupported_inputs"
+            std.sys.Fs.symlink("${std.sys.Env.var("SANGULUM_SQLITE3_INCLUDE") ?? ""}/sqlite3.h", header)?
+            let warm = verify_target(project, "probe")?
+            assert warm.failures() == ["probe:build"]
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("optional header found")
+            provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(temp.join("fresh")?)?) } {
+                assert verify_target(project, "probe")?.failures() == warm.failures()
+            }
+            std.sys.Fs.remove(header)?
+            let again = verify_target(project, "probe")?
+            assert again.failures().is_empty() && again.steps[0].reason == "unsupported_inputs"
+            assert again.artifacts == first.artifacts
+            assert !std.sys.Fs.exists("$home/cgo-cache")? && !std.sys.Fs.exists("$home/ccache")?
+        }
+    }
+}
+
 @timeout(ms: 80000)
 test "Go writes a library with SQLite, and a test target needs it" {
     provide { sangulum_build.workspace.Machine } {

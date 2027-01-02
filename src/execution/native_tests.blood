@@ -288,6 +288,15 @@ test "C is only reused if no program of its script can change" {
     }
 }
 
+test "Go flags can make a relative include depend on a host directory" {
+    for line in ["// #cgo CFLAGS: -I/opt/include", "#cgo linux CPPFLAGS: -I /opt", "#cgo LDFLAGS: -L\"/lib\"",
+        "#cgo CXXFLAGS: -isystem /usr", "#cgo CFLAGS: -I..", r"#cgo CFLAGS: -I${SRCDIR}/../outside"] {
+        assert cgo_paths("package probe\n$line\nimport \"C\"\n")
+    }
+    assert !cgo_paths("// #cgo CFLAGS: -Iinclude -O2\n// #cgo LDFLAGS: -lm\nimport \"C\"\n")
+    assert !cgo_paths(r"#cgo CFLAGS: -I${SRCDIR}/include")
+}
+
 test "C that asks for files of the host is built every time" {
     for line in ["#ifdef __has_include", "#if defined(__has_include) && __has_include(<optional>)", "#if __has_include_next( \"lib/value.h\" )",
         "#if __has_embed(\"data.bin\")", "# define __has_include(x) 0",
