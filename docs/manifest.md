@@ -566,6 +566,8 @@ go test -mod=vendor -trimpath -buildvcs=false -count=1 -json .
   The rule uses the local SDK with workspace discovery and module downloads
   disabled, and without C unless the target declares [`native`](#native-code).
   It cannot fetch missing dependencies.
+- Keep headers inside the project and declare them as inputs. A host path in
+  `#cgo` flags [prevents reuse](reuse.md#build-reuse).
 - List every owned `*_test.go` file with the word `test`. The build
   omits these files. The test action includes the selected target's test
   files and runs their package directories once each, sorted by path. Keep
@@ -680,7 +682,9 @@ target hello {
   the fixture does with `[lib]` and `[[bin]]`, only the targets that build a crate need them. A
   shared [file list](#tests-and-file-lists) keeps such files in one place.
 - Nothing is downloaded. `cargo vendor` copies all packages of the lock into the project and prints
-  settings for `.cargo/config.toml`. List both. The settings of the host do not count. Of the project, those in the
+  settings for `.cargo/config.toml`. List both. A pinned Cargo wrapper can also supply a vendor directory
+  in the Nix store. Keep `Cargo.lock` in the inputs in either case.
+  The settings of the host do not count. Of the project, those in the
   directory of the package and above it do, as if Cargo ran there. Do not set `rustc-wrapper` or a
   `runner` there, because Build uses both itself: such a value has no effect or makes Cargo stop. Tests run on the
   host, so they need its platform as `target`.

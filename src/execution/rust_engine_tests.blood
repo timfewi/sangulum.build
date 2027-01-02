@@ -231,6 +231,39 @@ priv fn changes(before: Map<str, (i64, i64)>, after: Map<str, (i64, i64)>) -> (u
     (added, used, replaced)
 }
 
+@timeout(ms: 30000)
+test "Rust reuses a vendored crate in the Nix store and still runs its caller's tests" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-rust")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let vendor = std.sys.Env.var("SANGULUM_TEST_RUST_VENDOR") ?? ""
+        assert vendor.starts_with("/nix/store/")
+        copy_project("fixtures/crates", project)?
+        replace_text(project, ".cargo/config.toml", "\"vendor\"", "\"$vendor/original\"")?
+        sangulum_build.workspace.write(project, "BUILD.sangulum", r#"target suite {
+    rule "rust-test"
+    inputs [".cargo/config.toml", "Cargo.lock", "Cargo.toml", "app/Cargo.toml", test "app/src/main.rs", "score/Cargo.toml", "score/src/lib.rs"]
+    needs []
+}
+"#)?
+        sangulum_build.workspace.commit(project)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
+            assert verify_target(project, "suite")?.failures().is_empty()
+            let first = kept_crates(home)?
+            assert first.len() == 3
+            let second = verify_target(project, "suite")?
+            assert step_of(second, "suite:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+            assert changes(first, kept_crates(home)?) == (0, 3, 0)
+            replace_text(project, ".cargo/config.toml", "$vendor/original", "$vendor/changed")?
+            let changed = verify_target(project, "suite")?
+            assert step_of(changed, "suite:test")?.tests == .Some(.Some(Counters { executed: 1, passed: 0, failed: 1, cached: 0 }))
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("Welcome, Rust!")
+        }
+    }
+}
+
 /// Adds an entry that is too large and that nobody used for a while, so the next request has to remove it.
 priv fn add_large_crate(home: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     std.sys.Fs.create_dir_mode("$home/rust-cache/old", 0o700)?

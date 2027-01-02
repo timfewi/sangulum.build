@@ -124,13 +124,19 @@ filled() {
 }
 describe() {
     printf '%s\0' "$PWD" "$@" '' && sort -z "$work/variables" || return 1
-    case $CARGO_MANIFEST_DIR/ in "$SANGULUM_ROOT"/*) ;; *) return 1 ;; esac
-    if [ -n "$vendored" ]; then
-        declared "$CARGO_MANIFEST_DIR" || return 1
-    else
-        unchanged "$SANGULUM_WORK/started" "$SANGULUM_ROOT" && own_sources > "$work/own" && [ -s "$work/own" ] || return 1
-        cat "$work/own" "$SANGULUM_WORK/names" "$SANGULUM_WORK/shared" || return 1
-    fi
+    case $CARGO_MANIFEST_DIR/ in
+        "$SANGULUM_ROOT"/*)
+            if [ -n "$vendored" ]; then
+                declared "$CARGO_MANIFEST_DIR" || return 1
+            else
+                unchanged "$SANGULUM_WORK/started" "$SANGULUM_ROOT" && own_sources > "$work/own" && [ -s "$work/own" ] || return 1
+                cat "$work/own" "$SANGULUM_WORK/names" "$SANGULUM_WORK/shared" || return 1
+            fi ;;
+        /nix/store/*)
+            [ -n "$vendored" ] && package=$(cd -P "$CARGO_MANIFEST_DIR" && pwd -P) || return 1
+            case $package in /nix/store/*) printf '%s\0' "$package" || return 1 ;; *) return 1 ;; esac ;;
+        *) return 1 ;;
+    esac
     [ -z "${OUT_DIR-}" ] || generated "$OUT_DIR" || return 1
     for item in $libraries; do
         kind=

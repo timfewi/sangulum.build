@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.2 is still in development and has not reached alpha.**
+> **0.2.3 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -81,6 +81,10 @@ The development shell puts `build/` on `PATH` and provides Blood 0.0.30,
 Clang 23.1.7, Go 1.27.5, OpenJDK 25.0.5.1, Rust 1.100.1 and [Sangulum Engine](https://github.com/timfewi/sangulum.engine).
 `sangulum` is the command for everything. `sangulum --help` lists what it can do, `sangulum engine` reaches
 the Engine and `sangulum lang` the tools for manifests.
+
+For Rust projects, run `sangulum verify hello --project examples/hello-rust --stats` twice.
+The second run reuses the build and runs the tests again. The [crate cache](docs/reuse.md#compiled-rust-crates)
+also works with vendored dependencies in the Nix store.
 
 Now ask why editing the parser affects the compiler.
 
@@ -158,7 +162,9 @@ sangulum verify hello --project examples/hello-sqlite
 ```
 
 The second request reuses the executable and runs the SQLite test again.
-Edit `include/name.h` or `message.txt` to trigger a rebuild. For standalone C and C++,
+Edit `include/name.h` or `message.txt` to trigger a rebuild. Keep CGo include
+paths inside the project. An absolute `#cgo` include path disables reuse.
+For standalone C and C++,
 `verify` lets parallel commands share an object as soon as the compiler finishes. The
 [Ichnora benchmark](docs/reuse.md#local-ichnora-benchmark) measures the same
 workflow on a larger project with vendored dependencies.

@@ -154,6 +154,12 @@ from `go-cache/` and the object budget. An input digest in `CGO_CFLAGS` and in
 the `-asmflags` of `GOFLAGS` also invalidates native compilation and Go assembly when a header
 outside a package or a linked archive changes. The standard library stays cached.
 
+A `#cgo` flag such as `-I/opt/include` can make even a relative include depend
+on the host. Build skips artifact and compiler reuse for a command when a
+`#cgo` line contains `/`, `..` or a backslash after the directive, ignoring
+the prefix `${SRCDIR}/`. This conservative check also catches some relative
+paths. It does not isolate the host filesystem.
+
 A Rust target is eligible if the shell, `env`, Cargo, `rustc`, the C compiler, the Unix tools of its script and SQLite
 lie in the immutable Nix store. Its key covers every staged path and byte, all these tools and the exact
 command. An edit of an integration test with the word `test` leaves the program as it is, one of a unit test does
@@ -253,6 +259,10 @@ compiled again, apart from the cases below.
 If a crate then has another compiled form, the crates that use it follow. A build script of a vendored package can name a
 directory of its own where the compiler looks for libraries. Then an edit of any file there reaches all crates that Cargo
 passes the directory to. A vendored package is one with a `.cargo-checksum.json`, as `cargo vendor` writes it.
+
+For vendored packages in the Nix store, the cache key includes the package directory and its resolved store
+path. This covers a vendor directory of symlinks such as Nix's `cargoDeps`. Both paths must be in the store.
+Packages outside the project and the store are ineligible.
 
 In a project with more than 3000 declared files outside of its vendored packages, an edit of any file compiles all
 packages of the project again, and they share nothing between a build and a test with integration tests.

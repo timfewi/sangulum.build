@@ -286,6 +286,13 @@
             BLOOD_TOOLCHAIN_AUTO = "0";
             # Not only on PATH, so that an Engine beside a program that is under test cannot replace it.
             SANGULUM_ENGINE = pkgs.lib.getExe engine;
+            SANGULUM_TEST_RUST_VENDOR = pkgs.runCommand "rust-test-vendor" { } ''
+              mkdir -p "$out/original" "$out/changed"
+              ln -s ${./fixtures/crates/vendor/greeting} "$out/original/greeting"
+              cp -rL "$out/original/greeting" "$out/changed/greeting"
+              chmod -R u+w "$out/changed"
+              substituteInPlace "$out/changed/greeting/src/lib.rs" --replace-fail 'Hello,' 'Welcome,'
+            '';
             shellHook = ''
               export PATH="$PWD/build:$PATH"
             '';
