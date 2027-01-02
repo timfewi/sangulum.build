@@ -220,7 +220,7 @@ priv fn needs_unix_tools(toolset: sangulum_build.manifest.Toolset) -> bool { too
 
 /// The tools must come from the caller, because an environment without them builds something else.
 /// C comes with a search path of its own, which follows the one of the language.
-priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+priv fn find_tools(toolset: sangulum_build.manifest.Toolset, testing: bool = false) -> Tools needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
     let native = toolset.native
     let name = match toolset.rule {
         .BloodProgram => "SANGULUM_BLOOD_V1_PATH",
@@ -242,12 +242,24 @@ priv fn find_tools(toolset: sangulum_build.manifest.Toolset) -> Tools needs { st
     for entry in entries {
         let env = std.path.join(entry, "env")
         if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(env))) is .Ok(found) && found.kind == .File {
+            if testing && toolset.rule == .BloodProgram {
+                for program in ["blood", "sh", "git", "find", "tar", "chmod", "cp", "ln", "mkdir", "mkfifo", "rm", "touch"] {
+                    if !entries.any({ dir => std.sys.which(std.path.join(dir, program), .AllowScripts).is_some() }) {
+                        fail sangulum_build.problem("tool_unavailable", "Blood tests need `$program` on $name")
+                    }
+                }
+            }
             let tools = Tools { toolset, env, path, compiler }
             if native.sqlite3 {
                 tools.sqlite_include = sqlite_dir("SANGULUM_SQLITE3_INCLUDE", "sqlite3.h")?
                 tools.sqlite_lib = sqlite_dir("SANGULUM_SQLITE3_LIB", "libsqlite3.so")?
             }
             if native.c { tools.cached_compiler = locate(entries, "sangulum-cc") ?? "" }
+            if toolset.rule is .CProgram | .CppProgram {
+                for program in sangulum_build.rules.C_CACHE_TOOLS {
+                    if locate(entries, program).is_none() { tools.cached_compiler = "" }
+                }
+            }
             if toolset.rule == .CppProgram {
                 tools.cxx = native_compiler("SANGULUM_CXX", "C++")?
                 tools.cached_cxx = locate(entries, "sangulum-cxx") ?? ""

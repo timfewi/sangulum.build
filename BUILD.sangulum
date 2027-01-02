@@ -16,7 +16,6 @@ target sangulum {
         list "src/language/language.files",
         list "src/planning/planning.files",
         list "src/rules/rules.files",
-        // The projects that the tests plan.
         list "examples/examples.files",
         list "fixtures/fixtures.files",
     ]

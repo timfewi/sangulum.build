@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.2] - 2027-01-02
+
+### Fixed
+
+- `verify` names missing Blood test tools before starting workspaces.
+- C and C++ builds and tests can share objects on a cold request with `ccache`.
+
 ## [0.2.1] - 2027-01-02
 
 ### Fixed
@@ -207,11 +214,3 @@ User-visible changes appear here, newest first. For older entries, see
 - Commands use the whole machine. Two of them with two threads each ran at a time, now it is one for every
   two CPUs, up to 8, each with as many threads, but at least 2. `SANGULUM_BUILD_CPUS`
   [replaces the number of CPUs](docs/reuse.md#concurrent-requests).
-
-## [0.0.7] - 2026-12-31
-
-### Changed
-
-- Blood builds and tests keep compiled objects between requests in a private `blood-cache/`
-  directory of 1 GiB. After an edit only the affected modules
-  [compile again](docs/reuse.md#build-reuse). The programs are the same bytes, and all tests still run.

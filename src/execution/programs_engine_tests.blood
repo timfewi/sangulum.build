@@ -17,7 +17,15 @@ priv fn check_programs(example: str, cache: str, source: str, right: str, wrong:
     copy_example(example, project)?
     sangulum_build.workspace.commit(project)?
     provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home)?) } {
-        assert verify_target(project, "hello")?.failures().is_empty() && is_filled(home, cache)?
+        let cold = verify_target(project, "hello")?
+        assert cold.failures().is_empty() && is_filled(home, cache)?
+        if cache == "ccache" {
+            let stats = std.sys.command("ccache")
+            stats.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}", "CCACHE_CONFIGPATH=/dev/null", "CCACHE_DIR=$home/ccache"])
+            std.sys.arg(mut stats, "--print-stats")
+            assert std.sys.Process.run(stats)?.stdout.lines().contains("cache_miss\t3")
+            assert cold.stats.peak_commands == 2
+        }
         std.sys.Fs.remove_tree("$home/$cache")?
         let step = step_of(verify_target(project, "hello")?, "hello:test")?
         assert step.decision == .Executed && step.reason == "tests_always_run" && !is_filled(home, cache)?
@@ -46,6 +54,34 @@ test "unchanged tests in C run again without a compiler" {
 @timeout(ms: 80000)
 test "unchanged tests in C++ run again without a compiler" {
     provide { sangulum_build.workspace.Machine } { check_programs("hello-cpp", "ccache", "src/greeting_test.cpp", "== \"Hello", "== \"Bye")? }
+}
+
+@timeout(ms: 80000)
+test "three C tests share one cold compilation and still run in parallel on a warm request" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-programs")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = temp.join("project")?
+        let home = temp.join("state")?
+        let manifest = ""
+        sangulum_build.workspace.write(project, "common.c", "int value(void) { return 7; }\n")?
+        for name in ["one", "two", "three"] {
+            sangulum_build.workspace.write(project, "$name.c", "int value(void); int main(void) { return value() != 7; }\n")?
+            manifest.push("target $name {\n    rule \"c-test\"\n    inputs [\"common.c\", test \"$name.c\"]\n    needs []\n}\n")
+        }
+        sangulum_build.workspace.write(project, "BUILD.sangulum", manifest)?
+        sangulum_build.workspace.commit(project)?
+        let graph = sangulum_build.graph.resolve(sangulum_build.manifest.load(project)?)?
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(home, "6")?) } {
+            for _ in 0..2 {
+                let report = targets(project, graph, ["one", "two", "three"], .None, std.sys.Clock.now())?
+                assert report.steps.len() == 3 && report.stats.peak_commands == 3
+                for step in report.steps {
+                    assert step.decision == .Executed && step.tests == .Some(.Some(Counters { executed: 1, passed: 1, failed: 0, cached: 0 }))
+                }
+            }
+        }
+    }
 }
 
 @timeout(ms: 80000)

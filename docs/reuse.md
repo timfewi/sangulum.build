@@ -180,6 +180,12 @@ the selected compiler directly. An unavailable private cache falls back to
 the fork's temporary directory. Unverified toolchains get fresh builds and
 temporary compiler state.
 
+For C and C++, `cksum` selects one of 256 locks in the private `ccache/` directory
+from the compiler, flags and source name. `flock` holds it for one compilation so
+another command can find the object even on a cold request. A collision can delay
+a compiler, but `ccache` still checks the preprocessed source. Linking and running
+tests take no lock. Without either tool Build uses the compiler directly.
+
 On the pinned Linux toolchain, `setpriv` installs Landlock read restrictions
 before any command of a target with `native` or in C, C++, Java or Rust runs. The compiler and
 tests can read the staged workspace, the Nix store, their private temporary and cache
