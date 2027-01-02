@@ -37,13 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Let Sangulum Build build itself with the pinned Engine
-        run: nix develop --no-update-lock-file -c just build
-      - name: Exercise Engine workspaces, build reuse and plans that mix languages
-        run: |
-          umask 077
-          nix develop --no-update-lock-file -c env BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 blood --frozen test src/{cli,execution}/*_engine_tests.blood
+      - name: Verify the self-build, Lean proofs and Engine suite without a host Lean installation
+        run: nix develop --no-update-lock-file --ignore-environment --keep HOME -c just verify
       - name: Check CLI v1, cold and warm artifacts and fresh tests in an empty environment
         run: nix develop --no-update-lock-file -c just check-package
-      - name: Check the execution evidence of the diamond
-        run: nix develop --no-update-lock-file -c python3 -B tools/test_evidence.py

@@ -35,8 +35,10 @@ obligations must have disjoint changes. Removals have separate semantics.
 
 ## Reproduce
 
-From the repository root on Linux, use the existing Nix lock. The optional
-shell adds Lean 4.37.1 with Lake. There are no external Lake packages.
+Run `nix develop -c just verify` from the repository root on Linux for the
+full suite. It runs the proof tests and differential comparison together
+in the locked proof shell with Lean 4.37.1 and Lake. A failure stops verification.
+To run individual checks, enter that shell directly. There are no external Lake packages.
 Once the Nix inputs and binaries are available locally, add `--offline`
 to `nix develop`. No global installation, services or CI are required.
 
@@ -47,7 +49,6 @@ just proof-audit
 just proof-test
 just differential
 just proof-benchmark
-just verify
 ```
 
 `prove` checks the version and runs `lake build` in this directory, including

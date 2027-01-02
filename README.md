@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.0 is still in development and has not reached alpha.**
+> **0.2.1 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -176,10 +176,11 @@ workflow on a larger project with vendored dependencies.
 
 ## Checking exact-file impact
 
-The [optional Lean reference](proof/README.md) checks the declared impact of
-exact file changes. The planner also matches overlapping paths. Use
-`nix develop .#proof`, then `just proof-test` and `just differential`.
-Normal builds and both production executables need no Lean installation.
+The [Lean reference](proof/README.md) checks the declared impact of exact
+file changes. The planner also matches overlapping paths. Run `just verify`
+in the default development shell for all checks. It enters `nix develop .#proof`
+automatically for `just proof-test` and `just differential`. Normal builds
+and both production executables need no Lean installation.
 
 Lean verifies the reference algorithm against its mathematical
 specification. Differential testing compares the Blood implementation

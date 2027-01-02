@@ -71,8 +71,9 @@ differential: prove impact-batch
 proof-benchmark: prove impact-batch
     @python3 -B tools/impact_compare.py --benchmark
 
-# Run all local verification gates, including the Engine suite.
+# Run every gate, using the locked proof shell for Lean and Lake.
 [group('Proof')]
-verify: check build proof-test differential
+verify: check build
+    @nix develop --no-update-lock-file .#proof -c just proof-test differential
     @umask 077 && BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 blood --frozen test
     @python3 -B tools/test_evidence.py

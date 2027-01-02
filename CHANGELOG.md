@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.1] - 2027-01-02
+
+### Fixed
+
+- `just verify` runs Lean proofs and differential tests in the pinned proof shell, even when the default development shell has no Lean on `PATH`.
+
 ## [0.2.0] - 2027-01-01
 
 ### Added

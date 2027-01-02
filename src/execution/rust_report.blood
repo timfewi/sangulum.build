@@ -18,6 +18,7 @@ priv struct RustSuite {
 }
 
 /// How many tests of a program ended in which way.
+@derive(Copy)
 priv struct RustResult {
     passed: u64,
     failed: u64,

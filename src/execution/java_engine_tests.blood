@@ -11,7 +11,7 @@ priv fn java_tool(name: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs 
 priv fn java_output(home: str, name: str, archive: str = "build/app.jar") -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let command = java_tool("java")
-    for word in ["-jar", "$home/outputs/$name/$archive"] { std.sys.arg(mut command, word) }
+    for word in ["-Dstdout.encoding=UTF-8", "-jar", "$home/outputs/$name/$archive"] { std.sys.arg(mut command, word) }
     std.sys.Process.run(command)?.stdout
 }
 
