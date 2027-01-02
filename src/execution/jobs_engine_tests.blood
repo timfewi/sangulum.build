@@ -18,7 +18,7 @@ fi
 "#
 
 /// A request in a process of its own. Four CPUs stand for two commands at a time.
-priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target: str = "compiler") -> std.sys.IoChild
+priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target: str = "compiler", limits: Vec<str> = []) -> std.sys.IoChild
     needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command("sh")
     for arg in ["-c", r#"exec "$1" verify "$5" --project "$2" --keep-outputs "$4" --json > "$3""#, "verify",
@@ -29,6 +29,7 @@ priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target:
         "SANGULUM_ENGINE=$dir/engine", "SANGULUM_BUILD_HOME=${project.home}", "SANGULUM_BUILD_CPUS=$cpus",
         "REAL_ENGINE=${std.sys.Env.var("SANGULUM_ENGINE") ?? ""}", "TEST_BLOOD=${project.path}/blood",
     ].to_vec()
+    env.append_cloned(limits)
     for name in ["PATH", "SANGULUM_BLOOD_V1_PATH", "BLOOD_CC"] { env.push("$name=${std.sys.Env.var(name) ?? ""}") }
     command.env = .Some(env)
     std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
@@ -232,6 +233,59 @@ test "a waiting project gets the next turn after one command from a backlog" {
         let calls = std.sys.Fs.read_text(project.log)?.lines()
         assert calls[0] == "--frozen test --json src/compiler.blood" && calls[1] == calls[0]
         assert calls[2] == "other --frozen test --json src/compiler.blood"
+    }
+}
+
+test "an impossible budget fails before any command starts" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let client = consumer(dir, project, 1, 8, "compiler", ["SANGULUM_BUILD_MEMORY_MIB=511"])?
+        defer client.abort()
+        assert client.wait_within(5000000000)? == .Some(.Code(2))
+        let report = std.sys.Fs.read_text("$dir/report-1")?
+        assert report.contains(r#""code":"usage","message":"SANGULUM_BUILD_MEMORY_MIB must be a whole number of at least 512"#)
+        assert !report.contains(r#""actions":"#) && !std.sys.Fs.exists("${project.home}/jobs")?
+    }
+}
+
+@timeout(ms: 60000)
+test "shared memory and I/O reservations return after cancellation and a failed command" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let memory = ["SANGULUM_BUILD_MEMORY_MIB=512"].to_vec()
+        let io = ["SANGULUM_BUILD_IO_SLOTS=1"].to_vec()
+        let jobs = "${project.home}/jobs"
+        let first = consumer(dir, project, 1, 8, "compiler", memory)?
+        defer first.abort()
+        sangulum_build.workspace.await() { (std.sys.Fs.read_text(project.log) ?? "").lines().len() == 1 }
+        sangulum_build.workspace.write(project.dir, "src/compiler.blood", "failing\n")?
+        let second = consumer(dir, project, 2, 8, "compiler", io)?
+        defer second.abort()
+        sangulum_build.workspace.await() { at_job(second, "$jobs/slot-0") }
+        assert !std.sys.Fs.exists("$jobs/slot-1")?
+        std.sys.Process.kill(first.pid().to_u64(), 15)?
+        assert first.wait_within(5000000000)? == .Some(.Code(143))
+        sangulum_build.workspace.await() { (std.sys.Fs.read_text(project.log) ?? "").lines().len() == 2 }
+        sangulum_build.workspace.write(project.dir, "src/compiler.blood", "compiler\n")?
+        let third = consumer(dir, project, 3, 8, "compiler", memory)?
+        defer third.abort()
+        sangulum_build.workspace.await() { at_job(third, "$jobs/slot-0") }
+        assert !std.sys.Fs.exists("$jobs/slot-1")?
+        for gate in ["tests", "build"] { std.sys.write_text("${project.path}/blood.$gate", "")? }
+        assert second.wait_within(15000000000)? == .Some(.Code(1))
+        assert third.wait_within(15000000000)? == .Some(.Code(0))
+        let failure = std.sys.Fs.read_text("$dir/report-2")?
+        assert failure.contains(r#""code":"check_failed","message":"failed: compiler:test""#)
+        let success = std.json.decode<JobReport>(std.sys.Fs.read_text("$dir/report-3")?)?
+        assert success.ok && success.artifacts.len() == 3
     }
 }
 

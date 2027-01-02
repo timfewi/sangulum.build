@@ -27,6 +27,34 @@ test "the caller can lower the budget" {
     }
 }
 
+test "the tightest resource determines the shared slots without changing compiler threads" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set(CPUS, "16")
+        for (memory, io, count) in [("512", "8", 1u64), ("1535", "8", 2), ("1536", "5", 3), ("8192", "2", 2), ("4096", "8", 8)] {
+            std.sys.Env.Test.set(MEMORY, memory)
+            std.sys.Env.Test.set(IO_SLOTS, io)
+            assert read_budget()? == Budget { commands: count, workers: 8 }
+        }
+        std.sys.Env.Test.set(CPUS, "4")
+        assert read_budget()? == share(4)
+    }
+}
+
+test "a resource budget must admit at least one command" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        for (name, value) in [(MEMORY, "511"), (MEMORY, "-1"), (IO_SLOTS, "0"), (IO_SLOTS, "9"), (IO_SLOTS, "")] {
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(name, value)?) } {
+                let .Err(error) = try read_budget() else { assert false; return }
+                assert error.code == "usage" && error.message.starts_with("$name must be a whole number")
+                assert error.message.contains(if name == MEMORY { "at least 512" } else { "from 1 to 8" })
+            }
+        }
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(MEMORY, "18446744073709551616")?) } {
+            assert (try read_budget()).err() == .Some(usage("$MEMORY is too large, use at most 18446744073709551615"))
+        }
+    }
+}
+
 test "without a setting the budget covers the CPUs of the process" {
     provide { std.sys.MemFs, std.sys.Env.Empty } {
         assert read_budget()? == share(4)

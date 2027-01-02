@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.2.4
+Sangulum Build 0.2.5
 Build and test exactly what a change affects.
 
 Usage
@@ -595,10 +595,18 @@ selected plan needs its own tool settings. A Go-only request works without Blood
 | `SANGULUM_SQLITE3_LIB`        | For `sqlite3`, absolute directory containing `libsqlite3.so`                                             |
 | `SANGULUM_BUILD_HOME`         | Absolute path of a private directory outside the project, its Git checkout and Git metadata. Without it, `sangulum-build` in `XDG_STATE_HOME`, else in `.local/state` below `HOME`. A relative `XDG_STATE_HOME` or `HOME` does not count |
 | `SANGULUM_BUILD_CPUS`         | Number of CPUs to plan for, from 1 to 1024. Without it, those the process may use, or 4 if unknown       |
+| `SANGULUM_BUILD_MEMORY_MIB`   | Optional memory budget in MiB. Allow at least 512 for one command. Each additional 512 allows one more. |
+| `SANGULUM_BUILD_IO_SLOTS`     | Optional limit on simultaneous commands, from 1 to 8. Each command uses one I/O slot.                   |
 
 The package `default` and the [development shell](../flake.nix) set the variables of all languages. In
 the package, `sangulum` finds the Engine beside itself, while the shell sets `SANGULUM_ENGINE`. Neither
-sets the last two.
+sets the state directory or resource budgets.
+
+Use the same [budgets](reuse.md#concurrent-requests) in all clients that share a
+state directory. The smallest slot count wins. These settings control admission;
+the operating system can give a command more resources than Build estimates.
+Use whole numbers. For a nonempty selection, `verify` rejects invalid settings
+with `usage` (exit 2) before opening an Engine workspace.
 
 For [Rust crate reuse](reuse.md#compiled-rust-crates), choose Cargo with a separate output directory
 per crate, as in Cargo 1.100. Cargo 1.99 with a shared `deps` directory still builds and tests the project.

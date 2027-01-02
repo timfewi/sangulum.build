@@ -11,21 +11,39 @@ priv struct Budget {
 }
 
 priv const CPUS: str = "SANGULUM_BUILD_CPUS"
+priv const MEMORY: str = "SANGULUM_BUILD_MEMORY_MIB"
+priv const IO_SLOTS: str = "SANGULUM_BUILD_IO_SLOTS"
+
+/// One command reserves one I/O slot and an estimated working set, including its compiler threads.
+priv const COMMAND_MIB: u64 = 512
 
 /// More of either would mostly add memory.
 priv const MAX_SHARE: u64 = 8
 
-/// The CPUs that the caller allows, or else all that the kernel gives to this process.
-priv fn read_budget() -> Budget needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
-    let value = std.sys.Env.var_strict(CPUS) catch {
-        std.Malformed { .. } => fail usage("$CPUS is not valid UTF-8"),
+priv fn budget_limit(name: str, minimum: u64, maximum: u64) -> Option<u64> needs { std.sys.Env } fails { sangulum_build.Problem } {
+    let value = std.sys.Env.var_strict(name) catch {
+        std.Malformed { .. } => fail usage("$name is not valid UTF-8"),
     }
-    let .Some(text) = value else { return share(allowed_cpus(std.sys.Fs.read_text("/proc/self/status") ?? "") ?? 4) }
-    let cpus = std.num.parse_u64(text) catch {
+    let .Some(text) = value else { return .None }
+    let count = std.num.parse_u64(text) catch {
+        std.Overflow { .. } if maximum == std.u64.MAX => fail usage("$name is too large, use at most $maximum"),
         std.Malformed { .. } | std.Overflow { .. } => 0,
     }
-    if cpus == 0 || cpus > 1024 { fail usage("$CPUS must be a whole number from 1 to 1024, got `$text`") }
-    share(cpus)
+    if count < minimum || count > maximum {
+        let range = if maximum == std.u64.MAX { "of at least $minimum" } else { "from $minimum to $maximum" }
+        fail usage("$name must be a whole number $range, got `$text`")
+    }
+    .Some(count)
+}
+
+/// Identical demands let the existing shared slot locks reserve all three resources together.
+priv fn read_budget() -> Budget needs { std.sys.Env, std.sys.Fs } fails { sangulum_build.Problem } {
+    let cpus = budget_limit(CPUS, 1, 1024)? ?? (allowed_cpus(std.sys.Fs.read_text("/proc/self/status") ?? "") ?? 4)
+    let memory = budget_limit(MEMORY, COMMAND_MIB, std.u64.MAX)? ?? std.u64.MAX
+    let io = budget_limit(IO_SLOTS, 1, MAX_SHARE)? ?? MAX_SHARE
+    let budget = share(cpus)
+    budget.commands = std.num.min(budget.commands, std.num.min(memory / COMMAND_MIB, io))
+    budget
 }
 
 /// A compiler is busy on all of its threads only for a part of its time, so all commands together have more threads

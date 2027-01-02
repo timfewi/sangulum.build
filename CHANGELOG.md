@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.5] - 2027-01-02
+
+### Added
+
+- Set [memory and I/O budgets](docs/reuse.md#concurrent-requests) for concurrent builds and tests.
+
 ## [0.2.4] - 2027-01-02
 
 ### Changed
@@ -213,10 +219,3 @@ User-visible changes appear here, newest first. For older entries, see
 
 - Go programs with embedded data and other files that are no sources are reused, also with vendored
   licenses. Blood and Go targets are reused even if they need a target in another language.
-
-## [0.0.9] - 2026-12-31
-
-### Added
-
-- [C and C++](docs/manifest.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
-  Libraries, fresh tests, profiles, SQLite and reuse work as in the other languages.
