@@ -1,0 +1,44 @@
+namespace sangulum_build.workspace
+
+test "a second project waits for at most one more admission from a busy project" {
+    let line: Vec<Waiter> = []
+    for i in 0..20 {
+        assert enqueue(mut line, Waiter { id: "busy-$i", project: "busy", slots: 2, seen: i })
+    }
+    let other = Waiter { id: "other", project: "other", slots: 2, seen: 20 }
+    assert enqueue(mut line, other)
+    for i in 20..40 {
+        assert enqueue(mut line, Waiter { id: "busy-$i", project: "busy", slots: 2, seen: i })
+    }
+    assert first_for(line, 0) == "busy-0"
+    let first = line[0].clone()
+    rotate(mut line, first)
+    assert first_for(line, 0) == "other" && first_for(line, 1) == "other"
+    rotate(mut line, other)
+    for i in 0..39 { assert line[i].id == "busy-${i + 1}" }
+}
+
+test "using a higher slot preserves the place of earlier requests for a lower slot" {
+    let small = Waiter { id: "small", project: "a", slots: 1, seen: 1 }
+    let other = Waiter { id: "other", project: "b", slots: 1, seen: 2 }
+    let large = Waiter { id: "large", project: "a", slots: 3, seen: 3 }
+    let line = [small.clone(), other.clone(), large.clone()].to_vec()
+    assert first_for(line, 0) == "small" && first_for(line, 1) == "large"
+    rotate(mut line, large)
+    assert line == [small, other] && first_for(line, 1).is_empty()
+}
+
+test "polling renews a single place and abandoned or future entries expire" {
+    let first = Waiter { id: "first", project: "a", slots: 1, seen: 0 }
+    let second = Waiter { id: "second", project: "b", slots: 1, seen: 1 }
+    let line: Vec<Waiter> = []
+    assert enqueue(mut line, first)
+    assert enqueue(mut line, second)
+    assert !enqueue(mut line, Waiter { seen: 2, ..first.clone() })
+    assert enqueue(mut line, Waiter { seen: WAIT_NS / 2, ..second.clone() })
+    assert line.len() == 2 && first_for(line, 0) == "first"
+    assert enqueue(mut line, Waiter { seen: WAIT_NS, ..second.clone() })
+    assert line.len() == 1 && first_for(line, 0) == "second"
+    assert enqueue(mut line, first)
+    assert line == [first]
+}

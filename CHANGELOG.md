@@ -5,6 +5,13 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.2.4] - 2027-01-02
+
+### Changed
+
+- Projects sharing a private state directory [take turns starting commands](docs/reuse.md#concurrent-requests)
+  when several requests compete for the same slots.
+
 ## [0.2.3] - 2027-01-02
 
 ### Fixed
@@ -213,11 +220,3 @@ User-visible changes appear here, newest first. For older entries, see
 
 - [C and C++](docs/manifest.md#c-and-c-programs) with `c-program`, `c-library` and `c-test`, and the same for `cpp`.
   Libraries, fresh tests, profiles, SQLite and reuse work as in the other languages.
-
-## [0.0.8] - 2026-12-31
-
-### Changed
-
-- Commands use the whole machine. Two of them with two threads each ran at a time, now it is one for every
-  two CPUs, up to 8, each with as many threads, but at least 2. `SANGULUM_BUILD_CPUS`
-  [replaces the number of CPUs](docs/reuse.md#concurrent-requests).

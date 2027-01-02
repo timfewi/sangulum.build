@@ -27,6 +27,7 @@ namespace sangulum_build.workspace
 pub linear struct Run {
     priv client: sangulum_build.engine.Client,
     priv claim: Claim,
+    priv project_id: str,
     priv toolsets: Map<str, sangulum_build.manifest.Toolset>,
     priv tools: Map<sangulum_build.manifest.Toolset, Tools>,
     priv store: ObjectStore,
@@ -131,7 +132,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
         fail error
     } }
     let store = ObjectStore { home: root, limit: 1073741824 }
-    Run { client, claim, toolsets, tools, store, files, hashes, base, checks, asking, input_keys: Map.new(), forks: 0, budget }
+    Run { client, claim, project_id: sha256(source), toolsets, tools, store, files, hashes, base, checks, asking, input_keys: Map.new(), forks: 0, budget }
 }
 
 /// A cache hit skips the Engine calls that normally check the run and its signals.
@@ -174,7 +175,7 @@ priv fn launch(mut run: Run, toolset: sangulum_build.manifest.Toolset, command: 
     id: str = "", key: Option<Fingerprint> = .None) -> Option<Command>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    let .Some(slot) = reserve(run, slots(run.budget), wait)? else { return .None }
+    let .Some(slot) = reserve(run, slots(run.budget), wait, true)? else { return .None }
     errdefer std.sys.Fs.close_quiet(move slot)
     run.forks += 1
     let branch = run.client.fork(run.base, "${run.claim.id}.${run.forks}") { run.claim.is_held() }?
