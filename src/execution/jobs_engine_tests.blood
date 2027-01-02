@@ -162,6 +162,79 @@ test "three overlapping compiler requests share builds and run nine independent 
     }
 }
 
+@timeout(ms: 60000)
+test "ten requests in two worktrees share a build and each receive an artifact and fresh tests" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let other = Project { dir: temp.join("second")?, ..project.clone() }
+        let _ = sangulum_build.workspace.git(project.dir, ["worktree", "add", "--detach", other.dir.clone(), "HEAD"])?
+        let requests = Vec.new_linear<std.sys.IoChild>()
+        defer requests.drain_with() { move client => client.abort() }
+        for i in 0..5 {
+            requests.push_linear(consumer(dir, project, 2 * i + 1, 4, "core")?)
+            requests.push_linear(consumer(dir, other, 2 * i + 2, 4, "core")?)
+        }
+        sangulum_build.workspace.await() {
+            let count: u64 = 0
+            for i in 0..10 { if at_job(requests[i], "${project.home}/jobs/build-") { count += 1 } }
+            count == 10 && (std.sys.Fs.read_text(project.log) ?? "").contains("build/core")
+        }
+        std.sys.write_text("${project.path}/blood.build", "")?
+        let artifacts: Vec<Artifact> = []
+        let builds: u64 = 0
+        let joins: u64 = 0
+        for i in 1..=10 {
+            assert requests[i - 1].wait_within(15000000000)? == .Some(.Code(0))
+            let report = std.json.decode<JobReport>(std.sys.Fs.read_text("$dir/report-$i")?)?
+            assert report.ok && report.actions.len() == 2 && report.artifacts.len() == 1
+            if i == 1 { artifacts = report.artifacts.clone() }
+            assert report.artifacts == artifacts
+            check_copies(project.home, i, artifacts)?
+            for step in report.actions {
+                if step.id == "core:test" {
+                    assert step.decision == "executed" && step.tests == .Some(Counters { executed: 2, passed: 2, failed: 0, cached: 0 })
+                } else if step.decision == "executed" { builds += 1 }
+                else if step.decision == "joined" { joins += 1 }
+            }
+        }
+        assert builds == 1 && joins == 9
+        let calls = std.sys.Fs.read_text(project.log)?.lines()
+        assert calls.len() == 11 && calls.filter { line => line == "--frozen test --json src/core.blood" }.len() == 10
+    }
+}
+
+@timeout(ms: 60000)
+test "a waiting project gets the next turn after one command from a backlog" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let other = Project { dir: temp.join("second")?, path: temp.join("bin-second")?, ..project.clone() }
+        let _ = sangulum_build.workspace.git(project.dir, ["worktree", "add", "--detach", other.dir.clone(), "HEAD"])?
+        sangulum_build.workspace.install(other.path, "blood", BLOOD.replace("LOG", project.log).replace(r"$*", r"other $*"))?
+        let line = "${project.home}/jobs/admission/queue.json"
+        let clients = Vec.new_linear<std.sys.IoChild>()
+        defer clients.drain_with() { move client => client.abort() }
+        clients.push_linear(consumer(dir, project, 1, 2)?)
+        sangulum_build.workspace.await() { (std.sys.Fs.read_text(project.log) ?? "").lines().len() == 1 }
+        for i in 2..=5 { clients.push_linear(consumer(dir, project, i, 2)?) }
+        sangulum_build.workspace.await() { (std.sys.Fs.read_text(line) ?? "").split("\"project\"").len() == 5 }
+        clients.push_linear(consumer(dir, other, 6, 2)?)
+        sangulum_build.workspace.await() { (std.sys.Fs.read_text(line) ?? "").split("\"project\"").len() == 6 }
+        for gate in ["tests", "build"] { std.sys.write_text("${project.path}/blood.$gate", "")? }
+        for i in 0..6 { assert clients[i].wait_within(15000000000)? == .Some(.Code(0)) }
+        let calls = std.sys.Fs.read_text(project.log)?.lines()
+        assert calls[0] == "--frozen test --json src/compiler.blood" && calls[1] == calls[0]
+        assert calls[2] == "other --frozen test --json src/compiler.blood"
+    }
+}
+
 test "a request with a larger budget runs beside those that wait for the first slots" {
     provide { sangulum_build.workspace.Machine } {
         if !pinned_tools() { return }

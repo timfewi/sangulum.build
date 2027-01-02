@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.2.3
+Sangulum Build 0.2.4
 Build and test exactly what a change affects.
 
 Usage
@@ -571,6 +571,9 @@ error: unknown_target: the manifest has no target `scanner`
 `verify TARGET` runs the [plan](#plan) for a trusted project in a Git checkout with at least one commit. With
 [`--since COMMIT`](#targets-of-a-change) it does so for everything that a change affects. Each command runs in a fresh
 Engine workspace containing its declared inputs, including local edits captured at the start of the run.
+
+Requests that use the same private state directory [share command slots](reuse.md#concurrent-requests).
+The scheduler groups waiting requests by the resolved path of `--project`.
 
 The [installed package](#installation) brings all tools. Otherwise the Engine needs Git, `tar`,
 coreutils and `find` on the `PATH` of the process that starts Sangulum Build, and each language in the

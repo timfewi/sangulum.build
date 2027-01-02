@@ -34,10 +34,84 @@ priv fn slots(budget: Budget) -> Vec<str> {
     names
 }
 
-/// Takes the first free lock of `names`. A build waits on just its key, a command can take any slot. No waiter holds
+/// A stopped waiter can delay a slot for at most a second.
+@derive(std.Json, Eq, Show)
+priv struct Waiter {
+    id: str,
+    project: str,
+    slots: u64,
+    seen: u64,
+}
+
+priv const WAIT_NS: u64 = 1000000000
+
+priv fn enqueue(mut line: Vec<Waiter>, waiter: Waiter) -> bool {
+    let previous = line.len()
+    line = line.filter { item => item.seen <= waiter.seen && waiter.seen - item.seen < WAIT_NS }
+    for i in 0..line.len() {
+        if line[i].id == waiter.id {
+            if waiter.seen - line[i].seen < WAIT_NS / 4 { return line.len() != previous }
+            line[i] = waiter.clone()
+            return true
+        }
+    }
+    line.push(waiter.clone())
+    true
+}
+
+/// A winner of a higher slot must leave earlier requests with smaller budgets in place.
+priv fn rotate(mut line: Vec<Waiter>, winner: Waiter) {
+    let front: Vec<Waiter> = []
+    let back: Vec<Waiter> = []
+    let passed = false
+    for item in line {
+        if item.id == winner.id { passed = true }
+        else if passed && item.project == winner.project { back.push(item.clone()) }
+        else { front.push(item.clone()) }
+    }
+    front.append_move(move back)
+    line = front
+}
+
+priv fn first_for(line: Vec<Waiter>, slot: u64) -> str {
+    for item in line { if item.slots > slot { return item.id.clone() } }
+    ""
+}
+
+/// The queue orders attempts only. Even its first entry has to take a live slot lock.
+priv fn admit(run: Run, names: Vec<str>, files: Vec<std.os.Fd>) -> Option<u64>
+    needs { std.sys.Clock, std.sys.Fs } fails { sangulum_build.Problem, std.sys.IoError } {
+    let gate = open_job(run.store, "admission")?
+    defer std.sys.Fs.close_quiet(move gate)
+    if !acquired(run.store, "admission", gate)? { return .None }
+    let path = "${object_dir(gate)}/queue.json"
+    let previous = std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) catch {
+        std.sys.IoError { kind: .NotFound, .. } => std.bytes.Bytes.new(),
+        _ => ?
+    }
+    let line = std.json.decode<Vec<Waiter>>(previous.to_str() ?? "") ?? []
+    let waiter = Waiter { id: run.claim.id.clone(), project: run.project_id.clone(), slots: names.len(), seen: std.sys.Clock.now() }
+    let changed = enqueue(mut line, waiter)
+    let granted: Option<u64> = .None
+    for i in 0..names.len() {
+        if first_for(line, i) == waiter.id && acquired(run.store, names[i], files[i])? {
+            rotate(mut line, waiter)
+            granted = .Some(i)
+            break
+        }
+    }
+    if granted.is_some() && previous.len() > 2 || granted.is_none() && changed {
+        let text = std.json.encode(line)
+        if text.len() > 1048576 { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.write_atomic(path, text)?
+    }
+    granted
+}
+
+/// A build waits on just its key, a command can take any eligible slot. No waiter holds
 /// a lock, and no slot holder ever waits for a build lock. While another child needs polling, return immediately on
 /// contention. A coordinator must never wait for a lock it could hold itself.
-priv fn reserve(run: Run, names: Vec<str>, wait: bool) -> Option<std.os.Fd>
+priv fn reserve(run: Run, names: Vec<str>, wait: bool, command: bool = false) -> Option<std.os.Fd>
     needs { std.sys.Clock, std.sys.Fs, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     // A waiter keeps every lock directory open, but holds none of them.
@@ -45,12 +119,11 @@ priv fn reserve(run: Run, names: Vec<str>, wait: bool) -> Option<std.os.Fd>
     defer files.drain_with() { move file => std.sys.Fs.close_quiet(move file) }
     loop {
         check_active(run)?
-        for i in 0..names.len() {
-            if i == files.len_linear() { files.push(open_job(run.store, names[i]) catch { error => fail unusable(error) }) }
-            if !acquired(run.store, names[i], files[i])? { continue }
-            let .Some(file) = files.try_remove(i) else { continue }
-            return .Some(move file)
-        }
+        for i in files.len_linear()..names.len() { files.push(open_job(run.store, names[i]) catch { error => fail unusable(error) }) }
+        let next: Option<u64> = if command {
+            admit(run, names, files) catch { std.sys.IoError { kind, path } => fail unusable(std.sys.io(kind, path)), _ => ? }
+        } else if acquired(run.store, names[0], files[0])? { .Some(0) } else { .None }
+        if next is .Some(i) { return files.try_remove(i) }
         if !wait { return .None }
         std.sys.Clock.sleep(std.time.Duration { ns: JOB_POLL_NS })
     }

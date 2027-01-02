@@ -91,6 +91,9 @@ use another language. Its build and tests must succeed before the dependent
 build starts. The workspace receives source files only. Linking a program
 against another target's output is outside this contract.
 
+Independent actions can wait for [other projects](reuse.md#concurrent-requests)
+to finish a command. This does not add a dependency or change the plan.
+
 In the Blood example, `compiler` depends on `parser` and `parser` on `core`,
 so `compiler` reads these files:
 

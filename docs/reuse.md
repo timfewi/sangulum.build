@@ -330,6 +330,20 @@ can finish in any order. The report and action diagnostics follow plan order and
 artifacts remain sorted by path. A child process may briefly outlive a killed
 request.
 
+When requests compete for a slot, each has one place in the queue. Build groups
+them by the resolved project directory, so two worktrees get separate turns.
+When a command starts, later requests from its project move behind the other
+waiting projects. Within a project the oldest eligible request goes first.
+A request with a larger CPU budget can take a higher slot without displacing
+an earlier request that can only use lower slots.
+
+With equal budgets, the first waiter of a new project waits for at most one
+more admission per project ahead of it. This counts admissions after it joins
+the queue. Running commands finish in their own time. The bound assumes
+each waiter keeps polling and can renew its place within one second. A place
+that stops renewing expires after one second. The queue lives in
+`jobs/admission/queue.json` under a directory lock.
+
 Waiting for an eligible build leaves the command slots available to other ready
 actions. Each request runs its own tests, even when all builds are shared.
 

@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.3 is still in development and has not reached alpha.**
+> **0.2.4 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -146,6 +146,11 @@ file of its package, so an edit of `src/main_tests.blood` also rebuilds.
 [Incremental planning](docs/reuse.md#incremental-planning) keeps the last
 successful input snapshot for each project and target. Add `--stats --json`
 to distinguish planning work, cache hits and fresh commands.
+
+Run `sangulum verify hello --project examples/hello-go` from two worktrees
+with the same private `SANGULUM_BUILD_HOME`. The requests can share a build,
+and each runs its own tests. Under load, the worktrees
+[take turns starting commands](docs/reuse.md#concurrent-requests).
 
 ### Try C and SQLite
 
